@@ -88,6 +88,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
     stats_sync = latest_sync("espn")
     stats_metadata = _metadata(stats_sync)
     injury_status = injuries_status()
+    coverage = model_readiness_coverage()
     return {
         "oddsApi": {
             "configured": has_odds_key,
@@ -115,28 +116,40 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "gameContext": "game_odds_snapshots",
             "coverageNote": "Context is team-level and only uses stored ESPN/odds data.",
         },
+        "coverage": coverage,
         "database": {"connected": True},
         "bridge": bridge_status,
     }
 
 
-def dashboard(include_secondary: bool = False) -> dict[str, Any]:
+def _latest_board_filter_state() -> dict[str, Any]:
     sync = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
+    if not sync:
+        return {"sync": None, "uses_sync_run": False, "legacy_fallback_active": False, "filter_column": None, "filter_value": None}
+    with connect() as conn:
+        has_sync_rows = (
+            conn.execute("SELECT 1 FROM player_prop_snapshots WHERE sync_run_id = ? LIMIT 1", (sync["id"],)).fetchone()
+            is not None
+        )
+    return {
+        "sync": sync,
+        "uses_sync_run": has_sync_rows,
+        "legacy_fallback_active": not has_sync_rows,
+        "filter_column": "sync_run_id" if has_sync_rows else "ingested_at",
+        "filter_value": sync["id"] if has_sync_rows else sync["started_at"],
+    }
+
+
+def dashboard(include_secondary: bool = False) -> dict[str, Any]:
+    filter_state = _latest_board_filter_state()
+    sync = filter_state["sync"]
     markets = None if include_secondary else MAJOR_MARKETS
     clauses: list[str] = []
     params: list[Any] = []
     latest_props_join_filter = ""
     games_params: list[Any] = []
     if sync:
-        with connect() as conn:
-            has_sync_rows = (
-                conn.execute(
-                    "SELECT 1 FROM player_prop_snapshots WHERE sync_run_id = ? LIMIT 1",
-                    (sync["id"],),
-                ).fetchone()
-                is not None
-            )
-        if has_sync_rows:
+        if filter_state["uses_sync_run"]:
             clauses.append("pps.sync_run_id = ?")
             params.append(sync["id"])
             latest_props_join_filter = "AND pps.sync_run_id = ?"
@@ -190,6 +203,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                   pps.under_price,
                   pps.source_updated_at,
                   pps.ingested_at,
+                  pps.sync_run_id,
                   pps.player_id,
                   p.name AS player_name,
                   g.id AS game_id,
@@ -311,6 +325,7 @@ def _offer_from_prop(prop: dict[str, Any]) -> dict[str, Any]:
         "under_price": prop.get("under_price"),
         "source_updated_at": prop.get("source_updated_at"),
         "ingested_at": prop.get("ingested_at"),
+        "sync_run_id": prop.get("sync_run_id"),
         "recommended_side": projection["recommended_side"],
         "probability": _side_probability(projection),
         "confidence": projection["confidence"],
@@ -374,6 +389,7 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         "projection_summary": projection_summary,
         "match": match,
         "availability": context.get("availability"),
+        "opponent_context": context.get("opponent_context"),
         "context_chips": context.get("context_chips", []),
         "game_context": context.get("game_context"),
         "offers": offers,
@@ -464,9 +480,69 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
             "unmatched_players": len(unmatched_players),
             "low_confidence_matches": low_confidence,
+            "manual_override_matches": sum(1 for market in markets if market["match"].get("match_method") == "manual_override"),
         },
         "marketMode": board["marketMode"],
         "alerts": board["alerts"],
+    }
+
+
+def model_readiness_coverage() -> dict[str, Any]:
+    board = dashboard_grouped(include_secondary=False)
+    raw = dashboard(include_secondary=False)
+    markets = board["markets"]
+    props = raw["props"]
+    identity = {
+        "total_markets": len(markets),
+        "high_confidence_markets": sum(1 for market in markets if market["match"].get("matched") and not market["match"].get("is_low_confidence")),
+        "low_confidence_markets": sum(1 for market in markets if market["match"].get("is_low_confidence")),
+        "manual_override_markets": sum(1 for market in markets if market["match"].get("match_method") == "manual_override"),
+        "unmatched_markets": sum(1 for market in markets if not market["match"].get("matched")),
+    }
+    availability = {
+        "known_status_markets": sum(1 for market in markets if (market.get("availability") or {}).get("player_status") not in {None, "unknown"}),
+        "unknown_or_missing_markets": sum(1 for market in markets if (market.get("availability") or {}).get("player_status") in {None, "unknown"}),
+        "fresh_markets": sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "fresh"),
+        "stale_markets": sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "stale"),
+        "out_questionable_doubtful_markets": sum(
+            1
+            for market in markets
+            if (market.get("availability") or {}).get("player_status") in {"out", "inactive", "questionable", "doubtful"}
+        ),
+    }
+    opponent = {
+        "with_context_markets": sum(
+            1
+            for market in markets
+            if not any("unavailable" in note.lower() for note in ((market.get("opponent_context") or {}).get("notes") or []))
+        ),
+        "missing_context_markets": 0,
+    }
+    opponent["missing_context_markets"] = max(0, len(markets) - opponent["with_context_markets"])
+    game_context = {
+        "with_spread_markets": sum(1 for market in markets if (market.get("game_context") or {}).get("spread") is not None),
+        "with_total_markets": sum(1 for market in markets if (market.get("game_context") or {}).get("total") is not None),
+        "with_implied_total_markets": sum(1 for market in markets if (market.get("game_context") or {}).get("team_implied_total") is not None),
+    }
+    game_context["missing_spread_or_total_markets"] = sum(
+        1
+        for market in markets
+        if (market.get("game_context") or {}).get("spread") is None or (market.get("game_context") or {}).get("total") is None
+    )
+    latest_sync_id = board.get("latest_odds_sync_run_id")
+    sync_tagging = {
+        "latest_props": len(props),
+        "props_with_sync_run_id": sum(1 for prop in props if prop.get("sync_run_id") is not None),
+        "props_missing_sync_run_id": sum(1 for prop in props if prop.get("sync_run_id") is None),
+        "latest_sync_run_id": latest_sync_id,
+        "legacy_fallback_active": bool(_latest_board_filter_state().get("legacy_fallback_active")),
+    }
+    return {
+        "identity": identity,
+        "availability": availability,
+        "opponentContext": opponent,
+        "gameEnvironment": game_context,
+        "sync": sync_tagging,
     }
 
 
@@ -763,5 +839,6 @@ def projection_audit() -> dict[str, Any]:
         "low_sample_size": low_sample_size,
         "low_confidence_matches": low_confidence_matches,
         "sample_size_buckets": sample_sizes,
+        "coverage": model_readiness_coverage(),
         "warnings": warnings,
     }

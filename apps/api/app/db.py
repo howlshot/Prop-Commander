@@ -284,6 +284,19 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         """
     )
 
+    for definition in (
+        "active INTEGER NOT NULL DEFAULT 1",
+        "deleted_at TEXT",
+    ):
+        _add_column(conn, "identity_overrides", definition)
+
+    for definition in (
+        "expires_at TEXT",
+        "expired_at TEXT",
+        "note TEXT",
+    ):
+        _add_column(conn, "player_status_snapshots", definition)
+
     conn.executescript(
         """
         CREATE INDEX IF NOT EXISTS idx_player_game_logs_player_date ON player_game_logs(player_id, game_date);
@@ -298,8 +311,10 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_game_source_links_espn ON game_source_links(espn_game_id);
         CREATE INDEX IF NOT EXISTS idx_identity_overrides_prop_player ON identity_overrides(prop_player_id);
         CREATE INDEX IF NOT EXISTS idx_identity_overrides_stats_source ON identity_overrides(stats_source, stats_source_id);
+        CREATE INDEX IF NOT EXISTS idx_identity_overrides_active ON identity_overrides(active, prop_player_id);
         CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_player ON player_status_snapshots(player_id, report_date);
         CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_game ON player_status_snapshots(game_id);
+        CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_expiry ON player_status_snapshots(expires_at, expired_at);
         CREATE INDEX IF NOT EXISTS idx_injury_reports_source_date ON injury_reports(source, report_date);
         """
     )
@@ -641,6 +656,8 @@ CREATE TABLE IF NOT EXISTS identity_overrides (
   confidence REAL NOT NULL DEFAULT 1.0,
   verified_by TEXT,
   notes TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  deleted_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(prop_player_id) REFERENCES players(id),
@@ -673,6 +690,9 @@ CREATE TABLE IF NOT EXISTS player_status_snapshots (
   fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   freshness_status TEXT NOT NULL DEFAULT 'missing',
   confidence REAL NOT NULL DEFAULT 0.0,
+  expires_at TEXT,
+  expired_at TEXT,
+  note TEXT,
   raw_payload_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -1,4 +1,16 @@
-import type { DashboardData, EvidencePacket, GroupedDashboardData, MatchingStatus, ProjectionAudit, PropDetail, ResultsData } from "./types";
+import type {
+  DashboardData,
+  EvidencePacket,
+  GroupedDashboardData,
+  InjuryStatusData,
+  ManualInjuryPayload,
+  MatchingCandidate,
+  MatchingOverridePayload,
+  MatchingStatus,
+  ProjectionAudit,
+  PropDetail,
+  ResultsData
+} from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -29,8 +41,25 @@ export const api = {
   reconcileGames: () => request<Record<string, unknown>>("/games/reconcile", { method: "POST" }),
   gradeFinalGames: () => request<Record<string, unknown>>("/results/grade-final-games", { method: "POST" }),
   refreshInjuries: () => request<Record<string, unknown>>("/injuries/refresh", { method: "POST" }),
-  injuriesStatus: () => request<Record<string, unknown>>("/injuries/status"),
+  injuriesStatus: () => request<InjuryStatusData>("/injuries/status"),
+  createManualInjury: (payload: ManualInjuryPayload) =>
+    request<Record<string, unknown>>("/injuries/manual", { method: "POST", body: JSON.stringify(payload) }),
+  updateInjuryStatus: (id: string | number, payload: Partial<ManualInjuryPayload>) =>
+    request<Record<string, unknown>>(`/injuries/statuses/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  expireInjuryStatus: (id: string | number) =>
+    request<Record<string, unknown>>(`/injuries/statuses/${id}/expire`, { method: "POST" }),
   matchingStatus: () => request<MatchingStatus>("/matching/status"),
+  matchingCandidates: (name: string, team = "") =>
+    request<{ candidates: MatchingCandidate[] }>(
+      `/matching/candidates?name=${encodeURIComponent(name)}&team=${encodeURIComponent(team)}`
+    ),
+  createMatchingOverride: (payload: MatchingOverridePayload) =>
+    request<Record<string, unknown>>("/matching/overrides", { method: "POST", body: JSON.stringify(payload) }),
+  updateMatchingOverride: (id: string | number, payload: MatchingOverridePayload) =>
+    request<Record<string, unknown>>(`/matching/overrides/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  deleteMatchingOverride: (id: string | number) =>
+    request<Record<string, unknown>>(`/matching/overrides/${id}`, { method: "DELETE" }),
+  rebuildMatching: () => request<MatchingStatus>("/matching/rebuild", { method: "POST" }),
   projectionAudit: () => request<ProjectionAudit>("/projections/audit"),
   results: () => request<ResultsData>("/results"),
   settings: () => request<Record<string, unknown>>("/settings/status")

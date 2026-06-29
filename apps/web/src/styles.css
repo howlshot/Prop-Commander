@@ -430,6 +430,10 @@ tbody tr {
   @apply grid grid-cols-2 gap-3;
 }
 
+.readiness-grid {
+  @apply mb-4 md:grid-cols-3;
+}
+
 .stat {
   @apply rounded-md border border-white/10 bg-black/25 p-3;
 }
@@ -492,6 +496,65 @@ tbody tr {
 
 .mini-table {
   @apply min-w-[680px];
+}
+
+.settings-table {
+  @apply min-w-[760px] text-sm;
+}
+
+.settings-table td,
+.settings-table th {
+  @apply p-3 text-left align-top;
+}
+
+.settings-table td span {
+  @apply mt-1 block text-xs text-white/45;
+}
+
+.settings-grid {
+  @apply grid min-w-0 gap-4 xl:grid-cols-[1.2fr_0.8fr];
+}
+
+.settings-form {
+  @apply min-w-0 space-y-3 rounded-md border border-white/10 bg-black/20 p-3;
+}
+
+.settings-form h3 {
+  @apply text-sm font-black uppercase text-white/60;
+}
+
+.settings-form input,
+.settings-form select,
+.settings-form textarea {
+  @apply w-full rounded-md border border-white/10 bg-black/35 px-3 py-2 text-sm text-white outline-none placeholder:text-white/30;
+}
+
+.settings-form textarea {
+  @apply min-h-20 resize-y;
+}
+
+.tiny-button {
+  @apply mr-2 mt-1 inline-flex h-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.055] px-3 text-xs font-black text-white hover:border-command-mint/50 hover:text-command-mint;
+}
+
+.form-message {
+  @apply rounded-md border border-command-cyan/20 bg-command-cyan/10 p-2 text-xs text-command-cyan;
+}
+
+.candidate-list {
+  @apply max-h-72 space-y-2 overflow-auto;
+}
+
+.candidate-row {
+  @apply block w-full rounded-md border border-white/10 bg-white/[0.04] p-3 text-left hover:border-command-mint/50;
+}
+
+.candidate-row strong {
+  @apply block text-sm text-white;
+}
+
+.candidate-row span {
+  @apply mt-1 block text-xs text-white/50;
 }
 
 .mini-table th {

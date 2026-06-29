@@ -35,8 +35,19 @@ def normalize_status(value: str | None) -> str:
     return "unknown"
 
 
-def freshness_status(fetched_at: str | None, report_date: str | None = None, now: datetime | None = None) -> str:
+def freshness_status(
+    fetched_at: str | None,
+    report_date: str | None = None,
+    now: datetime | None = None,
+    expires_at: str | None = None,
+    expired_at: str | None = None,
+) -> str:
     now = now or datetime.now(timezone.utc)
+    if expired_at:
+        return "stale"
+    parsed_expiry = parse_datetime(expires_at)
+    if parsed_expiry is not None and parsed_expiry.astimezone(timezone.utc) <= now:
+        return "stale"
     parsed = parse_datetime(fetched_at)
     if parsed is None:
         return "missing"
@@ -125,22 +136,27 @@ def upsert_status_snapshot(
     fetched_at: str | None = None,
     confidence: float = 1.0,
     raw_payload: dict[str, Any] | None = None,
+    expires_at: str | None = None,
+    note: str | None = None,
 ) -> dict[str, Any]:
     normalized_status = normalize_status(status)
     fetched_at = fetched_at or datetime.now(timezone.utc).isoformat()
+    if source == "manual" and not expires_at and not report_date:
+        base_time = parse_datetime(fetched_at) or datetime.now(timezone.utc)
+        expires_at = (base_time.astimezone(timezone.utc) + timedelta(hours=24)).isoformat()
     team_id = ensure_team(source, None, team_name) if team_name else None
     match = find_player_match(player_name, team_id=team_id)
     player_id = match.get("player_id") if match.get("matched") else ensure_player(source, None, player_name, team_id=team_id)
-    fresh = freshness_status(fetched_at, report_date)
+    fresh = freshness_status(fetched_at, report_date, expires_at=expires_at)
     with connect() as conn:
         cur = conn.execute(
             """
             INSERT INTO player_status_snapshots(
               player_id, source, source_player_name, team_id, team_name, status,
               injury_description, report_date, game_id, fetched_at, freshness_status,
-              confidence, raw_payload_json
+              confidence, expires_at, note, raw_payload_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 player_id,
@@ -155,6 +171,8 @@ def upsert_status_snapshot(
                 fetched_at,
                 fresh,
                 confidence,
+                expires_at,
+                note,
                 json_dumps(raw_payload or {}),
             ),
         )
@@ -172,8 +190,65 @@ def manual_status(payload: dict[str, Any]) -> dict[str, Any]:
         report_date=payload.get("report_date"),
         game_id=payload.get("game_id"),
         confidence=1.0,
+        expires_at=payload.get("expires_at"),
+        note=payload.get("note"),
         raw_payload=payload,
     )
+
+
+def update_status_snapshot(status_id: int, payload: dict[str, Any]) -> dict[str, Any] | None:
+    with connect() as conn:
+        existing = conn.execute("SELECT * FROM player_status_snapshots WHERE id = ?", (status_id,)).fetchone()
+        if existing is None:
+            return None
+        fetched_at = payload.get("fetched_at") or existing["fetched_at"]
+        report_date = payload.get("report_date") if "report_date" in payload else existing["report_date"]
+        expires_at = payload.get("expires_at") if "expires_at" in payload else existing["expires_at"]
+        expired_at = payload.get("expired_at") if "expired_at" in payload else existing["expired_at"]
+        next_status = normalize_status(payload.get("status") or existing["status"])
+        fresh = freshness_status(fetched_at, report_date, expires_at=expires_at, expired_at=expired_at)
+        conn.execute(
+            """
+            UPDATE player_status_snapshots
+            SET status = ?, injury_description = ?, report_date = ?, game_id = ?,
+                fetched_at = ?, freshness_status = ?, expires_at = ?, expired_at = ?,
+                note = ?, raw_payload_json = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                next_status,
+                payload.get("injury_description") if "injury_description" in payload else existing["injury_description"],
+                report_date,
+                payload.get("game_id") if "game_id" in payload else existing["game_id"],
+                fetched_at,
+                fresh,
+                expires_at,
+                expired_at,
+                payload.get("note") if "note" in payload else existing["note"],
+                json_dumps(payload or {}),
+                status_id,
+            ),
+        )
+        row = conn.execute("SELECT * FROM player_status_snapshots WHERE id = ?", (status_id,)).fetchone()
+    return row_to_dict(row)
+
+
+def expire_status_snapshot(status_id: int) -> dict[str, Any] | None:
+    now = datetime.now(timezone.utc).isoformat()
+    with connect() as conn:
+        existing = conn.execute("SELECT * FROM player_status_snapshots WHERE id = ?", (status_id,)).fetchone()
+        if existing is None:
+            return None
+        conn.execute(
+            """
+            UPDATE player_status_snapshots
+            SET expired_at = ?, freshness_status = 'stale', updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (now, status_id),
+        )
+        row = conn.execute("SELECT * FROM player_status_snapshots WHERE id = ?", (status_id,)).fetchone()
+    return row_to_dict(row)
 
 
 async def refresh_injuries() -> dict[str, Any]:
@@ -248,7 +323,12 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
             "warnings": ["No injury or availability status is stored for this player."],
         }
     data = row_to_dict(row) or {}
-    data["freshness_status"] = freshness_status(data.get("fetched_at"), data.get("report_date"))
+    data["freshness_status"] = freshness_status(
+        data.get("fetched_at"),
+        data.get("report_date"),
+        expires_at=data.get("expires_at"),
+        expired_at=data.get("expired_at"),
+    )
     warnings: list[str] = []
     if data["freshness_status"] != "fresh":
         warnings.append(f"Availability data is {data['freshness_status']}.")
@@ -263,8 +343,44 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
         "fetched_at": data.get("fetched_at"),
         "freshness_status": data["freshness_status"],
         "confidence": data.get("confidence"),
+        "expires_at": data.get("expires_at"),
+        "expired_at": data.get("expired_at"),
+        "status_id": data.get("id"),
         "warnings": warnings,
     }
+
+
+def _report_summary(report: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not report:
+        return None
+    raw_text = report.get("raw_text") or ""
+    raw_payload = report.get("raw_payload_json") or "{}"
+    payload: dict[str, Any] = {}
+    try:
+        payload = json.loads(raw_payload)
+    except json.JSONDecodeError:
+        payload = {}
+    parsed_count = payload.get("parsed_rows")
+    warning_count = len(payload.get("warnings") or []) if isinstance(payload.get("warnings"), list) else 0
+    parser_status = "parsed" if parsed_count else "warning" if payload.get("error") or raw_text else "missing"
+    return {
+        "id": report.get("id"),
+        "source": report.get("source"),
+        "source_report_id": report.get("source_report_id"),
+        "report_date": report.get("report_date"),
+        "fetched_at": report.get("fetched_at"),
+        "parsed_status_count": parsed_count,
+        "warning_count": warning_count,
+        "raw_text_length": len(raw_text),
+        "raw_payload_size": len(raw_payload),
+        "parser_status": parser_status,
+    }
+
+
+def injury_report_raw(report_id: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = row_to_dict(conn.execute("SELECT * FROM injury_reports WHERE id = ?", (report_id,)).fetchone())
+    return row
 
 
 def injuries_status() -> dict[str, Any]:
@@ -285,11 +401,52 @@ def injuries_status() -> dict[str, Any]:
         covered = row_to_dict(
             conn.execute("SELECT COUNT(DISTINCT player_id) AS players_covered FROM player_status_snapshots").fetchone()
         )
+        manual = row_to_dict(
+            conn.execute("SELECT COUNT(*) AS manual_statuses FROM player_status_snapshots WHERE source = 'manual'").fetchone()
+        )
+        current = rows_to_dicts(
+            conn.execute(
+                """
+                WITH latest AS (
+                  SELECT MAX(id) AS id
+                  FROM player_status_snapshots
+                  GROUP BY player_id
+                )
+                SELECT pss.*, p.name AS player_name, t.name AS normalized_team_name
+                FROM latest
+                JOIN player_status_snapshots pss ON pss.id = latest.id
+                LEFT JOIN players p ON p.id = pss.player_id
+                LEFT JOIN teams t ON t.id = pss.team_id
+                ORDER BY
+                  CASE pss.status
+                    WHEN 'out' THEN 1 WHEN 'inactive' THEN 2 WHEN 'doubtful' THEN 3
+                    WHEN 'questionable' THEN 4 WHEN 'probable' THEN 5 ELSE 6 END,
+                  p.name
+                LIMIT 200
+                """
+            ).fetchall()
+        )
     stale_missing = sum(int(row["count"]) for row in counts if row["freshness_status"] != "fresh")
+    freshness_counts: dict[str, int] = {}
+    status_counts: dict[str, int] = {}
+    for row in counts:
+        freshness_counts[row["freshness_status"]] = freshness_counts.get(row["freshness_status"], 0) + int(row["count"])
+        status_counts[row["status"]] = status_counts.get(row["status"], 0) + int(row["count"])
+    for row in current:
+        row["freshness_status"] = freshness_status(
+            row.get("fetched_at"),
+            row.get("report_date"),
+            expires_at=row.get("expires_at"),
+            expired_at=row.get("expired_at"),
+        )
     return {
         "source": "wnba_official",
-        "latestReport": latest_report,
+        "latestReport": _report_summary(latest_report),
         "playersCovered": (covered or {}).get("players_covered", 0),
         "staleOrMissingCount": stale_missing,
         "statusCounts": counts,
+        "statusSummary": status_counts,
+        "freshnessSummary": freshness_counts,
+        "manualStatuses": (manual or {}).get("manual_statuses", 0),
+        "currentStatuses": current,
     }

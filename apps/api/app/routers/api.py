@@ -9,11 +9,25 @@ from ..config import get_settings
 from ..db import connect, json_dumps
 from ..markets import MARKET_LABELS
 from ..services.ai_bridge import analyze_prop, bridge_status
-from ..services.entity_matching import create_identity_override, matching_status, unmatched_prop_players
+from ..services.entity_matching import (
+    create_identity_override,
+    delete_identity_override,
+    matching_candidates,
+    matching_status,
+    unmatched_prop_players,
+    update_identity_override,
+)
 from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
-from ..services.injuries import injuries_status, manual_status, refresh_injuries
+from ..services.injuries import (
+    expire_status_snapshot,
+    injuries_status,
+    injury_report_raw,
+    manual_status,
+    refresh_injuries,
+    update_status_snapshot,
+)
 from ..services.odds_api import refresh_game, refresh_today
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
@@ -68,6 +82,17 @@ class MatchingOverrideIn(BaseModel):
     notes: str | None = None
 
 
+class MatchingOverrideUpdateIn(BaseModel):
+    prop_player_id: int | None = None
+    prop_player_name: str | None = None
+    prop_team_name: str | None = None
+    stats_source_id: str | None = None
+    stats_player_id: int | None = None
+    stats_player_name: str | None = None
+    verified_by: str | None = None
+    notes: str | None = None
+
+
 class ManualInjuryIn(BaseModel):
     player_name: str
     team: str | None = None
@@ -77,6 +102,18 @@ class ManualInjuryIn(BaseModel):
     note: str | None = None
     report_date: str | None = None
     game_id: int | None = None
+    expires_at: str | None = None
+
+
+class ManualInjuryUpdateIn(BaseModel):
+    status: str | None = None
+    injury_description: str | None = None
+    note: str | None = None
+    report_date: str | None = None
+    game_id: int | None = None
+    fetched_at: str | None = None
+    expires_at: str | None = None
+    expired_at: str | None = None
 
 
 @router.get("/health")
@@ -318,7 +355,45 @@ async def get_matching_status() -> dict[str, Any]:
 
 @router.post("/matching/override")
 async def post_matching_override(payload: MatchingOverrideIn) -> dict[str, Any]:
-    return create_identity_override(**payload.model_dump())
+    try:
+        return create_identity_override(**payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/matching/candidates")
+async def get_matching_candidates(
+    name: str | None = Query(None),
+    team: str | None = Query(None),
+    limit: int = Query(25, ge=1, le=100),
+) -> dict[str, Any]:
+    return {"candidates": matching_candidates(name=name, team=team, limit=limit)}
+
+
+@router.post("/matching/overrides")
+async def post_matching_overrides(payload: MatchingOverrideIn) -> dict[str, Any]:
+    return await post_matching_override(payload)
+
+
+@router.put("/matching/overrides/{override_id}")
+async def put_matching_override(override_id: int, payload: MatchingOverrideUpdateIn) -> dict[str, Any]:
+    updated = update_identity_override(override_id, **payload.model_dump(exclude_unset=True))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Identity override not found.")
+    return updated
+
+
+@router.delete("/matching/overrides/{override_id}")
+async def delete_matching_override_route(override_id: int) -> dict[str, Any]:
+    deleted = delete_identity_override(override_id)
+    if deleted is None:
+        raise HTTPException(status_code=404, detail="Identity override not found.")
+    return {"deleted": True, "override": deleted}
+
+
+@router.post("/matching/rebuild")
+async def post_matching_rebuild() -> dict[str, Any]:
+    return matching_status()
 
 
 @router.post("/injuries/refresh")
@@ -334,6 +409,30 @@ async def post_injuries_manual(payload: ManualInjuryIn) -> dict[str, Any]:
 @router.get("/injuries/status")
 async def get_injuries_status() -> dict[str, Any]:
     return injuries_status()
+
+
+@router.get("/injuries/reports/{report_id}/raw")
+async def get_injury_report_raw(report_id: int) -> dict[str, Any]:
+    report = injury_report_raw(report_id)
+    if report is None:
+        raise HTTPException(status_code=404, detail="Injury report not found.")
+    return report
+
+
+@router.put("/injuries/statuses/{status_id}")
+async def put_injury_status(status_id: int, payload: ManualInjuryUpdateIn) -> dict[str, Any]:
+    updated = update_status_snapshot(status_id, payload.model_dump(exclude_unset=True))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Injury status not found.")
+    return updated
+
+
+@router.post("/injuries/statuses/{status_id}/expire")
+async def post_expire_injury_status(status_id: int) -> dict[str, Any]:
+    expired = expire_status_snapshot(status_id)
+    if expired is None:
+        raise HTTPException(status_code=404, detail="Injury status not found.")
+    return expired
 
 
 @router.get("/context/teams/{team_id}")

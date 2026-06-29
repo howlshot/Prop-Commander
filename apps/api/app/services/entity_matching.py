@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import Any
 
-from ..db import connect, rows_to_dicts
+from ..db import connect, row_to_dict, rows_to_dicts
 
 
 def normalize_name(name: str | None) -> str:
@@ -119,6 +119,8 @@ def create_identity_override(
     verified_by: str | None = None,
     notes: str | None = None,
 ) -> dict[str, Any]:
+    if stats_player_id is None and not stats_source_id:
+        raise ValueError("stats_source_id or stats_player_id is required.")
     with connect() as conn:
         if stats_player_id is None:
             row = conn.execute(
@@ -132,9 +134,9 @@ def create_identity_override(
             """
             INSERT INTO identity_overrides(
               prop_player_id, prop_player_name, prop_team_name, stats_source_id,
-              stats_player_id, stats_player_name, verified_by, notes
+              stats_player_id, stats_player_name, verified_by, notes, active
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
             """,
             (
                 prop_player_id,
@@ -181,6 +183,174 @@ def create_identity_override(
             )
         row = conn.execute("SELECT * FROM identity_overrides WHERE id = ?", (override_id,)).fetchone()
     return dict(row)
+
+
+def update_identity_override(
+    override_id: int,
+    prop_player_id: int | None = None,
+    prop_player_name: str | None = None,
+    prop_team_name: str | None = None,
+    stats_source_id: str | None = None,
+    stats_player_id: int | None = None,
+    stats_player_name: str | None = None,
+    verified_by: str | None = None,
+    notes: str | None = None,
+) -> dict[str, Any] | None:
+    with connect() as conn:
+        existing = conn.execute("SELECT * FROM identity_overrides WHERE id = ? AND active = 1", (override_id,)).fetchone()
+        if existing is None:
+            return None
+        next_prop_player_id = prop_player_id if prop_player_id is not None else existing["prop_player_id"]
+        next_stats_source_id = stats_source_id or existing["stats_source_id"]
+        next_stats_player_id = stats_player_id if stats_player_id is not None else existing["stats_player_id"]
+        next_stats_player_name = stats_player_name or existing["stats_player_name"]
+        if next_stats_player_id is None and next_stats_source_id:
+            row = conn.execute(
+                "SELECT id, name FROM players WHERE source = 'espn' AND source_id = ? ORDER BY id LIMIT 1",
+                (next_stats_source_id,),
+            ).fetchone()
+            if row:
+                next_stats_player_id = int(row["id"])
+                next_stats_player_name = next_stats_player_name or row["name"]
+        conn.execute(
+            """
+            UPDATE identity_overrides
+            SET prop_player_id = ?, prop_player_name = ?, prop_team_name = ?,
+                stats_source_id = ?, stats_player_id = ?, stats_player_name = ?,
+                verified_by = ?, notes = ?, updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
+            (
+                next_prop_player_id,
+                prop_player_name if prop_player_name is not None else existing["prop_player_name"],
+                prop_team_name if prop_team_name is not None else existing["prop_team_name"],
+                next_stats_source_id,
+                next_stats_player_id,
+                next_stats_player_name,
+                verified_by if verified_by is not None else existing["verified_by"],
+                notes if notes is not None else existing["notes"],
+                override_id,
+            ),
+        )
+        if next_prop_player_id is not None:
+            conn.execute(
+                """
+                INSERT INTO entity_id_map(
+                  entity_type, internal_id, canonical_id, source, source_id, source_name,
+                  confidence, match_method, verified, verified_by, verified_at, notes, updated_at
+                )
+                VALUES ('player', ?, COALESCE(?, ?), 'manual_override', ?, ?, 1.0,
+                        'manual_override', 1, ?, CURRENT_TIMESTAMP, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(entity_type, source, source_id) DO UPDATE SET
+                  internal_id=excluded.internal_id,
+                  canonical_id=excluded.canonical_id,
+                  source_name=excluded.source_name,
+                  confidence=excluded.confidence,
+                  match_method=excluded.match_method,
+                  verified=excluded.verified,
+                  verified_by=excluded.verified_by,
+                  verified_at=excluded.verified_at,
+                  notes=excluded.notes,
+                  updated_at=CURRENT_TIMESTAMP
+                """,
+                (
+                    next_prop_player_id,
+                    next_stats_player_id,
+                    next_prop_player_id,
+                    str(next_prop_player_id),
+                    prop_player_name if prop_player_name is not None else existing["prop_player_name"],
+                    verified_by if verified_by is not None else existing["verified_by"],
+                    notes if notes is not None else existing["notes"],
+                ),
+            )
+        row = conn.execute("SELECT * FROM identity_overrides WHERE id = ?", (override_id,)).fetchone()
+    return row_to_dict(row)
+
+
+def delete_identity_override(override_id: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        existing = conn.execute("SELECT * FROM identity_overrides WHERE id = ? AND active = 1", (override_id,)).fetchone()
+        if existing is None:
+            return None
+        conn.execute(
+            "UPDATE identity_overrides SET active = 0, deleted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (override_id,),
+        )
+        if existing["prop_player_id"] is not None:
+            conn.execute(
+                """
+                DELETE FROM entity_id_map
+                WHERE entity_type = 'player' AND source = 'manual_override' AND source_id = ?
+                """,
+                (str(existing["prop_player_id"]),),
+            )
+    return row_to_dict(existing)
+
+
+def matching_candidates(name: str | None = None, team: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
+    normalized = normalize_name(name)
+    team_normalized = normalize_name(team)
+    params: list[Any] = []
+    filters = ["pgl.id IS NOT NULL"]
+    if normalized:
+        filters.append("p.normalized_name LIKE ?")
+        params.append(f"%{normalized}%")
+    if team_normalized:
+        filters.append("COALESCE(t.normalized_name, '') LIKE ?")
+        params.append(f"%{team_normalized}%")
+    params.append(limit)
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT
+                  p.id AS stats_player_id,
+                  p.name AS stats_player_name,
+                  p.source AS player_source,
+                  p.source_id AS stats_source_id,
+                  t.name AS team_name,
+                  COUNT(pgl.id) AS logs_sample_size,
+                  MAX(pgl.source_player_id) AS latest_source_player_id,
+                  MAX(pgl.game_date) AS latest_game_date
+                FROM players p
+                JOIN player_game_logs pgl ON pgl.player_id = p.id
+                LEFT JOIN teams t ON t.id = p.team_id
+                WHERE {' AND '.join(filters)}
+                GROUP BY p.id, p.name, p.source, p.source_id, t.name
+                ORDER BY
+                  CASE WHEN p.normalized_name = ? THEN 0 ELSE 1 END,
+                  logs_sample_size DESC,
+                  p.name
+                LIMIT ?
+                """,
+                [*params[:-1], normalized, params[-1]],
+            ).fetchall()
+        )
+    for row in rows:
+        row["stats_source_id"] = row.get("stats_source_id") or row.get("latest_source_player_id")
+    return rows
+
+
+def list_identity_overrides(active_only: bool = True) -> list[dict[str, Any]]:
+    clause = "WHERE io.active = 1" if active_only else ""
+    with connect() as conn:
+        return rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT io.*, p.name AS current_prop_player_name, sp.name AS current_stats_player_name,
+                       t.name AS current_stats_team_name,
+                       COUNT(pgl.id) AS logs_sample_size
+                FROM identity_overrides io
+                LEFT JOIN players p ON p.id = io.prop_player_id
+                LEFT JOIN players sp ON sp.id = io.stats_player_id
+                LEFT JOIN teams t ON t.id = sp.team_id
+                LEFT JOIN player_game_logs pgl ON pgl.player_id = io.stats_player_id
+                {clause}
+                GROUP BY io.id
+                ORDER BY io.updated_at DESC, io.id DESC
+                """
+            ).fetchall()
+        )
 
 
 def find_player_match(name: str, team_id: int | None = None) -> dict[str, Any]:
@@ -236,6 +406,7 @@ def match_provenance(player_id: int) -> dict[str, Any]:
             SELECT *
             FROM identity_overrides
             WHERE prop_player_id = ?
+              AND active = 1
             ORDER BY id DESC
             LIMIT 1
             """,
@@ -374,10 +545,14 @@ def matching_status() -> dict[str, Any]:
         players = rows_to_dicts(
             conn.execute(
                 """
-                SELECT p.id, p.name, COUNT(pps.id) AS prop_count
+                SELECT p.id, p.name, t.name AS team_name,
+                       MAX(g.home_team || ' vs ' || g.away_team) AS matchup_hint,
+                       COUNT(pps.id) AS prop_count
                 FROM players p
                 JOIN player_prop_snapshots pps ON pps.player_id = p.id
-                GROUP BY p.id, p.name
+                LEFT JOIN teams t ON t.id = p.team_id
+                LEFT JOIN games g ON g.id = pps.game_id
+                GROUP BY p.id, p.name, t.name
                 ORDER BY p.name
                 """
             ).fetchall()
@@ -397,6 +572,10 @@ def matching_status() -> dict[str, Any]:
                 {
                     "player_id": player["id"],
                     "player_name": player["name"],
+                    "prop_player_id": player["id"],
+                    "prop_player_name": player["name"],
+                    "prop_team": player.get("team_name"),
+                    "matchup_hint": player.get("matchup_hint"),
                     "prop_count": player["prop_count"],
                     "candidates": provenance.get("candidates", []),
                     "reason": "ambiguous_normalized_name",
@@ -408,6 +587,10 @@ def matching_status() -> dict[str, Any]:
                 {
                     "player_id": player["id"],
                     "player_name": player["name"],
+                    "prop_player_id": player["id"],
+                    "prop_player_name": player["name"],
+                    "prop_team": player.get("team_name"),
+                    "matchup_hint": player.get("matchup_hint"),
                     "prop_count": player["prop_count"],
                     "reason": "no_stat_player_match",
                 }
@@ -427,18 +610,43 @@ def matching_status() -> dict[str, Any]:
                 {
                     "player_id": player["id"],
                     "player_name": player["name"],
+                    "prop_player_id": player["id"],
+                    "prop_player_name": player["name"],
+                    "prop_team": player.get("team_name"),
+                    "matchup_hint": player.get("matchup_hint"),
+                    "matched_player_id": provenance.get("stats_player_id"),
+                    "matched_player_name": provenance.get("stats_player_name") or provenance.get("stats_player_id"),
+                    "stats_source_player_id": provenance.get("stats_source_player_id"),
                     "matched_to": provenance.get("stats_player_name") or provenance.get("stats_player_id"),
+                    "match_method": provenance["match_method"],
+                    "match_confidence": provenance["match_confidence"],
                     "confidence": provenance["match_confidence"],
+                    "logs_sample_size": provenance.get("logs_sample_size") or 0,
                     "prop_count": player["prop_count"],
                     "reason": provenance["match_method"],
                 }
             )
+    overrides = list_identity_overrides(active_only=True)
+    summary = {
+        "total_prop_players": len(players),
+        "matched_players": matched,
+        "high_confidence_matches": high_confidence,
+        "unmatched_players": len(unmatched),
+        "ambiguous_matches": len(ambiguous),
+        "ambiguous_players": len(ambiguous),
+        "low_confidence_matches": len(low_confidence),
+        "manual_overrides": manual_overrides,
+        "source_id_matches": source_id_matches,
+        "team_aware_matches": team_aware_matches,
+    }
     return {
+        "summary": summary,
         "total_prop_players": len(players),
         "matched_players": matched,
         "high_confidence_matches": high_confidence,
         "unmatched_players": len(unmatched),
         "ambiguous_players": len(ambiguous),
+        "ambiguous_matches": len(ambiguous),
         "low_confidence_matches": len(low_confidence),
         "manual_overrides": manual_overrides,
         "source_id_matches": source_id_matches,
@@ -446,4 +654,5 @@ def matching_status() -> dict[str, Any]:
         "unmatched": unmatched[:100],
         "ambiguous": ambiguous[:100],
         "low_confidence": low_confidence[:100],
+        "manual_override_rows": overrides[:100],
     }

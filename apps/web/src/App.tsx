@@ -25,6 +25,8 @@ import type {
   GroupedDashboardData,
   GroupedMarket,
   GroupedOffer,
+  InjuryStatusData,
+  MatchingCandidate,
   MatchupSummary,
   MatchingStatus,
   ProjectionAudit,
@@ -79,6 +81,16 @@ function fmtTime(value: string | null | undefined) {
 function fmtDate(value: string | null | undefined) {
   if (!value) return "-";
   return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(value));
+}
+
+function asText(value: unknown, fallback = "-") {
+  if (value === null || value === undefined || value === "") return fallback;
+  return String(value);
+}
+
+function asNumber(value: unknown, fallback = 0) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
 }
 
 function Shell() {
@@ -1013,15 +1025,22 @@ function SettingsPage() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [matching, setMatching] = useState<MatchingStatus | null>(null);
   const [audit, setAudit] = useState<ProjectionAudit | null>(null);
+  const [injuries, setInjuries] = useState<InjuryStatusData | null>(null);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, matchingStatus, projectionAudit] = await Promise.all([api.settings(), api.matchingStatus(), api.projectionAudit()]);
+    const [settings, matchingStatus, projectionAudit, injuryStatus] = await Promise.all([
+      api.settings(),
+      api.matchingStatus(),
+      api.projectionAudit(),
+      api.injuriesStatus()
+    ]);
     setData(settings);
     setMatching(matchingStatus);
     setAudit(projectionAudit);
+    setInjuries(injuryStatus);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1051,15 +1070,19 @@ function SettingsPage() {
     }
   }
   if (!data) return <LoadingBlock label="Checking settings" />;
+  const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
       <section className="metric-grid">
         <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
-        <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail="Name-only or weak matches" icon={Activity} />
+        <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail={`${matching?.manual_overrides ?? 0} manual overrides`} icon={Activity} />
         <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${audit?.player_history_v1 ?? "-"} player-history`} icon={Gauge} />
-        <Metric title="Injuries" value={String((data.injuries as Record<string, unknown> | undefined)?.playersCovered ?? "-")} detail="Players with status" icon={AlertTriangle} />
+        <Metric title="Injuries" value={String(injuries?.playersCovered ?? "-")} detail={`${injuries?.staleOrMissingCount ?? "-"} stale or missing`} icon={AlertTriangle} />
       </section>
+      {coverage && <CoverageSection coverage={coverage} />}
+      {matching && <IdentityMatchingSection matching={matching} onChanged={load} />}
+      {injuries && <AvailabilitySection injuries={injuries} onChanged={load} onRefresh={refreshInjuries} refreshing={refreshingInjuries} />}
       <section className="panel">
         <div className="panel-heading">
           <Settings size={18} />
@@ -1073,7 +1096,7 @@ function SettingsPage() {
             <span>{refreshingInjuries ? "Refreshing" : "Refresh injuries"}</span>
           </button>
         </div>
-        <pre className="status-json">{JSON.stringify(data, null, 2)}</pre>
+        <pre className="status-json compact-json">{JSON.stringify({ settings: data, audit }, null, 2)}</pre>
       </section>
       {refreshResult && (
         <section className="panel">
@@ -1084,16 +1107,318 @@ function SettingsPage() {
           <pre className="status-json">{JSON.stringify(refreshResult, null, 2)}</pre>
         </section>
       )}
-      {(matching || audit) && (
-        <section className="panel">
-          <div className="panel-heading">
-            <ShieldCheck size={18} />
-            <h2>Matching and projection audit</h2>
-          </div>
-          <pre className="status-json">{JSON.stringify({ matching, audit }, null, 2)}</pre>
-        </section>
-      )}
     </div>
+  );
+}
+
+function CoverageSection({ coverage }: { coverage: Record<string, Record<string, unknown>> }) {
+  const identity = coverage.identity ?? {};
+  const availability = coverage.availability ?? {};
+  const game = coverage.gameEnvironment ?? {};
+  const sync = coverage.sync ?? {};
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <Gauge size={18} />
+        <h2>Model readiness</h2>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="High identity" value={`${asNumber(identity.high_confidence_markets)}/${asNumber(identity.total_markets)}`} compact />
+        <Stat label="Low identity" value={String(asNumber(identity.low_confidence_markets))} compact />
+        <Stat label="Known status" value={`${asNumber(availability.known_status_markets)}/${asNumber(identity.total_markets)}`} compact />
+        <Stat label="Stale status" value={String(asNumber(availability.stale_markets))} compact />
+        <Stat label="Spread/total missing" value={String(asNumber(game.missing_spread_or_total_markets))} compact />
+        <Stat label="Sync tagged" value={`${asNumber(sync.props_with_sync_run_id)}/${asNumber(sync.latest_props)}`} compact />
+      </div>
+      {Boolean(sync.legacy_fallback_active) && <div className="note">Latest board is using legacy timestamp fallback because current rows are not sync-run tagged.</div>}
+    </section>
+  );
+}
+
+function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingStatus; onChanged: () => Promise<void> }) {
+  const [selected, setSelected] = useState<Record<string, unknown> | null>(null);
+  const [query, setQuery] = useState("");
+  const [team, setTeam] = useState("");
+  const [notes, setNotes] = useState("");
+  const [candidates, setCandidates] = useState<MatchingCandidate[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const rows: Array<Record<string, unknown>> = [
+    ...((matching.low_confidence ?? []).map((row) => ({ ...row, status: "low" }))),
+    ...((matching.unmatched ?? []).map((row) => ({ ...row, status: "unmatched" }))),
+    ...((matching.ambiguous ?? []).map((row) => ({ ...row, status: "ambiguous" }))),
+    ...((matching.manual_override_rows ?? []).map((row) => ({ ...row, status: "manual" })))
+  ].slice(0, 80);
+
+  function choose(row: Record<string, unknown>) {
+    setSelected(row);
+    setQuery(asText(row.prop_player_name ?? row.player_name ?? row.current_prop_player_name, ""));
+    setTeam(asText(row.prop_team ?? row.prop_team_name, ""));
+    setNotes(asText(row.notes, ""));
+    setCandidates([]);
+    setMessage(null);
+  }
+
+  async function searchCandidates() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await api.matchingCandidates(query, team);
+      setCandidates(result.candidates);
+      if (!result.candidates.length) setMessage("No candidates found.");
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Candidate search failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveOverride(candidate: MatchingCandidate) {
+    if (!selected) return;
+    setBusy(true);
+    setMessage(null);
+    const payload = {
+      prop_player_id: Number(selected.prop_player_id ?? selected.player_id),
+      prop_player_name: asText(selected.prop_player_name ?? selected.player_name ?? selected.current_prop_player_name, ""),
+      prop_team_name: team || null,
+      stats_source_id: candidate.stats_source_id ?? candidate.latest_source_player_id,
+      stats_player_id: candidate.stats_player_id,
+      stats_player_name: candidate.stats_player_name,
+      verified_by: "settings",
+      notes
+    };
+    try {
+      if (selected.status === "manual" && selected.id) {
+        await api.updateMatchingOverride(Number(selected.id), payload);
+      } else {
+        await api.createMatchingOverride(payload);
+      }
+      setMessage("Override saved.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Override save failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeOverride(row: Record<string, unknown>) {
+    if (!row.id) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.deleteMatchingOverride(Number(row.id));
+      setSelected(null);
+      setMessage("Override removed.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Override delete failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <ShieldCheck size={18} />
+        <h2>Identity matching</h2>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Players" value={String(matching.total_prop_players ?? 0)} compact />
+        <Stat label="High" value={String(matching.high_confidence_matches ?? 0)} compact />
+        <Stat label="Low" value={String(matching.low_confidence_matches ?? 0)} compact />
+        <Stat label="Manual" value={String(matching.manual_overrides ?? 0)} compact />
+      </div>
+      <div className="settings-grid">
+        <div className="mini-table-wrap">
+          <table className="mini-table settings-table">
+            <thead>
+              <tr>
+                <th>Prop player</th>
+                <th>Current match</th>
+                <th>Method</th>
+                <th>Conf</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, index) => (
+                <tr key={`${row.status}-${asText(row.id ?? row.player_id)}-${index}`}>
+                  <td>
+                    <strong>{asText(row.prop_player_name ?? row.player_name ?? row.current_prop_player_name)}</strong>
+                    <span>{asText(row.prop_team ?? row.prop_team_name ?? row.matchup_hint, "")}</span>
+                  </td>
+                  <td>{asText(row.matched_player_name ?? row.matched_to ?? row.current_stats_player_name)}</td>
+                  <td>{asText(row.match_method ?? row.reason ?? row.status)}</td>
+                  <td>{row.match_confidence === undefined ? asText(row.confidence) : fmtNum(Number(row.match_confidence), 2)}</td>
+                  <td>
+                    <button className="tiny-button" onClick={() => choose(row)}>{row.status === "manual" ? "Edit" : "Fix"}</button>
+                    {row.status === "manual" && <button className="tiny-button" onClick={() => removeOverride(row)}>Remove</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!rows.length && <div className="empty-state">No identity rows need review.</div>}
+        </div>
+        <div className="settings-form">
+          <h3>{selected ? "Override selected player" : "Select a row to override"}</h3>
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search ESPN player" />
+          <input value={team} onChange={(event) => setTeam(event.target.value)} placeholder="Team filter" />
+          <textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Notes" />
+          <button className="ghost-button" onClick={searchCandidates} disabled={!selected || busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
+            <span>Find candidates</span>
+          </button>
+          {message && <div className="form-message">{message}</div>}
+          <div className="candidate-list">
+            {candidates.map((candidate) => (
+              <button key={candidate.stats_player_id} className="candidate-row" onClick={() => saveOverride(candidate)} disabled={busy}>
+                <strong>{candidate.stats_player_name}</strong>
+                <span>{candidate.team_name ?? "Team unknown"} · {candidate.logs_sample_size} logs · {candidate.stats_source_id ?? candidate.latest_source_player_id}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function AvailabilitySection({
+  injuries,
+  onChanged,
+  onRefresh,
+  refreshing
+}: {
+  injuries: InjuryStatusData;
+  onChanged: () => Promise<void>;
+  onRefresh: () => Promise<void>;
+  refreshing: boolean;
+}) {
+  const [form, setForm] = useState({ player_name: "", team_name: "", status: "questionable", injury_description: "", note: "", expires_at: "" });
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  async function saveStatus() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.createManualInjury({
+        player_name: form.player_name,
+        team_name: form.team_name || null,
+        status: form.status,
+        injury_description: form.injury_description || null,
+        note: form.note || null,
+        expires_at: form.expires_at || null
+      });
+      setForm({ player_name: "", team_name: "", status: "questionable", injury_description: "", note: "", expires_at: "" });
+      setMessage("Manual status saved.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Status save failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function expireStatus(id: number) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.expireInjuryStatus(id);
+      setMessage("Status expired.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Expire failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function markAvailable(row: Record<string, unknown>) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.updateInjuryStatus(Number(row.id), { status: "available", injury_description: null, note: "Marked available in Settings" });
+      setMessage("Status updated.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Update failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <AlertTriangle size={18} />
+        <h2>Availability / injury status</h2>
+        <button className="ghost-button ml-auto" onClick={onRefresh} disabled={refreshing}>
+          {refreshing ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+          <span>{refreshing ? "Refreshing" : "Refresh report"}</span>
+        </button>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Covered" value={String(injuries.playersCovered ?? 0)} compact />
+        <Stat label="Manual" value={String(injuries.manualStatuses ?? 0)} compact />
+        <Stat label="Fresh" value={String(injuries.freshnessSummary?.fresh ?? 0)} compact />
+        <Stat label="Stale/missing" value={String(injuries.staleOrMissingCount ?? 0)} compact />
+      </div>
+      <div className="settings-grid">
+        <div className="settings-form">
+          <h3>Add manual status</h3>
+          <input value={form.player_name} onChange={(event) => setForm({ ...form, player_name: event.target.value })} placeholder="Player name" />
+          <input value={form.team_name} onChange={(event) => setForm({ ...form, team_name: event.target.value })} placeholder="Team" />
+          <select value={form.status} onChange={(event) => setForm({ ...form, status: event.target.value })}>
+            {["available", "probable", "questionable", "doubtful", "out", "inactive", "unknown"].map((status) => (
+              <option key={status} value={status}>{status}</option>
+            ))}
+          </select>
+          <input value={form.injury_description} onChange={(event) => setForm({ ...form, injury_description: event.target.value })} placeholder="Injury / reason" />
+          <input value={form.expires_at} onChange={(event) => setForm({ ...form, expires_at: event.target.value })} placeholder="Expires at ISO, optional" />
+          <textarea value={form.note} onChange={(event) => setForm({ ...form, note: event.target.value })} placeholder="Note" />
+          <button className="primary-button" onClick={saveStatus} disabled={busy || !form.player_name || !form.status}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <AlertTriangle size={16} />}
+            <span>Save status</span>
+          </button>
+          {message && <div className="form-message">{message}</div>}
+        </div>
+        <div className="mini-table-wrap">
+          <table className="mini-table settings-table">
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Status</th>
+                <th>Fresh</th>
+                <th>Expires</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(injuries.currentStatuses ?? []).slice(0, 80).map((row) => (
+                <tr key={row.id}>
+                  <td>
+                    <strong>{row.player_name ?? row.source_player_name}</strong>
+                    <span>{row.team_name ?? ""}</span>
+                  </td>
+                  <td>{row.status}</td>
+                  <td>{row.freshness_status}</td>
+                  <td>{row.expires_at ? fmtDate(row.expires_at) : "-"}</td>
+                  <td>
+                    <button className="tiny-button" onClick={() => markAvailable(row as unknown as Record<string, unknown>)} disabled={busy}>Available</button>
+                    <button className="tiny-button" onClick={() => expireStatus(row.id)} disabled={busy}>Expire</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!(injuries.currentStatuses ?? []).length && <div className="empty-state">No statuses stored yet.</div>}
+        </div>
+      </div>
+    </section>
   );
 }
 

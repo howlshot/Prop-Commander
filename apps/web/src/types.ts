@@ -87,6 +87,9 @@ export type AvailabilityBlock = {
   fetched_at: string | null;
   freshness_status: string;
   confidence: number | null;
+  expires_at?: string | null;
+  expired_at?: string | null;
+  status_id?: number | null;
   warnings: string[];
 };
 
@@ -174,6 +177,7 @@ export type GroupedDashboardData = {
     fallback_market_proxy_v0: number;
     unmatched_players: number;
     low_confidence_matches: number;
+    manual_override_matches?: number;
   };
   marketMode: "major" | "all";
   alerts: Array<{ level: string; message: string }>;
@@ -263,12 +267,82 @@ export type ResultsData = {
 };
 
 export type MatchingStatus = {
+  summary?: Record<string, number>;
   total_prop_players: number;
   matched_players: number;
+  high_confidence_matches?: number;
   unmatched_players: number;
+  ambiguous_players?: number;
+  ambiguous_matches?: number;
   low_confidence_matches: number;
+  manual_overrides?: number;
+  source_id_matches?: number;
+  team_aware_matches?: number;
   unmatched: Array<Record<string, unknown>>;
+  ambiguous?: Array<Record<string, unknown>>;
   low_confidence: Array<Record<string, unknown>>;
+  manual_override_rows?: Array<Record<string, unknown>>;
+};
+
+export type MatchingCandidate = {
+  stats_player_id: number;
+  stats_player_name: string;
+  stats_source_id: string | null;
+  latest_source_player_id: string | null;
+  team_name: string | null;
+  logs_sample_size: number;
+  latest_game_date: string | null;
+};
+
+export type MatchingOverridePayload = {
+  prop_player_id?: number | null;
+  prop_player_name?: string | null;
+  prop_team_name?: string | null;
+  stats_source_id?: string | null;
+  stats_player_id?: number | null;
+  stats_player_name?: string | null;
+  verified_by?: string | null;
+  notes?: string | null;
+};
+
+export type ManualInjuryPayload = {
+  player_name: string;
+  team_name?: string | null;
+  team?: string | null;
+  status: string;
+  injury_description?: string | null;
+  note?: string | null;
+  report_date?: string | null;
+  game_id?: number | null;
+  expires_at?: string | null;
+};
+
+export type InjuryStatusRow = {
+  id: number;
+  player_id: number | null;
+  player_name?: string | null;
+  source_player_name: string;
+  team_name: string | null;
+  status: string;
+  injury_description: string | null;
+  source: string;
+  fetched_at: string | null;
+  freshness_status: string;
+  expires_at?: string | null;
+  expired_at?: string | null;
+  note?: string | null;
+};
+
+export type InjuryStatusData = {
+  source: string;
+  latestReport: Record<string, unknown> | null;
+  playersCovered: number;
+  staleOrMissingCount: number;
+  statusCounts: Array<Record<string, unknown>>;
+  statusSummary?: Record<string, number>;
+  freshnessSummary?: Record<string, number>;
+  manualStatuses?: number;
+  currentStatuses?: InjuryStatusRow[];
 };
 
 export type ProjectionAudit = {
@@ -280,5 +354,6 @@ export type ProjectionAudit = {
   low_sample_size: number;
   low_confidence_matches: number;
   sample_size_buckets: Record<string, number>;
+  coverage?: Record<string, Record<string, unknown>>;
   warnings: string[];
 };
