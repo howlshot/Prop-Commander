@@ -11,6 +11,7 @@ from .game_reconciliation import reconcile_games
 from .injuries import availability_review_queue, injuries_status, refresh_injuries
 from .odds_api import refresh_today
 from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, projection_audit
+from .repair_summary import readiness_impact, readiness_snapshot
 from .watchlist import list_watchlist_items, watch_ready_edges
 
 
@@ -131,6 +132,8 @@ def daily_prep_status() -> dict[str, Any]:
             "review_count": (availability_queue.get("summary") or {}).get("needs_review", 0),
             "unknown_review_count": (availability_queue.get("summary") or {}).get("unknown_or_missing", 0),
             "stale_review_count": (availability_queue.get("summary") or {}).get("stale", 0),
+            "coverage": availability_queue.get("coverage"),
+            "inference_decision_summary": _availability_decision_summary(availability_queue.get("decisions") or []),
         },
         "injuries": {
             "latestReport": injury_status.get("latestReport"),
@@ -158,6 +161,7 @@ async def run_daily_prep(
     infer_availability: bool = False,
     watch_ready: bool = False,
 ) -> dict[str, Any]:
+    before = readiness_snapshot()
     steps: dict[str, Any] = {}
     warnings: list[str] = []
     ok = True
@@ -206,5 +210,14 @@ async def run_daily_prep(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "steps": steps,
         "warnings": warnings,
+        "readiness_impact": readiness_impact(before),
         "daily_prep": daily_prep_status(),
     }
+
+
+def _availability_decision_summary(decisions: list[dict[str, Any]]) -> dict[str, int]:
+    summary: dict[str, int] = {}
+    for decision in decisions:
+        key = str(decision.get("skip_reason") or decision.get("inference_result") or "unknown")
+        summary[key] = summary.get(key, 0) + 1
+    return summary

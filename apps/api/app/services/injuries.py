@@ -16,6 +16,23 @@ from .queries_common import parse_datetime
 STATUSES = {"available", "probable", "questionable", "doubtful", "out", "inactive", "unknown"}
 UNAVAILABLE_STATUSES = {"out", "inactive"}
 UNRESOLVED_STATUSES = {"questionable", "doubtful"}
+WNBA_TEAM_NAMES = [
+    "Atlanta Dream",
+    "Chicago Sky",
+    "Connecticut Sun",
+    "Dallas Wings",
+    "Golden State Valkyries",
+    "Indiana Fever",
+    "Las Vegas Aces",
+    "Los Angeles Sparks",
+    "Minnesota Lynx",
+    "New York Liberty",
+    "Phoenix Mercury",
+    "Seattle Storm",
+    "Washington Mystics",
+    "Toronto Tempo",
+    "Portland Fire",
+]
 
 
 def normalize_status(value: str | None) -> str:
@@ -113,6 +130,76 @@ def parse_official_report(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     return rows, warnings
 
 
+def _parse_report_date(plain: str) -> str | None:
+    patterns = [
+        r"\b(20\d{2}-\d{1,2}-\d{1,2})\b",
+        r"\b(?:updated|report date|as of)\s*:?\s*([A-Z][a-z]+\.?\s+\d{1,2},?\s+20\d{2})",
+        r"\b([A-Z][a-z]+\.?\s+\d{1,2},?\s+20\d{2})",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, plain, flags=re.IGNORECASE)
+        if not match:
+            continue
+        value = match.group(1).replace(".", "")
+        for fmt in ("%Y-%m-%d", "%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y"):
+            try:
+                return datetime.strptime(value, fmt).date().isoformat()
+            except ValueError:
+                pass
+    return None
+
+
+def parse_report_coverage(text: str, rows: list[dict[str, Any]] | None = None, warnings: list[str] | None = None) -> dict[str, Any]:
+    plain = re.sub(r"\s+", " ", _strip_html(text))
+    warnings = list(warnings or [])
+    rows = rows or []
+    teams: set[str] = set()
+    for row in rows:
+        if row.get("team_name"):
+            teams.add(str(row["team_name"]))
+    for team in WNBA_TEAM_NAMES:
+        if normalize_name(team) and normalize_name(team) in normalize_name(plain):
+            teams.add(team)
+
+    games: list[dict[str, str]] = []
+    team_list = sorted(teams)
+    for away in team_list:
+        for home in team_list:
+            if away == home:
+                continue
+            away_name = re.escape(away)
+            home_name = re.escape(home)
+            if re.search(rf"{away_name}\s+(?:@|at|vs\.?|versus)\s+{home_name}", plain, flags=re.IGNORECASE):
+                games.append({"away_team": away, "home_team": home, "display_name": f"{away} @ {home}"})
+    unique_games: list[dict[str, str]] = []
+    seen_games: set[tuple[str, str]] = set()
+    for game in games:
+        key = (game["away_team"], game["home_team"])
+        if key not in seen_games:
+            unique_games.append(game)
+            seen_games.add(key)
+
+    explicit_coverage = bool(re.search(r"\b(teams covered|games covered|matchups|injury report)\b", plain, flags=re.IGNORECASE))
+    parser_confidence = 0.8 if rows else 0.35 if teams else 0.0
+    if unique_games:
+        coverage_confidence = 0.9
+    elif explicit_coverage and teams:
+        coverage_confidence = 0.8
+    elif teams:
+        coverage_confidence = 0.55
+    else:
+        coverage_confidence = 0.0
+        warnings.append("No confident team or game coverage was detected in the official injury report.")
+    return {
+        "report_date": _parse_report_date(plain),
+        "teams_covered": team_list,
+        "games_covered": unique_games,
+        "parser_confidence": parser_confidence,
+        "coverage_confidence": coverage_confidence,
+        "warnings": warnings,
+    }
+
+
 def _insert_report(source: str, raw_text: str, raw_payload: dict[str, Any], report_date: str | None = None) -> int:
     with connect() as conn:
         cur = conn.execute(
@@ -138,6 +225,7 @@ def upsert_status_snapshot(
     raw_payload: dict[str, Any] | None = None,
     expires_at: str | None = None,
     note: str | None = None,
+    status_scope: str | None = None,
 ) -> dict[str, Any]:
     normalized_status = normalize_status(status)
     fetched_at = fetched_at or datetime.now(timezone.utc).isoformat()
@@ -154,9 +242,9 @@ def upsert_status_snapshot(
             INSERT INTO player_status_snapshots(
               player_id, source, source_player_name, team_id, team_name, status,
               injury_description, report_date, game_id, fetched_at, freshness_status,
-              confidence, expires_at, note, raw_payload_json
+              confidence, expires_at, note, status_scope, raw_payload_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 player_id,
@@ -173,6 +261,7 @@ def upsert_status_snapshot(
                 confidence,
                 expires_at,
                 note,
+                status_scope,
                 json_dumps(raw_payload or {}),
             ),
         )
@@ -192,6 +281,7 @@ def manual_status(payload: dict[str, Any]) -> dict[str, Any]:
         confidence=1.0,
         expires_at=payload.get("expires_at"),
         note=payload.get("note"),
+        status_scope=payload.get("status_scope") or ("game_day" if payload.get("game_id") else "player_global"),
         raw_payload=payload,
     )
 
@@ -222,7 +312,11 @@ def mark_review_statuses(
     status: str,
     note: str | None = None,
     expires_at: str | None = None,
+    status_scope: str | None = None,
 ) -> dict[str, Any]:
+    from .repair_summary import readiness_impact, readiness_snapshot
+
+    before = readiness_snapshot()
     normalized = normalize_status(status)
     updated: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -240,6 +334,7 @@ def mark_review_statuses(
                 confidence=1.0,
                 expires_at=expires_at or _default_expiry_for_player(int(prop_player_id)),
                 note=note or f"Marked {normalized} from current-board availability review.",
+                status_scope=status_scope or "game_day",
                 raw_payload={
                     "prop_player_id": prop_player_id,
                     "status": normalized,
@@ -252,10 +347,14 @@ def mark_review_statuses(
         "skipped_count": len(skipped),
         "updated": updated,
         "skipped": skipped,
+        "readiness_impact": readiness_impact(before),
     }
 
 
 def clear_review_statuses(prop_player_ids: list[int]) -> dict[str, Any]:
+    from .repair_summary import readiness_impact, readiness_snapshot
+
+    before = readiness_snapshot()
     expired: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     for prop_player_id in prop_player_ids:
@@ -274,6 +373,7 @@ def clear_review_statuses(prop_player_ids: list[int]) -> dict[str, Any]:
         "skipped_count": len(skipped),
         "cleared": expired,
         "skipped": skipped,
+        "readiness_impact": readiness_impact(before),
     }
 
 
@@ -293,7 +393,7 @@ def update_status_snapshot(status_id: int, payload: dict[str, Any]) -> dict[str,
             UPDATE player_status_snapshots
             SET status = ?, injury_description = ?, report_date = ?, game_id = ?,
                 fetched_at = ?, freshness_status = ?, expires_at = ?, expired_at = ?,
-                note = ?, raw_payload_json = ?, updated_at = CURRENT_TIMESTAMP
+                note = ?, status_scope = ?, raw_payload_json = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
             (
@@ -306,6 +406,7 @@ def update_status_snapshot(status_id: int, payload: dict[str, Any]) -> dict[str,
                 expires_at,
                 expired_at,
                 payload.get("note") if "note" in payload else existing["note"],
+                payload.get("status_scope") if "status_scope" in payload else existing["status_scope"],
                 json_dumps(payload or {}),
                 status_id,
             ),
@@ -353,7 +454,20 @@ async def refresh_injuries() -> dict[str, Any]:
 
     rows, parse_warnings = parse_official_report(raw)
     warnings.extend(parse_warnings)
-    report_id = _insert_report("wnba_official", raw, {"url": url, "status_code": status_code, "parsed_rows": len(rows)})
+    coverage = parse_report_coverage(raw, rows, warnings)
+    warnings = coverage["warnings"]
+    report_id = _insert_report(
+        "wnba_official",
+        raw,
+        {
+            "url": url,
+            "status_code": status_code,
+            "parsed_rows": len(rows),
+            "warnings": warnings,
+            **coverage,
+        },
+        report_date=coverage.get("report_date"),
+    )
     inserted = 0
     for row in rows:
         upsert_status_snapshot(
@@ -362,6 +476,7 @@ async def refresh_injuries() -> dict[str, Any]:
             status=row["status"],
             injury_description=row.get("injury_description"),
             source="wnba_official",
+            report_date=coverage.get("report_date"),
             confidence=0.8,
             raw_payload=row,
         )
@@ -371,6 +486,7 @@ async def refresh_injuries() -> dict[str, Any]:
         "report_id": report_id,
         "status": "success" if inserted else "warning",
         "statuses_inserted": inserted,
+        "coverage": coverage,
         "warnings": warnings,
     }
 
@@ -427,6 +543,8 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
         "expires_at": data.get("expires_at"),
         "expired_at": data.get("expired_at"),
         "status_id": data.get("id"),
+        "status_scope": data.get("status_scope"),
+        "note": data.get("note"),
         "warnings": warnings,
     }
 
@@ -444,6 +562,15 @@ def _report_summary(report: dict[str, Any] | None) -> dict[str, Any] | None:
     parsed_count = payload.get("parsed_rows")
     warning_count = len(payload.get("warnings") or []) if isinstance(payload.get("warnings"), list) else 0
     parser_status = "parsed" if parsed_count else "warning" if payload.get("error") or raw_text else "missing"
+    coverage = {
+        "report_date": payload.get("report_date") or report.get("report_date"),
+        "fetched_at": report.get("fetched_at"),
+        "teams_covered": payload.get("teams_covered") or payload.get("covered_teams") or [],
+        "games_covered": payload.get("games_covered") or [],
+        "parser_confidence": payload.get("parser_confidence") or (0.8 if parsed_count else 0.0),
+        "coverage_confidence": payload.get("coverage_confidence") or 0.0,
+        "warnings": payload.get("warnings") or [],
+    }
     return {
         "id": report.get("id"),
         "source": report.get("source"),
@@ -455,6 +582,7 @@ def _report_summary(report: dict[str, Any] | None) -> dict[str, Any] | None:
         "raw_text_length": len(raw_text),
         "raw_payload_size": len(raw_payload),
         "parser_status": parser_status,
+        "coverage": coverage,
     }
 
 
@@ -534,6 +662,10 @@ def injuries_status() -> dict[str, Any]:
 
 
 def availability_review_queue() -> dict[str, Any]:
+    from .availability_inference import availability_inference_decisions
+
+    inference = availability_inference_decisions()
+    decisions_by_player = {int(row["prop_player_id"]): row for row in inference.get("decisions") or []}
     rows: list[dict[str, Any]] = []
     for player in _latest_prop_player_rows():
         player_id = int(player["prop_player_id"])
@@ -544,14 +676,27 @@ def availability_review_queue() -> dict[str, Any]:
         )
         row = {
             "prop_player_id": player_id,
+            "player_id": player_id,
             "player_name": player.get("prop_player_name"),
             "team_name": player.get("prop_team_name"),
+            "team": player.get("prop_team_name"),
+            "game_id": player.get("game_id"),
+            "matchup": player.get("matchup_hint"),
             "matchup_hint": player.get("matchup_hint"),
             "markets_affected": player.get("markets_affected"),
             "prop_offer_count": player.get("prop_offer_count"),
             "availability": availability,
+            "status_source": availability.get("source"),
             "needs_review": needs_review,
         }
+        decision = decisions_by_player.get(player_id) or {}
+        row.update(
+            {
+                "inference_result": decision.get("inference_result"),
+                "skip_reason": decision.get("skip_reason"),
+                "skip_details": decision.get("skip_details") or decision.get("details"),
+            }
+        )
         if needs_review:
             rows.append(row)
     return {
@@ -562,5 +707,7 @@ def availability_review_queue() -> dict[str, Any]:
             ),
             "stale": sum(1 for row in rows if (row["availability"] or {}).get("freshness_status") == "stale"),
         },
+        "coverage": inference.get("coverage"),
+        "decisions": inference.get("decisions"),
         "rows": rows,
     }

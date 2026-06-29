@@ -358,9 +358,11 @@ def _latest_prop_player_rows() -> list[dict[str, Any]]:
                   p.name AS prop_player_name,
                   p.normalized_name,
                   t.name AS prop_team_name,
+                  MIN(pps.game_id) AS game_id,
                   COUNT(pps.id) AS prop_offer_count,
                   COUNT(DISTINCT pps.prop_type) AS markets_affected,
-                  MAX(g.home_team || ' vs ' || g.away_team) AS matchup_hint
+                  MAX(g.away_team || ' @ ' || g.home_team) AS matchup_hint,
+                  MAX(g.commence_time) AS commence_time
                 FROM player_prop_snapshots pps
                 JOIN players p ON p.id = pps.player_id
                 LEFT JOIN teams t ON t.id = p.team_id
@@ -505,6 +507,9 @@ def verify_identity_review(prop_player_id: int, verified_by: str | None = "setti
 
 
 def verify_safe_identity_reviews(verified_by: str | None = "daily_prep") -> dict[str, Any]:
+    from .repair_summary import readiness_impact, readiness_snapshot
+
+    before = readiness_snapshot()
     queue = identity_review_queue()
     verified: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -534,11 +539,15 @@ def verify_safe_identity_reviews(verified_by: str | None = "daily_prep") -> dict
         "skipped_count": len(skipped),
         "verified": verified,
         "skipped": skipped,
+        "readiness_impact": readiness_impact(before),
         "warnings": [f"{len(skipped)} identity rows still require manual review."] if skipped else [],
     }
 
 
 def verify_selected_identity_reviews(prop_player_ids: list[int], verified_by: str | None = "settings") -> dict[str, Any]:
+    from .repair_summary import readiness_impact, readiness_snapshot
+
+    before = readiness_snapshot()
     queue = identity_review_queue()
     rows = {int(row["prop_player_id"]): row for row in queue["all_rows"]}
     verified: list[dict[str, Any]] = []
@@ -572,6 +581,7 @@ def verify_selected_identity_reviews(prop_player_ids: list[int], verified_by: st
         "skipped_count": len(skipped),
         "verified": verified,
         "skipped": skipped,
+        "readiness_impact": readiness_impact(before),
         "warnings": [f"{len(skipped)} selected identity rows were not verified."] if skipped else [],
     }
 

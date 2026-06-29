@@ -342,6 +342,7 @@ export type ManualInjuryPayload = {
   report_date?: string | null;
   game_id?: number | null;
   expires_at?: string | null;
+  status_scope?: string | null;
 };
 
 export type InjuryStatusRow = {
@@ -357,6 +358,7 @@ export type InjuryStatusRow = {
   freshness_status: string;
   expires_at?: string | null;
   expired_at?: string | null;
+  status_scope?: string | null;
   note?: string | null;
 };
 
@@ -374,6 +376,8 @@ export type InjuryStatusData = {
 
 export type AvailabilityReviewQueue = {
   summary: Record<string, number>;
+  coverage?: Record<string, unknown> | null;
+  decisions?: Array<Record<string, unknown>>;
   rows: Array<Record<string, unknown>>;
 };
 

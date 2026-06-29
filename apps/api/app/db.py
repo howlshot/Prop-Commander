@@ -375,6 +375,7 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "expires_at TEXT",
         "expired_at TEXT",
         "note TEXT",
+        "status_scope TEXT",
     ):
         _add_column(conn, "player_status_snapshots", definition)
 

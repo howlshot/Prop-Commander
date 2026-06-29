@@ -72,7 +72,7 @@ export const api = {
   expireInjuryStatus: (id: string | number) =>
     request<Record<string, unknown>>(`/injuries/statuses/${id}/expire`, { method: "POST" }),
   injuriesReviewQueue: () => request<AvailabilityReviewQueue>("/injuries/review-queue"),
-  markAvailabilitySelected: (payload: { prop_player_ids: number[]; status: string; note?: string | null; expires_at?: string | null }) =>
+  markAvailabilitySelected: (payload: { prop_player_ids: number[]; status: string; note?: string | null; expires_at?: string | null; status_scope?: string | null }) =>
     request<Record<string, unknown>>("/injuries/review/mark-selected", { method: "POST", body: JSON.stringify(payload) }),
   clearAvailabilitySelected: (payload: { prop_player_ids: number[] }) =>
     request<Record<string, unknown>>("/injuries/review/clear-selected", { method: "POST", body: JSON.stringify(payload) }),

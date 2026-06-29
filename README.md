@@ -54,7 +54,7 @@ curl -X POST http://127.0.0.1:8000/api/ops/daily-prep/run \
   -d '{"refresh_board":true,"verify_safe_identities":true,"infer_availability":true}'
 ```
 
-Daily Prep reports current-board freshness, sync tagging, identity blockers, availability gaps, game-context coverage, ready edges, edges needing review, active watchlist count, and the next recommended repair action.
+Daily Prep reports current-board freshness, sync tagging, identity blockers, availability gaps, injury-report coverage, game-context coverage, ready edges, edges needing review, active watchlist count, the next recommended repair action, and readiness impact after repair runs.
 
 2. Refresh the current board and readiness state:
 
@@ -76,15 +76,17 @@ curl -X POST http://127.0.0.1:8000/api/matching/review/verify-safe
 curl -X POST http://127.0.0.1:8000/api/injuries/infer-current-board-availability
 ```
 
-Inference only marks a current-board player available when the official report is fresh, parser coverage confirms the relevant team/game, the player is not listed with an injury status, and no manual status overrides it. Unknown availability remains a blocker when these checks are not satisfied.
+Inference returns one decision row per current-board player with `inference_result`, `skip_reason`, matchup/team, current status, and markets affected. It only marks a current-board player available when the official report is fresh, parser coverage confidently confirms the relevant team/game, the player is not listed with an injury status, and no manual status overrides it. Unknown availability remains a blocker when these checks are not satisfied.
 
-5. Manually review remaining unknown or stale statuses in Settings, or bulk mark selected rows:
+5. Manually review remaining unknown or stale statuses in the Settings game-day availability checklist. Rows are grouped by matchup and team, show inference skip reasons, and support selected/team bulk actions:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
   -H 'Content-Type: application/json' \
-  -d '{"prop_player_ids":[123],"status":"available","note":"cleared before tip"}'
+  -d '{"prop_player_ids":[123],"status":"available","note":"cleared before tip","status_scope":"game_day"}'
 ```
+
+Bulk “available today” actions are explicit manual writes and should be confirmed against the report/source you trust. Game-day manual statuses expire after the player’s current-board game plus buffer when start time is known, otherwise after 24 hours.
 
 6. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
 7. Watch selected ready edges:
@@ -164,6 +166,7 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `POST /api/injuries/infer-current-board-availability`
 - `POST /api/injuries/review/mark-selected`
 - `POST /api/injuries/review/clear-selected`
+- `GET /api/injuries/reports/{id}/raw`
 
 ## Identity Matching
 
@@ -189,6 +192,10 @@ Manual overrides and safe verified rows set confidence to `1.0` and verified to 
 
 The official injury parser is conservative. Use the Settings Availability Review queue when current-board players are unknown, missing, or stale. Availability inference can mark a player available only when a fresh official report confirms team/game coverage and the player is not listed. Manual status entry remains the reliable fallback when parser coverage is missing or status needs immediate correction.
 
+`GET /api/injuries/status` includes compact report metadata only: report ID/source, fetched/report dates, parsed count, warning count, raw lengths, parser status, status counts, freshness summary, and a coverage block with `teams_covered`, `games_covered`, `parser_confidence`, `coverage_confidence`, and warnings. Raw report text is available only through `GET /api/injuries/reports/{id}/raw`.
+
+`GET /api/injuries/review-queue` is checklist-oriented. Each row includes `game_id`, `matchup`, `team`, `status_source`, `inference_result`, `skip_reason`, `skip_details`, and `markets_affected`.
+
 Endpoints:
 
 - `POST /api/injuries/refresh`
@@ -202,7 +209,9 @@ Endpoints:
 - `PUT /api/injuries/statuses/{id}`
 - `POST /api/injuries/statuses/{id}/expire`
 
-Manual statuses default to stale after today’s game when the player is on the current board, otherwise after 24 hours unless `expires_at` or `report_date` is provided.
+Manual statuses default to stale after today’s game when the player is on the current board, otherwise after 24 hours unless `expires_at` or `report_date` is provided. Current-board review writes use `status_scope='game_day'` by default.
+
+Repair endpoints such as bulk safe identity verification, availability inference, and availability mark/clear return a `readiness_impact` block with `before`, `after`, `newly_ready_markets`, and `remaining_blockers`.
 
 ## Current-Board Readiness
 
@@ -215,7 +224,7 @@ Grouped dashboard markets and prop evidence include a readiness block:
 
 The board keeps model labels visible but gates actionability. A `PLAY` can appear as “needs review” until identity, logs, availability, and game context are repaired.
 
-The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/`LEAN` grouped markets with verified/high-confidence identity, enough matched logs, fresh known or inferred availability, player-history projections, and spread/total context. Blocked edges stay in Edges Needing Review.
+The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/`LEAN` grouped markets with verified/high-confidence identity, enough matched logs, fresh known or inferred availability, player-history projections, and spread/total context. Blocked edges stay in Edges Needing Review. If there are no Ready Edges, the dashboard shows the next blocker instead of a dead empty queue.
 
 ## Game Odds Context
 

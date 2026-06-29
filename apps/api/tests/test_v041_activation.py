@@ -125,7 +125,17 @@ def _latest_report(*, covered_teams: list[str], parsed_rows: int = 1) -> None:
             INSERT INTO injury_reports(source, source_report_id, report_date, fetched_at, raw_text, raw_payload_json)
             VALUES ('wnba_official', 'test-report', '2026-06-01', CURRENT_TIMESTAMP, 'report', ?)
             """,
-            (json_dumps({"parsed_rows": parsed_rows, "covered_teams": covered_teams, "parser_confidence": 0.9}),),
+            (
+                json_dumps(
+                    {
+                        "parsed_rows": parsed_rows,
+                        "covered_teams": covered_teams,
+                        "teams_covered": covered_teams,
+                        "parser_confidence": 0.9,
+                        "coverage_confidence": 0.85,
+                    }
+                ),
+            ),
         )
 
 
@@ -203,8 +213,8 @@ def test_availability_inference_blocks_listed_manual_stale_and_uncovered(temp_db
 
     result = infer_current_board_availability()
     assert result["inferred_count"] == 0
-    reasons = {row["reason"] for row in result["left_unknown"]}
-    assert {"listed_on_official_report", "manual_status_override", "team_not_confirmed_covered"}.issubset(reasons)
+    reasons = {row["skip_reason"] for row in result["left_unknown"]}
+    assert {"listed_on_report", "manual_status_exists", "team_not_covered"}.issubset(reasons)
 
 
 def test_bulk_availability_mark_and_clear(temp_db: Path) -> None:
@@ -214,9 +224,11 @@ def test_bulk_availability_mark_and_clear(temp_db: Path) -> None:
 
     marked = mark_review_statuses([player_id], "available")
     assert marked["updated_count"] == 1
+    assert "readiness_impact" in marked
     assert latest_availability(player_id)["player_status"] == "available"
     cleared = clear_review_statuses([player_id])
     assert cleared["cleared_count"] == 1
+    assert "readiness_impact" in cleared
     assert latest_availability(player_id)["freshness_status"] == "stale"
 
 

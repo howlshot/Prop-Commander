@@ -119,6 +119,7 @@ class AvailabilityMarkSelectedIn(BaseModel):
     status: str
     note: str | None = None
     expires_at: str | None = None
+    status_scope: str | None = None
 
 
 class AvailabilityClearSelectedIn(BaseModel):
@@ -164,6 +165,7 @@ class ManualInjuryIn(BaseModel):
     report_date: str | None = None
     game_id: int | None = None
     expires_at: str | None = None
+    status_scope: str | None = None
 
 
 class ManualInjuryUpdateIn(BaseModel):
@@ -175,6 +177,7 @@ class ManualInjuryUpdateIn(BaseModel):
     fetched_at: str | None = None
     expires_at: str | None = None
     expired_at: str | None = None
+    status_scope: str | None = None
 
 
 class VerifyIdentityIn(BaseModel):
@@ -585,6 +588,7 @@ async def post_injuries_review_mark_selected(payload: AvailabilityMarkSelectedIn
         status=payload.status,
         note=payload.note,
         expires_at=payload.expires_at,
+        status_scope=payload.status_scope,
     )
 
 

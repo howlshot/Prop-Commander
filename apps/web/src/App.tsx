@@ -349,6 +349,7 @@ function Dashboard() {
 
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
   const summary = groupedData?.summary;
+  const nextReadyBlocker = asText(edgesNeedingReview[0]?.readiness?.reasons?.[0], "Clear identity, availability, and game-context blockers to create ready edges.");
 
   return (
     <div className="space-y-5">
@@ -382,30 +383,36 @@ function Dashboard() {
         <>
           <section className="layout-grid">
             <Panel title="Ready edges" icon={Sparkles}>
-              <div className="button-row mb-3">
-                <button className="ghost-button" onClick={() => watchReadyEdges(false)} disabled={!selectedReadyEdges.size}>
-                  <Bookmark size={16} />
-                  <span>Watch selected</span>
-                </button>
-                <button className="ghost-button" onClick={() => watchReadyEdges(true)} disabled={!readyEdges.length}>
-                  <Zap size={16} />
-                  <span>Watch all ready</span>
-                </button>
-              </div>
-              <GroupedSpotlight
-                markets={readyEdges}
-                empty="No ready edges yet. Clear identity and availability blockers first."
-                selectable
-                selectedIds={selectedReadyEdges}
-                onToggleSelected={(groupId) => {
-                  setSelectedReadyEdges((current) => {
-                    const next = new Set(current);
-                    if (next.has(groupId)) next.delete(groupId);
-                    else next.add(groupId);
-                    return next;
-                  });
-                }}
-              />
+              {readyEdges.length ? (
+                <>
+                  <div className="button-row mb-3">
+                    <button className="ghost-button" onClick={() => watchReadyEdges(false)} disabled={!selectedReadyEdges.size}>
+                      <Bookmark size={16} />
+                      <span>Watch selected</span>
+                    </button>
+                    <button className="ghost-button" onClick={() => watchReadyEdges(true)}>
+                      <Zap size={16} />
+                      <span>Watch all ready</span>
+                    </button>
+                  </div>
+                  <GroupedSpotlight
+                    markets={readyEdges}
+                    empty="No ready edges yet."
+                    selectable
+                    selectedIds={selectedReadyEdges}
+                    onToggleSelected={(groupId) => {
+                      setSelectedReadyEdges((current) => {
+                        const next = new Set(current);
+                        if (next.has(groupId)) next.delete(groupId);
+                        else next.add(groupId);
+                        return next;
+                      });
+                    }}
+                  />
+                </>
+              ) : (
+                <div className="empty-state">No ready edges yet. Next blocker: {nextReadyBlocker}</div>
+              )}
             </Panel>
             <Panel title="Edges needing review" icon={AlertTriangle}>
               <GroupedSpotlight markets={edgesNeedingReview} empty="No blocked edges right now." reviewMode />
@@ -1583,15 +1590,22 @@ function SettingsPage() {
             <span>{refreshingInjuries ? "Refreshing" : "Refresh injuries"}</span>
           </button>
         </div>
-        <pre className="status-json compact-json">{JSON.stringify({ settings: data, audit }, null, 2)}</pre>
+        <details className="debug-details">
+          <summary>Debug payloads</summary>
+          <pre className="status-json compact-json">{JSON.stringify({ settings: data, audit }, null, 2)}</pre>
+        </details>
       </section>
       {refreshResult && (
         <section className="panel">
           <div className="panel-heading">
             <Database size={18} />
-            <h2>Last stat refresh</h2>
+            <h2>Last operation</h2>
           </div>
-          <pre className="status-json">{JSON.stringify(refreshResult, null, 2)}</pre>
+          <ReadinessImpact impact={refreshResult.readiness_impact as Record<string, unknown> | undefined} />
+          <details className="debug-details" open>
+            <summary>Operation response</summary>
+            <pre className="status-json">{JSON.stringify(refreshResult, null, 2)}</pre>
+          </details>
         </section>
       )}
     </div>
@@ -1721,6 +1735,30 @@ function CoverageSection({ coverage }: { coverage: Record<string, Record<string,
       </div>
       {Boolean(sync.legacy_fallback_active) && <div className="note">Latest board is using legacy timestamp fallback because current rows are not sync-run tagged.</div>}
     </section>
+  );
+}
+
+function ReadinessImpact({ impact }: { impact?: Record<string, unknown> }) {
+  if (!impact) return null;
+  const before = (impact.before as Record<string, unknown> | undefined) ?? {};
+  const after = (impact.after as Record<string, unknown> | undefined) ?? {};
+  const newlyReady = (impact.newly_ready_markets as Array<Record<string, unknown>> | undefined) ?? [];
+  const blockers = (impact.remaining_blockers as Array<Record<string, unknown>> | undefined) ?? [];
+  return (
+    <div className="impact-box">
+      <div className="stat-grid readiness-grid">
+        <Stat label="Ready before" value={String(asNumber(before.ready_edges))} compact />
+        <Stat label="Ready after" value={String(asNumber(after.ready_edges))} compact />
+        <Stat label="Newly ready" value={String(newlyReady.length)} compact />
+        <Stat label="Unknown after" value={String(asNumber(after.availability_unknown))} compact />
+      </div>
+      {newlyReady.length > 0 && (
+        <div className="note">New ready markets: {newlyReady.slice(0, 3).map((market) => asText(market.player_name)).join(", ")}</div>
+      )}
+      {blockers.length > 0 && (
+        <div className="note">Remaining blocker: {asText(blockers[0].reason)} ({asNumber(blockers[0].count)} markets)</div>
+      )}
+    </div>
   );
 }
 
@@ -1936,8 +1974,22 @@ function AvailabilitySection({
 }) {
   const [form, setForm] = useState({ player_name: "", team_name: "", status: "questionable", injury_description: "", note: "", expires_at: "" });
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
+  const [bulkNote, setBulkNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const reviewRows = reviewQueue?.rows ?? [];
+  const reportCoverage = ((injuries.latestReport?.coverage as Record<string, unknown> | undefined) ?? reviewQueue?.coverage ?? {}) as Record<string, unknown>;
+  const reviewGroups = useMemo(() => {
+    const groups = new Map<string, { matchup: string; team: string; rows: Array<Record<string, unknown>> }>();
+    for (const row of reviewRows) {
+      const matchup = asText(row.matchup ?? row.matchup_hint, "Matchup unknown");
+      const team = asText(row.team ?? row.team_name, "Team unknown");
+      const key = `${matchup}__${team}`;
+      if (!groups.has(key)) groups.set(key, { matchup, team, rows: [] });
+      groups.get(key)?.rows.push(row);
+    }
+    return [...groups.values()].sort((a, b) => a.matchup.localeCompare(b.matchup) || a.team.localeCompare(b.team));
+  }, [reviewRows]);
 
   async function saveStatus() {
     setBusy(true);
@@ -1949,7 +2001,8 @@ function AvailabilitySection({
         status: form.status,
         injury_description: form.injury_description || null,
         note: form.note || null,
-        expires_at: form.expires_at || null
+        expires_at: form.expires_at || null,
+        status_scope: "game_day"
       });
       setForm({ player_name: "", team_name: "", status: "questionable", injury_description: "", note: "", expires_at: "" });
       setMessage("Manual status saved.");
@@ -1990,6 +2043,7 @@ function AvailabilitySection({
   }
 
   async function quickStatus(row: Record<string, unknown>, status: string) {
+    if (status === "available" && !window.confirm("Mark this player available for today? This writes a manual game-day status that expires automatically.")) return;
     setBusy(true);
     setMessage(null);
     try {
@@ -1997,7 +2051,9 @@ function AvailabilitySection({
         player_name: asText(row.player_name),
         team_name: asText(row.team_name, "") || null,
         status,
-        note: `Marked ${status} from current-board availability review`
+        game_id: Number(row.game_id) || null,
+        note: `Marked ${status} from current-board availability review`,
+        status_scope: "game_day"
       });
       setMessage("Manual status saved.");
       await onChanged();
@@ -2009,13 +2065,20 @@ function AvailabilitySection({
   }
 
   async function bulkStatus(status: string) {
+    await bulkStatusForIds([...selectedRows], status);
+  }
+
+  async function bulkStatusForIds(propPlayerIds: number[], status: string) {
+    if (!propPlayerIds.length) return;
+    if (status === "available" && !window.confirm("Mark selected players available for today? This writes manual game-day statuses that expire automatically.")) return;
     setBusy(true);
     setMessage(null);
     try {
       const result = await api.markAvailabilitySelected({
-        prop_player_ids: [...selectedRows],
+        prop_player_ids: propPlayerIds,
         status,
-        note: `Marked ${status} from bulk availability review`
+        note: bulkNote || `Marked ${status} from bulk availability review`,
+        status_scope: "game_day"
       });
       setSelectedRows(new Set());
       setMessage(`Updated ${asNumber(result.updated_count)} statuses. ${asNumber(result.skipped_count)} skipped.`);
@@ -2028,10 +2091,15 @@ function AvailabilitySection({
   }
 
   async function clearSelected() {
+    await clearIds([...selectedRows]);
+  }
+
+  async function clearIds(propPlayerIds: number[]) {
+    if (!propPlayerIds.length) return;
     setBusy(true);
     setMessage(null);
     try {
-      const result = await api.clearAvailabilitySelected({ prop_player_ids: [...selectedRows] });
+      const result = await api.clearAvailabilitySelected({ prop_player_ids: propPlayerIds });
       setSelectedRows(new Set());
       setMessage(`Cleared ${asNumber(result.cleared_count)} statuses. ${asNumber(result.skipped_count)} skipped.`);
       await onChanged();
@@ -2040,6 +2108,19 @@ function AvailabilitySection({
     } finally {
       setBusy(false);
     }
+  }
+
+  function setRowsSelected(rows: Array<Record<string, unknown>>, selected: boolean) {
+    setSelectedRows((current) => {
+      const next = new Set(current);
+      for (const row of rows) {
+        const id = Number(row.prop_player_id);
+        if (!id) continue;
+        if (selected) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
   }
 
   return (
@@ -2058,6 +2139,11 @@ function AvailabilitySection({
         <Stat label="Review queue" value={String(reviewQueue?.summary?.needs_review ?? 0)} compact />
         <Stat label="Fresh" value={String(injuries.freshnessSummary?.fresh ?? 0)} compact />
         <Stat label="Stale/missing" value={String(injuries.staleOrMissingCount ?? 0)} compact />
+        <Stat label="Coverage conf" value={fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)} compact />
+      </div>
+      <div className="note">
+        Latest report coverage: {(reportCoverage.teams_covered as unknown[] | undefined)?.length ?? 0} teams, {(reportCoverage.games_covered as unknown[] | undefined)?.length ?? 0} games.
+        Parser {fmtNum(Number(reportCoverage.parser_confidence ?? 0), 2)}, coverage {fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)}.
       </div>
       <div className="settings-grid">
         <div className="settings-form">
@@ -2079,60 +2165,96 @@ function AvailabilitySection({
           {message && <div className="form-message">{message}</div>}
         </div>
         <div className="mini-table-wrap">
-          <h3>Current-board review</h3>
+          <h3>Game-day availability checklist</h3>
           <div className="button-row mb-3">
             <button className="tiny-button" onClick={() => bulkStatus("available")} disabled={busy || !selectedRows.size}>Mark selected available today</button>
             <button className="tiny-button" onClick={() => bulkStatus("questionable")} disabled={busy || !selectedRows.size}>Questionable</button>
+            <button className="tiny-button" onClick={() => bulkStatus("doubtful")} disabled={busy || !selectedRows.size}>Doubtful</button>
             <button className="tiny-button" onClick={() => bulkStatus("out")} disabled={busy || !selectedRows.size}>Out</button>
             <button className="tiny-button" onClick={clearSelected} disabled={busy || !selectedRows.size}>Clear selected</button>
           </div>
-          <table className="mini-table settings-table">
-            <thead>
-              <tr>
-                <th>Select</th>
-                <th>Player</th>
-                <th>Status</th>
-                <th>Markets</th>
-                <th>Quick actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(reviewQueue?.rows ?? []).slice(0, 60).map((row, index) => {
-                const availability = (row.availability as Record<string, unknown> | undefined) ?? {};
-                return (
-                  <tr key={`${row.prop_player_id}-${index}`}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        checked={selectedRows.has(Number(row.prop_player_id))}
-                        onChange={() => {
-                          setSelectedRows((current) => {
-                            const next = new Set(current);
-                            const id = Number(row.prop_player_id);
-                            if (next.has(id)) next.delete(id);
-                            else next.add(id);
-                            return next;
-                          });
-                        }}
-                      />
-                    </td>
-                    <td>
-                      <strong>{asText(row.player_name)}</strong>
-                      <span>{asText(row.team_name ?? row.matchup_hint, "")}</span>
-                    </td>
-                    <td>{asText(availability.player_status)} · {asText(availability.freshness_status)}</td>
-                    <td>{asText(row.markets_affected)}</td>
-                    <td>
-                      {["available", "questionable", "doubtful", "out"].map((status) => (
-                        <button key={status} className="tiny-button" onClick={() => quickStatus(row, status)} disabled={busy}>{status}</button>
-                      ))}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {!(reviewQueue?.rows ?? []).length && <div className="empty-state">No current-board availability rows need review.</div>}
+          <input value={bulkNote} onChange={(event) => setBulkNote(event.target.value)} placeholder="Bulk note, optional" />
+          {reviewGroups.map((group) => {
+            const allSelected = group.rows.every((row) => selectedRows.has(Number(row.prop_player_id)));
+            return (
+              <div className="checklist-group" key={`${group.matchup}-${group.team}`}>
+                <div className="checklist-heading">
+                  <div>
+                    <strong>{group.matchup}</strong>
+                    <span>{group.team} · {group.rows.length} players</span>
+                  </div>
+                  <div className="button-row">
+                    <button className="tiny-button" onClick={() => setRowsSelected(group.rows, !allSelected)}>
+                      {allSelected ? "Unselect team" : "Select team"}
+                    </button>
+                    <button
+                      className="tiny-button"
+                      onClick={() => bulkStatusForIds(group.rows.map((row) => Number(row.prop_player_id)).filter(Boolean), "available")}
+                      disabled={busy}
+                    >
+                      Team available today
+                    </button>
+                  </div>
+                </div>
+                <table className="mini-table settings-table">
+                  <thead>
+                    <tr>
+                      <th>Select</th>
+                      <th>Player</th>
+                      <th>Status</th>
+                      <th>Inference</th>
+                      <th>Markets</th>
+                      <th>Quick actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {group.rows.map((row, index) => {
+                      const availability = (row.availability as Record<string, unknown> | undefined) ?? {};
+                      return (
+                        <tr key={`${row.prop_player_id}-${index}`}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={selectedRows.has(Number(row.prop_player_id))}
+                              onChange={() => {
+                                setSelectedRows((current) => {
+                                  const next = new Set(current);
+                                  const id = Number(row.prop_player_id);
+                                  if (next.has(id)) next.delete(id);
+                                  else next.add(id);
+                                  return next;
+                                });
+                              }}
+                            />
+                          </td>
+                          <td>
+                            <strong>{asText(row.player_name)}</strong>
+                            <span>{asText(row.team ?? row.team_name, "")}</span>
+                          </td>
+                          <td>
+                            {asText(availability.player_status)} · {asText(availability.freshness_status)}
+                            <span>{asText(row.status_source ?? availability.source, "")}</span>
+                          </td>
+                          <td>
+                            {asText(row.inference_result, "skipped")}
+                            <span>{asText(row.skip_reason ?? row.skip_details, "")}</span>
+                          </td>
+                          <td>{asText(row.markets_affected)}</td>
+                          <td>
+                            {["available", "questionable", "doubtful", "out"].map((status) => (
+                              <button key={status} className="tiny-button" onClick={() => quickStatus(row, status)} disabled={busy}>{status}</button>
+                            ))}
+                            <button className="tiny-button" onClick={() => clearIds([Number(row.prop_player_id)])} disabled={busy}>Clear</button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            );
+          })}
+          {!reviewGroups.length && <div className="empty-state">No current-board availability rows need review.</div>}
           <h3>Stored statuses</h3>
           <table className="mini-table settings-table">
             <thead>
