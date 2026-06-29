@@ -18,6 +18,7 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.projections import distribution_stub, project_prop
 from ..services.queries import (
     dashboard,
+    dashboard_grouped,
     game_detail,
     prop_detail,
     prop_evidence,
@@ -61,6 +62,11 @@ async def health() -> dict[str, Any]:
 @router.get("/dashboard")
 async def get_dashboard(include_secondary: bool = Query(False)) -> dict[str, Any]:
     return dashboard(include_secondary=include_secondary)
+
+
+@router.get("/dashboard/grouped")
+async def get_dashboard_grouped(include_secondary: bool = Query(False)) -> dict[str, Any]:
+    return dashboard_grouped(include_secondary=include_secondary)
 
 
 @router.post("/refresh/today")

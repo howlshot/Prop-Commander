@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import {
   Activity,
+  AlertTriangle,
   BarChart3,
   Database,
   Gauge,
@@ -17,7 +18,20 @@ import {
   Zap
 } from "lucide-react";
 import { api } from "./api";
-import type { DashboardData, EvidenceLog, EvidencePacket, MatchingStatus, ProjectionAudit, PropDetail, PropRow, ResultsData } from "./types";
+import type {
+  DashboardData,
+  EvidenceLog,
+  EvidencePacket,
+  GroupedDashboardData,
+  GroupedMarket,
+  GroupedOffer,
+  MatchupSummary,
+  MatchingStatus,
+  ProjectionAudit,
+  PropDetail,
+  PropRow,
+  ResultsData
+} from "./types";
 
 const labelClass: Record<string, string> = {
   PLAY: "label label-play",
@@ -34,6 +48,16 @@ function fmtPct(value: number | null | undefined) {
 function fmtNum(value: number | null | undefined, digits = 1) {
   if (value === null || value === undefined) return "-";
   return value.toFixed(digits);
+}
+
+function fmtMoney(value: number | null | undefined) {
+  if (value === null || value === undefined) return "-";
+  return value > 0 ? `+${value}` : String(value);
+}
+
+function sideText(value: string | null | undefined) {
+  if (!value) return "-";
+  return value === "MORE" ? "More" : value === "LESS" ? "Less" : value;
 }
 
 function fmtTime(value: string | null | undefined) {
@@ -104,17 +128,34 @@ function App() {
 }
 
 function Dashboard() {
-  const [data, setData] = useState<DashboardData | null>(null);
+  const [groupedData, setGroupedData] = useState<GroupedDashboardData | null>(null);
+  const [rawData, setRawData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fallbackMessage, setFallbackMessage] = useState<string | null>(null);
   const [includeSecondary, setIncludeSecondary] = useState(false);
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState("all");
+  const [recommendation, setRecommendation] = useState("all");
+  const [propType, setPropType] = useState("all");
+  const [book, setBook] = useState("all");
+  const [showAllOffers, setShowAllOffers] = useState(true);
 
   const load = useCallback(async () => {
     setError(null);
-    const next = await api.dashboard(includeSecondary);
-    setData(next);
+    setFallbackMessage(null);
+    try {
+      const grouped = await api.dashboardGrouped(includeSecondary);
+      setGroupedData(grouped);
+      setRawData(null);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Grouped dashboard failed";
+      setFallbackMessage(`Grouped board unavailable. Showing raw board fallback. ${message}`);
+      setGroupedData(null);
+      const raw = await api.dashboard(includeSecondary);
+      setRawData(raw);
+    }
   }, [includeSecondary]);
 
   useEffect(() => {
@@ -124,14 +165,85 @@ function Dashboard() {
       .finally(() => setLoading(false));
   }, [load]);
 
-  const props = useMemo(() => {
-    const base = data?.props ?? [];
+  const matchupById = useMemo(() => {
+    const map = new Map<number, MatchupSummary>();
+    for (const matchup of groupedData?.matchups ?? []) map.set(matchup.game_id, matchup);
+    return map;
+  }, [groupedData?.matchups]);
+
+  const marketMatchesScope = useCallback(
+    (market: GroupedMarket) => {
+      if (scope === "all") return true;
+      const matchup = matchupById.get(market.game_id);
+      if (scope === "today") return Boolean(matchup?.is_today);
+      if (scope === "tomorrow") return Boolean(matchup?.is_tomorrow);
+      if (scope.startsWith("game:")) return market.game_id === Number(scope.slice(5));
+      return true;
+    },
+    [matchupById, scope]
+  );
+
+  const filteredMarkets = useMemo(() => {
+    let base = groupedData?.markets ?? [];
+    base = base.filter(marketMatchesScope);
+    if (recommendation !== "all") {
+      base = base.filter((market) => market.best_offer.recommendation === recommendation);
+    }
+    if (propType !== "all") {
+      base = base.filter((market) => market.prop_type === propType);
+    }
+    if (book !== "all") {
+      base = base.filter((market) => market.offers.some((offer) => offer.bookmaker === book));
+    }
+    if (!query.trim()) return base;
+    const needle = query.toLowerCase();
+    return base.filter((market) =>
+      [
+        market.player_name,
+        market.market_label,
+        market.game.home_team,
+        market.game.away_team,
+        market.game.display_name,
+        ...market.offers.map((offer) => offer.bookmaker)
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(needle)
+    );
+  }, [book, groupedData?.markets, marketMatchesScope, propType, query, recommendation]);
+
+  const rawProps = useMemo(() => {
+    const base = rawData?.props ?? [];
     if (!query.trim()) return base;
     const needle = query.toLowerCase();
     return base.filter((prop) =>
       [prop.player_name, prop.market_label, prop.bookmaker, prop.home_team, prop.away_team].join(" ").toLowerCase().includes(needle)
     );
-  }, [data?.props, query]);
+  }, [rawData?.props, query]);
+
+  const topEdges = useMemo(() => {
+    const base = groupedData?.top_edges ?? [];
+    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+  }, [groupedData?.top_edges, marketMatchesScope, scope]);
+
+  const topPasses = useMemo(() => {
+    const base = groupedData?.top_passes ?? [];
+    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+  }, [groupedData?.top_passes, marketMatchesScope, scope]);
+
+  const propTypes = useMemo(() => {
+    const values = new Map<string, string>();
+    for (const market of groupedData?.markets ?? []) values.set(market.prop_type, market.market_label);
+    return [...values.entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  }, [groupedData?.markets]);
+
+  const books = useMemo(() => {
+    const values = new Set<string>();
+    for (const market of groupedData?.markets ?? []) {
+      for (const offer of market.offers) values.add(offer.bookmaker);
+    }
+    return [...values].sort();
+  }, [groupedData?.markets]);
 
   async function refresh() {
     setRefreshing(true);
@@ -147,6 +259,9 @@ function Dashboard() {
   }
 
   if (loading) return <LoadingBlock label="Loading command board" />;
+
+  const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
+  const summary = groupedData?.summary;
 
   return (
     <div className="space-y-5">
@@ -165,44 +280,307 @@ function Dashboard() {
       </section>
 
       {error && <Alert tone="danger" text={error} />}
-      {data?.alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
+      {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
+      {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
       <section className="metric-grid">
-        <Metric title="Games" value={String(data?.games.length ?? 0)} detail="Current WNBA slate" icon={Trophy} />
-        <Metric title="Props" value={String(data?.props.length ?? 0)} detail={includeSecondary ? "All stored markets" : "Major markets"} icon={Database} />
-        <Metric title="Edges" value={String(data?.topEdges.length ?? 0)} detail="Play and lean candidates" icon={Sparkles} />
-        <Metric title="Passes" value={String(data?.topPasses.length ?? 0)} detail="Tracked no-action spots" icon={ShieldCheck} />
+        <Metric title="Games" value={String(summary?.games ?? rawData?.games.length ?? 0)} detail="Current WNBA slate" icon={Trophy} />
+        <Metric title="Markets" value={String(summary?.markets ?? rawData?.props.length ?? 0)} detail={`${summary?.offers ?? rawData?.props.length ?? 0} sportsbook offers`} icon={Database} />
+        <Metric title="Edges" value={String(topEdges.length || rawData?.topEdges.length || 0)} detail="Play and lean candidates" icon={Sparkles} />
+        <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
 
-      <section className="layout-grid">
-        <Panel title="Top model edges" icon={Star}>
-          <PropStack props={data?.topEdges ?? []} empty="No play or lean candidates yet." />
-        </Panel>
-        <Panel title="Top passes" icon={ShieldCheck}>
-          <PropStack props={data?.topPasses ?? []} empty="Pass candidates appear after projections run." compact />
-        </Panel>
-      </section>
+      {groupedData ? (
+        <>
+          <section className="layout-grid">
+            <Panel title="Top model edges" icon={Star}>
+              <GroupedSpotlight markets={topEdges} empty="No play or lean candidates yet." />
+            </Panel>
+            <Panel title="Top passes" icon={ShieldCheck}>
+              <GroupedSpotlight markets={topPasses} empty="Pass candidates appear after projections run." passMode />
+            </Panel>
+          </section>
 
-      <section className="board-shell">
-        <div className="board-toolbar">
-          <div>
-            <h2>All props</h2>
-            <p>{includeSecondary ? "Secondary volatile markets are visible." : "Major-market filter is active."}</p>
+          <MatchupFilters matchups={groupedData.matchups} scope={scope} onScopeChange={setScope} />
+
+          <section className="board-shell">
+            <div className="board-toolbar">
+              <div>
+                <h2>Grouped prop board</h2>
+                <p>{includeSecondary ? "All stored markets are grouped by player and prop." : "Major-market filter is active."}</p>
+              </div>
+              <div className="toolbar-actions">
+                <label className="search-box">
+                  <Search size={16} />
+                  <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search player, matchup, prop, book" />
+                </label>
+                <button className="ghost-button" onClick={() => setIncludeSecondary((value) => !value)}>
+                  <ListFilter size={16} />
+                  <span>{includeSecondary ? "Major only" : "Show all"}</span>
+                </button>
+              </div>
+            </div>
+            <BoardControls
+              recommendation={recommendation}
+              onRecommendationChange={setRecommendation}
+              propType={propType}
+              onPropTypeChange={setPropType}
+              propTypes={propTypes}
+              book={book}
+              onBookChange={setBook}
+              books={books}
+              showAllOffers={showAllOffers}
+              onShowAllOffersChange={setShowAllOffers}
+            />
+            <GroupedMarketBoard markets={filteredMarkets} showAllOffers={showAllOffers} />
+          </section>
+        </>
+      ) : (
+        <section className="board-shell">
+          <div className="board-toolbar">
+            <div>
+              <h2>Raw props</h2>
+              <p>{includeSecondary ? "Secondary volatile markets are visible." : "Major-market filter is active."}</p>
+            </div>
+            <div className="toolbar-actions">
+              <label className="search-box">
+                <Search size={16} />
+                <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search player, market, book" />
+              </label>
+              <button className="ghost-button" onClick={() => setIncludeSecondary((value) => !value)}>
+                <ListFilter size={16} />
+                <span>{includeSecondary ? "Major only" : "Show all"}</span>
+              </button>
+            </div>
           </div>
-          <div className="toolbar-actions">
-            <label className="search-box">
-              <Search size={16} />
-              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search player, market, book" />
-            </label>
-            <button className="ghost-button" onClick={() => setIncludeSecondary((value) => !value)}>
-              <ListFilter size={16} />
-              <span>{includeSecondary ? "Major only" : "Show all"}</span>
-            </button>
-          </div>
-        </div>
-        <PropTable props={props} />
-      </section>
+          <PropTable props={rawProps} />
+        </section>
+      )}
     </div>
+  );
+}
+
+function MatchupFilters({
+  matchups,
+  scope,
+  onScopeChange
+}: {
+  matchups: MatchupSummary[];
+  scope: string;
+  onScopeChange: (scope: string) => void;
+}) {
+  return (
+    <section className="matchup-strip">
+      <button className={`matchup-card scope-card ${scope === "all" ? "matchup-card-active" : ""}`} onClick={() => onScopeChange("all")}>
+        <strong>All</strong>
+        <span>{matchups.reduce((sum, matchup) => sum + matchup.grouped_market_count, 0)} markets</span>
+      </button>
+      <button className={`matchup-card scope-card ${scope === "today" ? "matchup-card-active" : ""}`} onClick={() => onScopeChange("today")}>
+        <strong>Today</strong>
+        <span>{matchups.filter((matchup) => matchup.is_today).length} games</span>
+      </button>
+      <button className={`matchup-card scope-card ${scope === "tomorrow" ? "matchup-card-active" : ""}`} onClick={() => onScopeChange("tomorrow")}>
+        <strong>Tomorrow</strong>
+        <span>{matchups.filter((matchup) => matchup.is_tomorrow).length} games</span>
+      </button>
+      {matchups.map((matchup) => (
+        <button
+          key={matchup.game_id}
+          className={`matchup-card ${scope === `game:${matchup.game_id}` ? "matchup-card-active" : ""}`}
+          onClick={() => onScopeChange(`game:${matchup.game_id}`)}
+        >
+          <div className="matchup-card-title">{matchup.display_name}</div>
+          <div className="matchup-card-time">{fmtTime(matchup.start_time)}</div>
+          <div className="matchup-card-stats">
+            <span>{matchup.grouped_market_count} markets</span>
+            <span>{matchup.prop_offer_count} offers</span>
+            <span>{matchup.top_edge_count} edges</span>
+          </div>
+          {matchup.low_confidence_match_count > 0 && (
+            <div className="match-warning">
+              <AlertTriangle size={13} />
+              <span>{matchup.low_confidence_match_count} low-conf matches</span>
+            </div>
+          )}
+        </button>
+      ))}
+    </section>
+  );
+}
+
+function BoardControls({
+  recommendation,
+  onRecommendationChange,
+  propType,
+  onPropTypeChange,
+  propTypes,
+  book,
+  onBookChange,
+  books,
+  showAllOffers,
+  onShowAllOffersChange
+}: {
+  recommendation: string;
+  onRecommendationChange: (value: string) => void;
+  propType: string;
+  onPropTypeChange: (value: string) => void;
+  propTypes: Array<[string, string]>;
+  book: string;
+  onBookChange: (value: string) => void;
+  books: string[];
+  showAllOffers: boolean;
+  onShowAllOffersChange: (value: boolean) => void;
+}) {
+  return (
+    <div className="board-controls">
+      <select value={recommendation} onChange={(event) => onRecommendationChange(event.target.value)}>
+        <option value="all">All recommendations</option>
+        {["PLAY", "LEAN", "PASS", "AVOID"].map((label) => (
+          <option key={label} value={label}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <select value={propType} onChange={(event) => onPropTypeChange(event.target.value)}>
+        <option value="all">All prop types</option>
+        {propTypes.map(([value, label]) => (
+          <option key={value} value={value}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <select value={book} onChange={(event) => onBookChange(event.target.value)}>
+        <option value="all">All books</option>
+        {books.map((value) => (
+          <option key={value} value={value}>
+            {value}
+          </option>
+        ))}
+      </select>
+      <button className="ghost-button" onClick={() => onShowAllOffersChange(!showAllOffers)}>
+        <span>{showAllOffers ? "Best offer only" : "Show all offers"}</span>
+      </button>
+    </div>
+  );
+}
+
+function GroupedSpotlight({ markets, empty, passMode = false }: { markets: GroupedMarket[]; empty: string; passMode?: boolean }) {
+  if (!markets.length) return <div className="empty-state">{empty}</div>;
+  return (
+    <div className="spotlight-list">
+      {markets.map((market) => {
+        const offer = market.best_offer;
+        const drivers = passMode ? [...market.projection_summary.risks, ...market.projection_summary.missing_data] : market.projection_summary.drivers;
+        return (
+          <Link key={market.group_id} to={`/props/${offer.prop_snapshot_id}`} className="spotlight-card">
+            <div className="spotlight-main">
+              <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+              <strong>{market.player_name}</strong>
+              <span>{market.market_label}</span>
+            </div>
+            <div className="spotlight-meta">
+              <span>{market.game.display_name}</span>
+              <span>
+                {offer.bookmaker} {offer.line_value}
+              </span>
+            </div>
+            <div className="spotlight-grid">
+              <Stat label="Side" value={sideText(offer.recommended_side)} compact />
+              <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact />
+              <Stat label="Prob" value={fmtPct(offer.probability)} compact />
+              <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
+            </div>
+            <p>{drivers[0] ?? market.projection_summary.quick_reason ?? "Projection tracked for calibration."}</p>
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
+function GroupedMarketBoard({ markets, showAllOffers }: { markets: GroupedMarket[]; showAllOffers: boolean }) {
+  if (!markets.length) return <div className="empty-state large">No grouped markets match the current filters.</div>;
+  return (
+    <div className="grouped-board">
+      {markets.map((market) => (
+        <GroupedMarketCard key={market.group_id} market={market} showAllOffers={showAllOffers} />
+      ))}
+    </div>
+  );
+}
+
+function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; showAllOffers: boolean }) {
+  const offer = market.best_offer;
+  const visibleOffers = showAllOffers ? market.offers : [offer];
+  return (
+    <article className="grouped-card">
+      <div className="grouped-card-top">
+        <div className="min-w-0">
+          <div className="grouped-kicker">{market.game.display_name}</div>
+          <h3>{market.player_name}</h3>
+          <p>
+            {market.market_label} · {market.projection_summary.model_version ?? "No model"}
+          </p>
+        </div>
+        <div className="grouped-labels">
+          <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+          {market.match.is_low_confidence && (
+            <span className="risk-badge">
+              <AlertTriangle size={13} />
+              Low-conf match
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="grouped-stats">
+        <Stat label="Side" value={sideText(offer.recommended_side)} compact />
+        <Stat label="Best line" value={String(offer.line_value ?? "-")} compact />
+        <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact />
+        <Stat label="Prob" value={fmtPct(offer.probability)} compact />
+        <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
+      </div>
+      <div className="reason-row">
+        {(market.projection_summary.drivers.length ? market.projection_summary.drivers : [market.projection_summary.quick_reason])
+          .filter(Boolean)
+          .slice(0, 2)
+          .map((reason) => (
+            <span key={String(reason)}>{reason}</span>
+          ))}
+        {[...market.projection_summary.risks, ...market.projection_summary.missing_data].slice(0, 2).map((risk) => (
+          <span key={risk} className="reason-risk">
+            {risk}
+          </span>
+        ))}
+      </div>
+      <div className="offer-grid">
+        {visibleOffers.map((slot) => (
+          <OfferSlot key={slot.prop_snapshot_id} offer={slot} best={slot.prop_snapshot_id === offer.prop_snapshot_id} />
+        ))}
+      </div>
+    </article>
+  );
+}
+
+function OfferSlot({ offer, best }: { offer: GroupedOffer; best: boolean }) {
+  return (
+    <Link to={`/props/${offer.prop_snapshot_id}`} className={`offer-slot ${best ? "offer-slot-best" : ""}`}>
+      <div>
+        <strong>{offer.bookmaker}</strong>
+        {best && <span>Best</span>}
+      </div>
+      <div className="offer-line">
+        <span>Line {offer.line_value}</span>
+        <span>{sideText(offer.recommended_side)}</span>
+      </div>
+      <div className="offer-prices">
+        <span>O {fmtMoney(offer.over_price)}</span>
+        <span>U {fmtMoney(offer.under_price)}</span>
+      </div>
+      <div className="offer-foot">
+        <span>{offer.recommendation}</span>
+        <span>{fmtPct(offer.probability)} · C{offer.confidence ?? "-"}</span>
+      </div>
+    </Link>
   );
 }
 

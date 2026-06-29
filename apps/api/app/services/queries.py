@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
@@ -49,6 +52,33 @@ def _metadata(sync: dict[str, Any] | None) -> dict[str, Any]:
     if not sync:
         return {}
     return _loads(sync.get("metadata_json"), {})
+
+
+def _app_timezone() -> ZoneInfo:
+    value = os.getenv("APP_TIMEZONE", "America/Chicago")
+    try:
+        return ZoneInfo(value)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("America/Chicago")
+
+
+def _parse_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _local_date(value: str | None, tz: ZoneInfo) -> str | None:
+    parsed = _parse_datetime(value)
+    if parsed is None:
+        return str(value)[:10] if value else None
+    return parsed.astimezone(tz).date().isoformat()
 
 
 def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[str, Any]:
@@ -144,6 +174,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                   pps.line_value,
                   pps.over_price,
                   pps.under_price,
+                  pps.source_updated_at,
                   pps.ingested_at,
                   pps.player_id,
                   p.name AS player_name,
@@ -210,6 +241,213 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
         "topEdges": [p for p in props if p.get("label") in {"PLAY", "LEAN"}][:8],
         "topPasses": [p for p in props if p.get("label") == "PASS"][:8],
         "marketMode": "all" if include_secondary else "major",
+    }
+
+
+def _side_probability(offer: dict[str, Any]) -> float:
+    side = str(offer.get("recommended_side") or offer.get("side") or "").upper()
+    if side == "LESS":
+        return float(offer.get("prob_less") or offer.get("probability_less") or 0)
+    return float(offer.get("prob_more") or offer.get("probability_more") or 0)
+
+
+def _label_rank(label: str | None) -> int:
+    return {"PLAY": 4, "LEAN": 3, "PASS": 2, "AVOID": 1}.get(str(label or "").upper(), 0)
+
+
+def _offer_sort_key(offer: dict[str, Any]) -> tuple[Any, ...]:
+    side = str(offer.get("recommended_side") or "").upper()
+    line = float(offer.get("line_value") or 0)
+    side_line_score = -line if side == "MORE" else line if side == "LESS" else 0
+    updated = offer.get("source_updated_at") or offer.get("ingested_at") or ""
+    return (
+        _label_rank(offer.get("recommendation")),
+        int(offer.get("confidence") or 0),
+        _side_probability(offer),
+        side_line_score,
+        str(updated),
+    )
+
+
+def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "model_version": prop.get("model_version"),
+        "projected_mean": prop.get("projected_mean"),
+        "projected_minutes": prop.get("projected_minutes"),
+        "fair_line": prop.get("fair_line"),
+        "prob_more": prop.get("probability_more") or prop.get("prob_over"),
+        "prob_less": prop.get("probability_less") or prop.get("prob_under"),
+        "confidence": prop.get("confidence"),
+        "recommendation": prop.get("label"),
+        "recommended_side": prop.get("side"),
+        "quick_reason": prop.get("quick_reason"),
+        "drivers": prop.get("drivers") or [],
+        "risks": prop.get("risks") or [],
+        "missing_data": prop.get("missing_data") or [],
+    }
+
+
+def _offer_from_prop(prop: dict[str, Any]) -> dict[str, Any]:
+    projection = _projection_block(prop)
+    return {
+        "prop_snapshot_id": prop.get("id"),
+        "bookmaker": prop.get("bookmaker"),
+        "line_value": prop.get("line_value"),
+        "over_price": prop.get("over_price"),
+        "under_price": prop.get("under_price"),
+        "source_updated_at": prop.get("source_updated_at"),
+        "ingested_at": prop.get("ingested_at"),
+        "recommended_side": projection["recommended_side"],
+        "probability": _side_probability(projection),
+        "confidence": projection["confidence"],
+        "recommendation": projection["recommendation"],
+        "edge_score": None,
+        "projection_mean": projection["projected_mean"],
+        "projection": projection,
+    }
+
+
+def _match_block(player_id: int) -> dict[str, Any]:
+    provenance = match_provenance(player_id)
+    confidence = float(provenance.get("match_confidence") or 0)
+    return {
+        "matched": provenance.get("matched", False),
+        "match_method": provenance.get("match_method"),
+        "match_confidence": confidence,
+        "is_low_confidence": bool(provenance.get("matched")) and confidence < 0.85,
+        "stats_player_id": provenance.get("stats_player_id"),
+        "stats_source_player_id": provenance.get("stats_source_player_id"),
+        "logs_sample_size": provenance.get("logs_sample_size") or 0,
+    }
+
+
+def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, Any]], match: dict[str, Any]) -> dict[str, Any]:
+    first = props[0]
+    offers = sorted((_offer_from_prop(prop) for prop in props), key=_offer_sort_key, reverse=True)
+    best_offer = offers[0]
+    projection_summary = best_offer["projection"]
+    return {
+        "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
+        "game_id": first.get("game_id"),
+        "player_id": first.get("player_id"),
+        "player_name": first.get("player_name"),
+        "team": None,
+        "opponent": None,
+        "prop_type": first.get("prop_type"),
+        "market_label": first.get("market_label"),
+        "game": {
+            "start_time": first.get("commence_time"),
+            "home_team": first.get("home_team"),
+            "away_team": first.get("away_team"),
+            "display_name": f"{first.get('away_team')} @ {first.get('home_team')}",
+        },
+        "best_offer": {
+            "prop_snapshot_id": best_offer.get("prop_snapshot_id"),
+            "bookmaker": best_offer.get("bookmaker"),
+            "line_value": best_offer.get("line_value"),
+            "over_price": best_offer.get("over_price"),
+            "under_price": best_offer.get("under_price"),
+            "recommended_side": best_offer.get("recommended_side"),
+            "probability": best_offer.get("probability"),
+            "confidence": best_offer.get("confidence"),
+            "recommendation": best_offer.get("recommendation"),
+            "edge_score": best_offer.get("edge_score"),
+            "projection_mean": best_offer.get("projection_mean"),
+            "source_updated_at": best_offer.get("source_updated_at"),
+        },
+        "projection_summary": projection_summary,
+        "match": match,
+        "offers": offers,
+    }
+
+
+def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
+    board = dashboard(include_secondary=include_secondary)
+    props = board["props"]
+    tz = _app_timezone()
+    now_date = datetime.now(tz).date()
+    tomorrow_date = now_date + timedelta(days=1)
+
+    matches_by_player: dict[int, dict[str, Any]] = {}
+    grouped: dict[tuple[int, int, str], list[dict[str, Any]]] = {}
+    for prop in props:
+        grouped.setdefault((int(prop["game_id"]), int(prop["player_id"]), str(prop["prop_type"])), []).append(prop)
+        matches_by_player.setdefault(int(prop["player_id"]), _match_block(int(prop["player_id"])))
+
+    markets = [
+        _market_from_group(key, group_props, matches_by_player[int(group_props[0]["player_id"])])
+        for key, group_props in grouped.items()
+    ]
+    markets.sort(key=lambda market: _offer_sort_key(market["best_offer"]), reverse=True)
+
+    matchup_map: dict[int, dict[str, Any]] = {}
+    for game in board["games"]:
+        start_time = game.get("commence_time")
+        game_date = game.get("game_date") or _local_date(start_time, tz)
+        local_date = _local_date(start_time, tz) or game_date
+        matchup_map[int(game["id"])] = {
+            "game_id": game.get("id"),
+            "source_game_id": game.get("source_event_id"),
+            "game_date": game_date,
+            "start_time": start_time,
+            "home_team": game.get("home_team"),
+            "away_team": game.get("away_team"),
+            "display_name": f"{game.get('away_team')} @ {game.get('home_team')}",
+            "status": game.get("status"),
+            "prop_offer_count": 0,
+            "grouped_market_count": 0,
+            "top_edge_count": 0,
+            "pass_count": 0,
+            "model_ready_count": 0,
+            "low_confidence_match_count": 0,
+            "is_today": local_date == now_date.isoformat(),
+            "is_tomorrow": local_date == tomorrow_date.isoformat(),
+        }
+
+    for market in markets:
+        matchup = matchup_map.get(int(market["game_id"]))
+        if not matchup:
+            continue
+        label = str(market["best_offer"].get("recommendation") or "")
+        matchup["prop_offer_count"] += len(market["offers"])
+        matchup["grouped_market_count"] += 1
+        matchup["top_edge_count"] += 1 if label in {"PLAY", "LEAN"} else 0
+        matchup["pass_count"] += 1 if label == "PASS" else 0
+        matchup["model_ready_count"] += 1 if market["projection_summary"].get("model_version") else 0
+        matchup["low_confidence_match_count"] += 1 if market["match"].get("is_low_confidence") else 0
+
+    model_counts: dict[str, int] = {}
+    for market in markets:
+        model = market["projection_summary"].get("model_version") or "unknown"
+        model_counts[model] = model_counts.get(model, 0) + 1
+
+    top_edges = [market for market in markets if market["best_offer"].get("recommendation") in {"PLAY", "LEAN"}][:8]
+    top_passes = [market for market in markets if market["best_offer"].get("recommendation") == "PASS"][:8]
+    unmatched_players = {
+        int(market["player_id"])
+        for market in markets
+        if not market["match"].get("matched")
+    }
+    low_confidence = sum(1 for market in markets if market["match"].get("is_low_confidence"))
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "latest_odds_sync_run_id": board["sync"].get("id") if board.get("sync") else None,
+        "games": board["games"],
+        "matchups": list(matchup_map.values()),
+        "markets": markets,
+        "top_edges": top_edges,
+        "top_passes": top_passes,
+        "summary": {
+            "games": len(board["games"]),
+            "markets": len(markets),
+            "offers": len(props),
+            "player_history_v1": model_counts.get("player_history_v1", 0),
+            "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
+            "unmatched_players": len(unmatched_players),
+            "low_confidence_matches": low_confidence,
+        },
+        "marketMode": board["marketMode"],
+        "alerts": board["alerts"],
     }
 
 

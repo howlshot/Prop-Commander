@@ -1,4 +1,4 @@
-import type { DashboardData, EvidencePacket, MatchingStatus, ProjectionAudit, PropDetail, ResultsData } from "./types";
+import type { DashboardData, EvidencePacket, GroupedDashboardData, MatchingStatus, ProjectionAudit, PropDetail, ResultsData } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -15,6 +15,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   dashboard: (includeSecondary = false) =>
     request<DashboardData>(`/dashboard?include_secondary=${includeSecondary ? "true" : "false"}`),
+  dashboardGrouped: (includeSecondary = false) =>
+    request<GroupedDashboardData>(`/dashboard/grouped?include_secondary=${includeSecondary ? "true" : "false"}`),
   refreshToday: () => request<{ events_inserted: number; props_inserted: number }>("/refresh/today", { method: "POST" }),
   refreshStats: (days = 45) =>
     request<Record<string, unknown>>(`/stats/refresh/recent?days=${days}`, { method: "POST" }),

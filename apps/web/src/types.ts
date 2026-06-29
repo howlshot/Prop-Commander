@@ -9,6 +9,7 @@ export type PropRow = {
   line_value: number;
   over_price: number | null;
   under_price: number | null;
+  source_updated_at?: string | null;
   ingested_at: string;
   player_name: string;
   game_id: number;
@@ -44,6 +45,108 @@ export type DashboardData = {
   topEdges: PropRow[];
   topPasses: PropRow[];
   marketMode: "major" | "all";
+};
+
+export type GroupedOfferProjection = {
+  model_version: string | null;
+  projected_mean: number | null;
+  projected_minutes: number | null;
+  fair_line: number | null;
+  prob_more: number | null;
+  prob_less: number | null;
+  confidence: number | null;
+  recommendation: RecommendationLabel;
+  recommended_side: string | null;
+  quick_reason: string | null;
+  drivers: string[];
+  risks: string[];
+  missing_data: string[];
+};
+
+export type GroupedOffer = {
+  prop_snapshot_id: number;
+  bookmaker: string;
+  line_value: number;
+  over_price: number | null;
+  under_price: number | null;
+  source_updated_at: string | null;
+  ingested_at: string | null;
+  recommended_side: string | null;
+  probability: number | null;
+  confidence: number | null;
+  recommendation: RecommendationLabel;
+  edge_score: number | null;
+  projection_mean: number | null;
+  projection: GroupedOfferProjection;
+};
+
+export type GroupedMarket = {
+  group_id: string;
+  game_id: number;
+  player_id: number;
+  player_name: string;
+  team: string | null;
+  opponent: string | null;
+  prop_type: string;
+  market_label: string;
+  game: {
+    start_time: string | null;
+    home_team: string;
+    away_team: string;
+    display_name: string;
+  };
+  best_offer: GroupedOffer;
+  projection_summary: GroupedOfferProjection;
+  match: {
+    matched: boolean;
+    match_method: string | null;
+    match_confidence: number;
+    is_low_confidence: boolean;
+    stats_player_id: number | null;
+    stats_source_player_id: string | null;
+    logs_sample_size: number;
+  };
+  offers: GroupedOffer[];
+};
+
+export type MatchupSummary = {
+  game_id: number;
+  source_game_id: string | null;
+  game_date: string | null;
+  start_time: string | null;
+  home_team: string;
+  away_team: string;
+  display_name: string;
+  status: string;
+  prop_offer_count: number;
+  grouped_market_count: number;
+  top_edge_count: number;
+  pass_count: number;
+  model_ready_count: number;
+  low_confidence_match_count: number;
+  is_today: boolean;
+  is_tomorrow: boolean;
+};
+
+export type GroupedDashboardData = {
+  generated_at: string;
+  latest_odds_sync_run_id: number | null;
+  games: Array<Record<string, unknown>>;
+  matchups: MatchupSummary[];
+  markets: GroupedMarket[];
+  top_edges: GroupedMarket[];
+  top_passes: GroupedMarket[];
+  summary: {
+    games: number;
+    markets: number;
+    offers: number;
+    player_history_v1: number;
+    fallback_market_proxy_v0: number;
+    unmatched_players: number;
+    low_confidence_matches: number;
+  };
+  marketMode: "major" | "all";
+  alerts: Array<{ level: string; message: string }>;
 };
 
 export type PropDetail = PropRow & {

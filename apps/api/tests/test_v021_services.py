@@ -11,7 +11,7 @@ from app.services.espn import _log_values
 from app.services.game_reconciliation import reconcile_games
 from app.services.grading import grade_final_games
 from app.services.odds_api import _update_sync_quota
-from app.services.queries import dashboard, projection_audit, settings_status
+from app.services.queries import dashboard, dashboard_grouped, projection_audit, settings_status
 
 
 @pytest.fixture()
@@ -43,17 +43,30 @@ def _game(source: str, source_event_id: str, home: str, away: str, date: str, st
         return int(cur.lastrowid)
 
 
-def _prop(game_id: int, player_id: int, prop_type: str = "player_points", line: float = 10.5, sync_run_id: int | None = None) -> int:
+def _prop(
+    game_id: int,
+    player_id: int,
+    prop_type: str = "player_points",
+    line: float = 10.5,
+    sync_run_id: int | None = None,
+    bookmaker: str = "Test Book",
+    label: str = "PLAY",
+    side: str = "MORE",
+    confidence: int = 70,
+    prob_over: float = 0.6,
+    prob_under: float = 0.4,
+    source_updated_at: str = "2026-06-01T12:00:00Z",
+) -> int:
     with connect() as conn:
         cur = conn.execute(
             """
             INSERT INTO player_prop_snapshots(
               source, bookmaker, game_id, player_id, prop_type, line_value,
-              over_price, under_price, market_key, sync_run_id
+              over_price, under_price, market_key, sync_run_id, source_updated_at
             )
-            VALUES ('the_odds_api', 'Test Book', ?, ?, ?, ?, -110, -110, ?, ?)
+            VALUES ('the_odds_api', ?, ?, ?, ?, ?, -110, -110, ?, ?, ?)
             """,
-            (game_id, player_id, prop_type, line, prop_type, sync_run_id),
+            (bookmaker, game_id, player_id, prop_type, line, prop_type, sync_run_id, source_updated_at),
         )
         prop_id = int(cur.lastrowid)
         projection = conn.execute(
@@ -67,8 +80,16 @@ def _prop(game_id: int, player_id: int, prop_type: str = "player_points", line: 
             (prop_id, line + 2, line + 2, line + 2, f"hash-{prop_id}"),
         )
         conn.execute(
-            "INSERT INTO recommendations(projection_id, label, side, quick_reason) VALUES (?, 'PLAY', 'MORE', 'test')",
-            (int(projection.lastrowid),),
+            """
+            UPDATE prop_projections
+            SET prob_over = ?, prob_under = ?, probability_more = ?, probability_less = ?, confidence = ?
+            WHERE id = ?
+            """,
+            (prob_over, prob_under, prob_over, prob_under, confidence, int(projection.lastrowid)),
+        )
+        conn.execute(
+            "INSERT INTO recommendations(projection_id, label, side, quick_reason) VALUES (?, ?, ?, 'test')",
+            (int(projection.lastrowid), label, side),
         )
         return prop_id
 
@@ -119,6 +140,100 @@ def test_dashboard_prefers_latest_sync_run_id(temp_db: Path) -> None:
     latest_prop = _prop(latest_game, player_id, line=9.5, sync_run_id=latest_sync)
     board = dashboard()
     assert [prop["id"] for prop in board["props"]] == [latest_prop]
+
+
+def test_grouped_dashboard_preserves_offers_and_legacy_dashboard(temp_db: Path) -> None:
+    sync_id = _sync("the_odds_api")
+    player_id = ensure_player("test", "p1", "Grouped Player")
+    game_id = _game("the_odds_api", "latest", "New York Liberty", "Las Vegas Aces", "2026-06-01")
+    first = _prop(game_id, player_id, line=10.5, sync_run_id=sync_id, bookmaker="DraftKings")
+    second = _prop(game_id, player_id, line=11.5, sync_run_id=sync_id, bookmaker="FanDuel")
+
+    raw = dashboard()
+    grouped = dashboard_grouped()
+
+    assert {prop["id"] for prop in raw["props"]} == {first, second}
+    assert grouped["latest_odds_sync_run_id"] == sync_id
+    assert grouped["summary"]["offers"] == 2
+    assert grouped["summary"]["markets"] == 1
+    assert grouped["summary"]["player_history_v1"] == 1
+    assert len(grouped["markets"]) == 1
+    market = grouped["markets"][0]
+    assert market["group_id"] == f"{game_id}_{player_id}_player_points"
+    assert {offer["prop_snapshot_id"] for offer in market["offers"]} == {first, second}
+    assert grouped["matchups"][0]["prop_offer_count"] == 2
+    assert grouped["matchups"][0]["grouped_market_count"] == 1
+
+
+def test_grouped_dashboard_best_offer_prefers_label_confidence_probability_and_side_line(temp_db: Path) -> None:
+    sync_id = _sync("the_odds_api")
+    player_id = ensure_player("test", "p1", "Best Offer Player")
+    game_id = _game("the_odds_api", "latest", "New York Liberty", "Las Vegas Aces", "2026-06-01")
+    avoid = _prop(game_id, player_id, line=8.5, sync_run_id=sync_id, bookmaker="Avoid", label="AVOID", confidence=99)
+    lean = _prop(
+        game_id,
+        player_id,
+        line=12.5,
+        sync_run_id=sync_id,
+        bookmaker="Lean",
+        label="LEAN",
+        confidence=80,
+        prob_over=0.7,
+    )
+    play_worse_line = _prop(
+        game_id,
+        player_id,
+        line=11.5,
+        sync_run_id=sync_id,
+        bookmaker="Play Worse",
+        label="PLAY",
+        confidence=80,
+        prob_over=0.62,
+    )
+    play_best_line = _prop(
+        game_id,
+        player_id,
+        line=10.5,
+        sync_run_id=sync_id,
+        bookmaker="Play Best",
+        label="PLAY",
+        confidence=80,
+        prob_over=0.62,
+    )
+
+    market = dashboard_grouped()["markets"][0]
+
+    assert {offer["prop_snapshot_id"] for offer in market["offers"]} == {avoid, lean, play_worse_line, play_best_line}
+    assert market["best_offer"]["prop_snapshot_id"] == play_best_line
+    assert market["best_offer"]["recommendation"] == "PLAY"
+    assert market["projection_summary"]["recommendation"] == "PLAY"
+
+
+def test_grouped_dashboard_matchup_counts_and_low_confidence_match(temp_db: Path) -> None:
+    sync_id = _sync("the_odds_api")
+    odds_player = ensure_player("the_odds_api", "odds-player", "Low Confidence Player")
+    game_id = _game("the_odds_api", "latest", "New York Liberty", "Las Vegas Aces", "2026-06-01")
+    _prop(game_id, odds_player, line=10.5, sync_run_id=sync_id, label="PASS")
+    with connect() as conn:
+        stats_player = conn.execute(
+            """
+            INSERT INTO players(name, sport, normalized_name, source, source_id)
+            VALUES ('Low  Confidence Player', 'WNBA', 'low confidence player', 'espn', 'espn-player')
+            """
+        )
+        stats_player_id = int(stats_player.lastrowid)
+    _player_log(stats_player_id, game_id)
+
+    grouped = dashboard_grouped()
+    market = grouped["markets"][0]
+    matchup = grouped["matchups"][0]
+
+    assert market["match"]["is_low_confidence"] is True
+    assert market["match"]["match_method"] == "normalized_name"
+    assert grouped["summary"]["low_confidence_matches"] == 1
+    assert matchup["pass_count"] == 1
+    assert matchup["model_ready_count"] == 1
+    assert matchup["low_confidence_match_count"] == 1
 
 
 def test_game_reconciliation_exact_reversed_no_match_and_ambiguous(temp_db: Path) -> None:

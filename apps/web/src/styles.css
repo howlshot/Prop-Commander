@@ -122,6 +122,14 @@ input {
   @apply flex w-full flex-col gap-2 sm:w-auto sm:flex-row;
 }
 
+.board-controls {
+  @apply mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-4;
+}
+
+.board-controls select {
+  @apply h-11 rounded-md border border-white/10 bg-black/30 px-3 text-sm font-bold text-white outline-none;
+}
+
 .search-box {
   @apply flex h-11 min-w-0 items-center gap-2 rounded-md border border-white/10 bg-black/25 px-3 text-white/60 sm:w-80;
 }
@@ -140,6 +148,159 @@ input {
 
 .prop-tile-compact {
   @apply min-h-16;
+}
+
+.matchup-strip {
+  @apply flex gap-3 overflow-x-auto pb-1;
+}
+
+.matchup-card {
+  @apply min-h-32 min-w-64 rounded-lg border border-white/10 bg-command-panel p-4 text-left transition hover:border-command-mint/50;
+}
+
+.scope-card {
+  @apply grid min-w-36 place-content-center text-center;
+}
+
+.matchup-card-active {
+  @apply border-command-mint/70 bg-command-mint/10 shadow-glow;
+}
+
+.matchup-card strong,
+.matchup-card-title {
+  @apply block text-sm font-black text-white;
+}
+
+.matchup-card span,
+.matchup-card-time {
+  @apply text-xs text-white/55;
+}
+
+.matchup-card-stats {
+  @apply mt-3 flex flex-wrap gap-2;
+}
+
+.matchup-card-stats span {
+  @apply rounded-md border border-white/10 bg-black/25 px-2 py-1 text-xs font-bold text-white/65;
+}
+
+.match-warning,
+.risk-badge {
+  @apply mt-3 inline-flex items-center gap-1 rounded-md border border-command-amber/30 bg-command-amber/10 px-2 py-1 text-xs font-black text-command-amber;
+}
+
+.spotlight-list {
+  @apply space-y-3;
+}
+
+.spotlight-card {
+  @apply block rounded-lg border border-white/10 bg-white/[0.045] p-3 transition hover:border-command-mint/50;
+}
+
+.spotlight-main {
+  @apply flex min-w-0 items-center gap-2;
+}
+
+.spotlight-main strong {
+  @apply truncate text-sm font-black text-white;
+}
+
+.spotlight-main span:last-child {
+  @apply truncate text-xs text-white/55;
+}
+
+.spotlight-meta {
+  @apply mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-white/50;
+}
+
+.spotlight-grid {
+  @apply mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4;
+}
+
+.spotlight-card p {
+  @apply mt-3 text-xs text-white/60;
+}
+
+.grouped-board {
+  @apply grid gap-4 xl:grid-cols-2;
+}
+
+.grouped-card {
+  @apply rounded-lg border border-white/10 bg-black/20 p-4;
+}
+
+.grouped-card-top {
+  @apply flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between;
+}
+
+.grouped-kicker {
+  @apply truncate text-xs font-black uppercase text-command-mint;
+}
+
+.grouped-card h3 {
+  @apply mt-1 truncate text-xl font-black text-white;
+}
+
+.grouped-card p {
+  @apply mt-1 text-xs text-white/55;
+}
+
+.grouped-labels {
+  @apply flex shrink-0 flex-wrap items-start gap-2;
+}
+
+.grouped-labels .risk-badge {
+  @apply mt-0;
+}
+
+.grouped-stats {
+  @apply mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5;
+}
+
+.reason-row {
+  @apply mt-4 flex flex-wrap gap-2;
+}
+
+.reason-row span {
+  @apply rounded-md border border-white/10 bg-white/[0.04] px-2 py-1 text-xs text-white/65;
+}
+
+.reason-row .reason-risk {
+  @apply border-command-amber/30 bg-command-amber/10 text-command-amber;
+}
+
+.offer-grid {
+  @apply mt-4 grid gap-2 sm:grid-cols-2;
+}
+
+.offer-slot {
+  @apply rounded-md border border-white/10 bg-command-panel p-3 transition hover:border-command-mint/50;
+}
+
+.offer-slot-best {
+  @apply border-command-mint/50 bg-command-mint/10;
+}
+
+.offer-slot > div:first-child {
+  @apply flex items-center justify-between gap-2;
+}
+
+.offer-slot strong {
+  @apply truncate text-sm font-black text-white;
+}
+
+.offer-slot > div:first-child span {
+  @apply rounded-md bg-command-mint px-2 py-0.5 text-xs font-black text-black;
+}
+
+.offer-line,
+.offer-prices,
+.offer-foot {
+  @apply mt-2 flex items-center justify-between gap-2 text-xs text-white/60;
+}
+
+.offer-foot {
+  @apply font-black text-white/75;
 }
 
 .label {
