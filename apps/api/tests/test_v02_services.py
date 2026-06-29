@@ -9,7 +9,8 @@ from app.db import connect, init_db, json_dumps
 from app.services.entity_matching import ensure_player, ensure_team, find_player_match, normalize_name
 from app.services.espn import _normalize_summary
 from app.services.projections import project_prop
-from app.services.queries import grade_final_games, prop_evidence
+from app.services.grading import grade_final_games
+from app.services.queries import prop_evidence
 
 
 @pytest.fixture()
@@ -195,7 +196,9 @@ def test_espn_fixture_normalizes_teams_players_games_and_logs(temp_db: Path) -> 
         },
     }
     counts = _normalize_summary("401-test", summary)
-    assert counts == {"games_upserted": 1, "logs_upserted": 1}
+    assert counts["games_upserted"] == 1
+    assert counts["logs_upserted"] == 1
+    assert counts["warnings"]
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) AS count FROM teams").fetchone()["count"] == 2
         assert conn.execute("SELECT COUNT(*) AS count FROM players").fetchone()["count"] == 1
@@ -265,6 +268,14 @@ def test_grading_creates_hit_miss_or_push_outcomes_from_logs(temp_db: Path) -> N
     player_id = ensure_player("test", "p5", "Graded Player")
     game_id = _insert_player_logs(player_id, count=1, points=22, minutes=31)
     _insert_projected_prop(player_id, game_id, line=18.5)
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO game_source_links(odds_game_id, espn_game_id, match_method, confidence)
+            VALUES (?, ?, 'test_same_game', 1.0)
+            """,
+            (game_id, game_id),
+        )
     result = grade_final_games()
     assert result["graded"] == 1
     with connect() as conn:

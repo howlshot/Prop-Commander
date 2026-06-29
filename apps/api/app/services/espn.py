@@ -9,12 +9,14 @@ import httpx
 from ..config import redact_url
 from ..db import connect, json_dumps
 from .entity_matching import ensure_player, ensure_team
+from .game_reconciliation import reconcile_games
 from .stat_math import parse_made_attempted, safe_float
 from .stats_provider import StatRefreshResult
 
 
 SOURCE = "espn"
 BASE_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba"
+EXPECTED_LABELS = ["MIN", "PTS", "FG", "3PT", "FT", "REB", "AST", "TO", "STL", "BLK", "OREB", "DREB", "PF", "+/-"]
 
 
 def _insert_sync_run(sync_type: str) -> int:
@@ -154,35 +156,57 @@ def _upsert_game_from_summary(event_id: str, summary: dict[str, Any]) -> tuple[i
     return int(row["id"]), team_ids
 
 
-def _log_values(stats: list[Any]) -> dict[str, Any]:
-    fg_made, fg_att = parse_made_attempted(stats[2] if len(stats) > 2 else None)
-    threes_made, threes_att = parse_made_attempted(stats[3] if len(stats) > 3 else None)
-    ft_made, ft_att = parse_made_attempted(stats[4] if len(stats) > 4 else None)
+def _label_map(labels: list[Any] | None, stats: list[Any]) -> tuple[dict[str, Any] | None, list[str]]:
+    warnings: list[str] = []
+    normalized = [str(label).strip().upper() for label in labels or []]
+    if normalized:
+        values = {label: stats[index] if index < len(stats) else None for index, label in enumerate(normalized)}
+        required = {"MIN", "PTS", "FG", "3PT", "FT", "REB", "AST", "TO", "STL", "BLK"}
+        missing = sorted(required - set(values))
+        if missing:
+            warnings.append(f"ESPN stat labels missing required fields: {', '.join(missing)}.")
+            return None, warnings
+        return values, warnings
+    if len(stats) < len(EXPECTED_LABELS):
+        warnings.append("ESPN stat labels unavailable and stat row is shorter than the validated fallback order.")
+        return None, warnings
+    warnings.append("ESPN stat labels unavailable; used validated fallback order.")
+    return {label: stats[index] for index, label in enumerate(EXPECTED_LABELS)}, warnings
+
+
+def _log_values(stats: list[Any], labels: list[Any] | None = None) -> tuple[dict[str, Any] | None, list[str]]:
+    values_by_label, warnings = _label_map(labels, stats)
+    if values_by_label is None:
+        return None, warnings
+    fg_made, fg_att = parse_made_attempted(values_by_label.get("FG"))
+    threes_made, threes_att = parse_made_attempted(values_by_label.get("3PT"))
+    ft_made, ft_att = parse_made_attempted(values_by_label.get("FT"))
     return {
-        "minutes": safe_float(stats[0] if len(stats) > 0 else None),
-        "points": int(safe_float(stats[1] if len(stats) > 1 else None)),
+        "minutes": safe_float(values_by_label.get("MIN")),
+        "points": int(safe_float(values_by_label.get("PTS"))),
         "field_goals_made": fg_made,
         "field_goals_attempted": fg_att,
         "three_pointers_made": threes_made,
         "three_pointers_attempted": threes_att,
         "free_throws_made": ft_made,
         "free_throws_attempted": ft_att,
-        "rebounds": int(safe_float(stats[5] if len(stats) > 5 else None)),
-        "assists": int(safe_float(stats[6] if len(stats) > 6 else None)),
-        "turnovers": int(safe_float(stats[7] if len(stats) > 7 else None)),
-        "steals": int(safe_float(stats[8] if len(stats) > 8 else None)),
-        "blocks": int(safe_float(stats[9] if len(stats) > 9 else None)),
-        "offensive_rebounds": int(safe_float(stats[10] if len(stats) > 10 else None)),
-        "defensive_rebounds": int(safe_float(stats[11] if len(stats) > 11 else None)),
-        "personal_fouls": int(safe_float(stats[12] if len(stats) > 12 else None)),
-        "plus_minus": safe_float(stats[13] if len(stats) > 13 else None),
-    }
+        "rebounds": int(safe_float(values_by_label.get("REB"))),
+        "assists": int(safe_float(values_by_label.get("AST"))),
+        "turnovers": int(safe_float(values_by_label.get("TO"))),
+        "steals": int(safe_float(values_by_label.get("STL"))),
+        "blocks": int(safe_float(values_by_label.get("BLK"))),
+        "offensive_rebounds": int(safe_float(values_by_label.get("OREB"))),
+        "defensive_rebounds": int(safe_float(values_by_label.get("DREB"))),
+        "personal_fouls": int(safe_float(values_by_label.get("PF"))),
+        "plus_minus": safe_float(values_by_label.get("+/-")),
+    }, warnings
 
 
 def _normalize_summary(event_id: str, summary: dict[str, Any]) -> dict[str, int]:
     game_id, team_ids = _upsert_game_from_summary(event_id, summary)
     context = _competitor_context_from_summary(summary)
     log_count = 0
+    warnings: list[str] = []
     for team_group in summary.get("boxscore", {}).get("players", []):
         team = team_group.get("team", {})
         source_team_id = str(team.get("id") or "")
@@ -195,6 +219,7 @@ def _normalize_summary(event_id: str, summary: dict[str, Any]) -> dict[str, int]
         opponent_team_id = next((tid for sid, tid in team_ids.items() if sid != source_team_id), None)
         home_away = context.get(source_team_id, {}).get("home_away")
         for stat_group in team_group.get("statistics", []):
+            labels = stat_group.get("labels") or stat_group.get("names")
             for athlete_row in stat_group.get("athletes", []):
                 if athlete_row.get("didNotPlay"):
                     continue
@@ -203,7 +228,10 @@ def _normalize_summary(event_id: str, summary: dict[str, Any]) -> dict[str, int]
                 player_name = athlete.get("displayName") or athlete.get("shortName")
                 if not source_player_id or not player_name:
                     continue
-                values = _log_values(athlete_row.get("stats") or [])
+                values, parse_warnings = _log_values(athlete_row.get("stats") or [], labels)
+                warnings.extend(f"Event {event_id} {player_name}: {warning}" for warning in parse_warnings)
+                if values is None:
+                    continue
                 player_id = ensure_player(SOURCE, source_player_id, player_name, team_id)
                 with connect() as conn:
                     conn.execute(
@@ -261,7 +289,7 @@ def _normalize_summary(event_id: str, summary: dict[str, Any]) -> dict[str, int]
                         ),
                     )
                 log_count += 1
-    return {"games_upserted": 1, "logs_upserted": log_count}
+    return {"games_upserted": 1, "logs_upserted": log_count, "warnings": warnings}
 
 
 async def refresh_recent(days: int = 45) -> dict[str, Any]:
@@ -290,14 +318,18 @@ async def refresh_recent(days: int = 45) -> dict[str, Any]:
                     counts = _normalize_summary(event_id, response.json())
                     result.games_upserted += counts["games_upserted"]
                     result.logs_upserted += counts["logs_upserted"]
+                    result.warnings.extend(counts.get("warnings", []))
                 except Exception as exc:
                     result.warnings.append(f"Failed to normalize ESPN event {event_id}: {exc}")
 
+        reconciliation = reconcile_games()
+        result.warnings.extend(reconciliation.get("warnings", []))
         message = f"ESPN stat refresh upserted {result.games_upserted} games and {result.logs_upserted} player logs."
-        _finish_sync_run(sync_run_id, "success", message, result.as_dict())
-        return result.as_dict()
+        payload = result.as_dict()
+        payload["reconciliation"] = reconciliation
+        _finish_sync_run(sync_run_id, "success", message, payload)
+        return payload
     except Exception as exc:
         result.warnings.append(str(exc))
         _finish_sync_run(sync_run_id, "failed", str(exc), result.as_dict())
         raise
-

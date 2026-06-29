@@ -9,17 +9,19 @@ from ..config import get_settings
 from ..db import connect, json_dumps
 from ..markets import MARKET_LABELS
 from ..services.ai_bridge import analyze_prop, bridge_status
-from ..services.entity_matching import unmatched_prop_players
+from ..services.entity_matching import matching_status, unmatched_prop_players
 from ..services.espn import refresh_recent
+from ..services.game_reconciliation import reconcile_games
+from ..services.grading import grade_final_games
 from ..services.odds_api import refresh_game, refresh_today
 from ..services.player_splits import player_logs, player_splits
 from ..services.projections import distribution_stub, project_prop
 from ..services.queries import (
     dashboard,
     game_detail,
-    grade_final_games,
     prop_detail,
     prop_evidence,
+    projection_audit,
     results_summary,
     settings_status,
 )
@@ -81,6 +83,11 @@ async def post_refresh_game(game_id: int) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Game refresh failed: {exc}") from exc
+
+
+@router.post("/games/reconcile")
+async def post_games_reconcile() -> dict[str, Any]:
+    return reconcile_games()
 
 
 @router.get("/games/{game_id}")
@@ -270,6 +277,16 @@ async def get_player_splits(player_id: int) -> dict[str, Any]:
 @router.post("/results/grade-final-games")
 async def post_grade_final_games() -> dict[str, Any]:
     return grade_final_games()
+
+
+@router.get("/matching/status")
+async def get_matching_status() -> dict[str, Any]:
+    return matching_status()
+
+
+@router.get("/projections/audit")
+async def get_projection_audit() -> dict[str, Any]:
+    return projection_audit()
 
 
 @router.get("/results")

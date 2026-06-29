@@ -4,7 +4,7 @@ import re
 import unicodedata
 from typing import Any
 
-from ..db import connect
+from ..db import connect, rows_to_dicts
 
 
 def normalize_name(name: str | None) -> str:
@@ -140,3 +140,111 @@ def unmatched_prop_players() -> list[dict[str, Any]]:
             """
         ).fetchall()
     return [{"player_id": row["id"], "name": row["name"]} for row in rows]
+
+
+def match_provenance(player_id: int) -> dict[str, Any]:
+    with connect() as conn:
+        direct = conn.execute(
+            """
+            SELECT pgl.player_id, pgl.source_player_id, COUNT(*) AS logs_sample_size
+            FROM player_game_logs pgl
+            WHERE pgl.player_id = ?
+            GROUP BY pgl.player_id, pgl.source_player_id
+            ORDER BY logs_sample_size DESC
+            LIMIT 1
+            """,
+            (player_id,),
+        ).fetchone()
+        if direct:
+            return {
+                "matched": True,
+                "match_method": "direct_player_id",
+                "match_confidence": 1.0,
+                "stats_player_id": direct["player_id"],
+                "stats_source_player_id": direct["source_player_id"],
+                "logs_sample_size": direct["logs_sample_size"],
+            }
+        fallback = conn.execute(
+            """
+            SELECT pstat.id AS stats_player_id, pstat.name AS stats_player_name,
+                   pgl.source_player_id, COUNT(*) AS logs_sample_size
+            FROM players podds
+            JOIN players pstat
+              ON pstat.normalized_name = podds.normalized_name
+             AND pstat.sport = podds.sport
+            JOIN player_game_logs pgl ON pgl.player_id = pstat.id
+            WHERE podds.id = ?
+            GROUP BY pstat.id, pstat.name, pgl.source_player_id
+            ORDER BY logs_sample_size DESC, pstat.id
+            LIMIT 1
+            """,
+            (player_id,),
+        ).fetchone()
+    if fallback:
+        return {
+            "matched": True,
+            "match_method": "normalized_name",
+            "match_confidence": 0.78,
+            "stats_player_id": fallback["stats_player_id"],
+            "stats_player_name": fallback["stats_player_name"],
+            "stats_source_player_id": fallback["source_player_id"],
+            "logs_sample_size": fallback["logs_sample_size"],
+        }
+    return {
+        "matched": False,
+        "match_method": "none",
+        "match_confidence": 0.0,
+        "stats_player_id": None,
+        "stats_source_player_id": None,
+        "logs_sample_size": 0,
+    }
+
+
+def matching_status() -> dict[str, Any]:
+    with connect() as conn:
+        players = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT p.id, p.name, COUNT(pps.id) AS prop_count
+                FROM players p
+                JOIN player_prop_snapshots pps ON pps.player_id = p.id
+                GROUP BY p.id, p.name
+                ORDER BY p.name
+                """
+            ).fetchall()
+        )
+    unmatched: list[dict[str, Any]] = []
+    low_confidence: list[dict[str, Any]] = []
+    matched = 0
+    for player in players:
+        provenance = match_provenance(int(player["id"]))
+        if not provenance["matched"]:
+            unmatched.append(
+                {
+                    "player_id": player["id"],
+                    "player_name": player["name"],
+                    "prop_count": player["prop_count"],
+                    "reason": "no_stat_player_match",
+                }
+            )
+            continue
+        matched += 1
+        if float(provenance["match_confidence"]) < 0.85:
+            low_confidence.append(
+                {
+                    "player_id": player["id"],
+                    "player_name": player["name"],
+                    "matched_to": provenance.get("stats_player_name") or provenance.get("stats_player_id"),
+                    "confidence": provenance["match_confidence"],
+                    "prop_count": player["prop_count"],
+                    "reason": provenance["match_method"],
+                }
+            )
+    return {
+        "total_prop_players": len(players),
+        "matched_players": matched,
+        "unmatched_players": len(unmatched),
+        "low_confidence_matches": len(low_confidence),
+        "unmatched": unmatched[:100],
+        "low_confidence": low_confidence[:100],
+    }

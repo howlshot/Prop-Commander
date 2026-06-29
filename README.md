@@ -42,10 +42,13 @@ The Odds API key is read from `.env.local` or `.env` and is never returned to th
 - `GET /api/dashboard`
 - `POST /api/refresh/today`
 - `POST /api/stats/refresh/recent`
+- `POST /api/games/reconcile`
 - `GET /api/props/{prop_snapshot_id}`
 - `GET /api/props/{prop_snapshot_id}/evidence`
 - `GET /api/players/{player_id}/logs`
 - `GET /api/players/{player_id}/splits`
+- `GET /api/matching/status`
+- `GET /api/projections/audit`
 - `POST /api/results/grade-final-games`
 - `GET /api/results`
 - `GET /api/settings/status`

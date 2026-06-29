@@ -10,6 +10,7 @@ from ..config import get_settings, redact_url
 from ..db import connect, json_dumps
 from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS
 from .entity_matching import normalize_name
+from .game_reconciliation import reconcile_games
 from .projections import distribution_stub, project_prop
 
 
@@ -26,6 +27,32 @@ def _quota_from_headers(headers: httpx.Headers) -> dict[str, str | None]:
         "requests_remaining": headers.get("x-requests-remaining"),
         "requests_last": headers.get("x-requests-last"),
     }
+
+
+def _int_header(value: str | None) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except ValueError:
+        return None
+
+
+def _update_sync_quota(sync_run_id: int, headers: httpx.Headers) -> None:
+    used = _int_header(headers.get("x-requests-used"))
+    remaining = _int_header(headers.get("x-requests-remaining"))
+    if used is None and remaining is None:
+        return
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE source_sync_runs
+            SET requests_used = COALESCE(?, requests_used),
+                requests_remaining = COALESCE(?, requests_remaining)
+            WHERE id = ?
+            """,
+            (used, remaining, sync_run_id),
+        )
 
 
 def _safe_headers(headers: httpx.Headers) -> dict[str, str]:
@@ -66,6 +93,7 @@ def _save_raw_response(
     request_url: str,
     response: httpx.Response,
 ) -> int:
+    _update_sync_quota(sync_run_id, response.headers)
     with connect() as conn:
         cur = conn.execute(
             """
@@ -239,7 +267,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         )
 
 
-def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int) -> int:
+def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int, sync_run_id: int | None = None) -> int:
     event = {
         "id": payload["id"],
         "commence_time": payload.get("commence_time"),
@@ -274,9 +302,9 @@ def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int) -> int:
                         """
                         INSERT INTO player_prop_snapshots(
                           source, bookmaker, game_id, player_id, prop_type, line_value, over_price,
-                          under_price, market_key, source_updated_at, raw_response_id
+                          under_price, market_key, source_updated_at, raw_response_id, sync_run_id
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             SOURCE,
@@ -290,6 +318,7 @@ def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int) -> int:
                             market_key,
                             market.get("last_update"),
                             raw_response_id,
+                            sync_run_id,
                         ),
                     )
                     prop_snapshot_id = int(cur.lastrowid)
@@ -334,15 +363,21 @@ async def refresh_today() -> dict[str, Any]:
                 if response.status_code == 422:
                     continue
                 response.raise_for_status()
-                props_inserted += _normalize_event_odds(response.json(), raw_id)
+                props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
 
+        reconciliation = reconcile_games()
         _finish_sync_run(
             sync_run_id,
             "success",
             f"Pulled {events_inserted} events and {props_inserted} prop snapshots.",
-            {"events_inserted": events_inserted, "props_inserted": props_inserted},
+            {"events_inserted": events_inserted, "props_inserted": props_inserted, "reconciliation": reconciliation},
         )
-        return {"sync_run_id": sync_run_id, "events_inserted": events_inserted, "props_inserted": props_inserted}
+        return {
+            "sync_run_id": sync_run_id,
+            "events_inserted": events_inserted,
+            "props_inserted": props_inserted,
+            "reconciliation": reconciliation,
+        }
     except Exception as exc:
         _finish_sync_run(sync_run_id, "failed", str(exc))
         raise
@@ -373,9 +408,15 @@ async def refresh_game(game_id: int) -> dict[str, Any]:
             )
             raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
             response.raise_for_status()
-            props_inserted = _normalize_event_odds(response.json(), raw_id)
-        _finish_sync_run(sync_run_id, "success", f"Pulled {props_inserted} prop snapshots.", {"props_inserted": props_inserted})
-        return {"sync_run_id": sync_run_id, "props_inserted": props_inserted}
+            props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
+        reconciliation = reconcile_games()
+        _finish_sync_run(
+            sync_run_id,
+            "success",
+            f"Pulled {props_inserted} prop snapshots.",
+            {"props_inserted": props_inserted, "reconciliation": reconciliation},
+        )
+        return {"sync_run_id": sync_run_id, "props_inserted": props_inserted, "reconciliation": reconciliation}
     except Exception as exc:
         _finish_sync_run(sync_run_id, "failed", str(exc))
         raise

@@ -150,6 +150,11 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         _add_column(conn, "player_game_logs", definition)
 
     for definition in (
+        "sync_run_id INTEGER",
+    ):
+        _add_column(conn, "player_prop_snapshots", definition)
+
+    for definition in (
         "projected_median REAL",
         "fair_line REAL",
         "created_at TEXT",
@@ -175,6 +180,40 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
 
     conn.executescript(
         """
+        CREATE TABLE IF NOT EXISTS game_source_links (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          odds_game_id INTEGER NOT NULL UNIQUE,
+          espn_game_id INTEGER NOT NULL,
+          odds_source_game_id TEXT,
+          espn_source_game_id TEXT,
+          game_date TEXT,
+          home_team_name TEXT,
+          away_team_name TEXT,
+          match_method TEXT NOT NULL,
+          confidence REAL NOT NULL,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(odds_game_id) REFERENCES games(id),
+          FOREIGN KEY(espn_game_id) REFERENCES games(id),
+          UNIQUE(odds_game_id, espn_game_id)
+        );
+
+        CREATE TABLE IF NOT EXISTS grading_skips (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER,
+          odds_game_id INTEGER,
+          espn_game_id INTEGER,
+          reason TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(odds_game_id) REFERENCES games(id),
+          FOREIGN KEY(espn_game_id) REFERENCES games(id)
+        );
+        """
+    )
+
+    conn.executescript(
+        """
         CREATE INDEX IF NOT EXISTS idx_player_game_logs_player_date ON player_game_logs(player_id, game_date);
         CREATE INDEX IF NOT EXISTS idx_player_game_logs_game ON player_game_logs(game_id);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_player_game_logs_source_player_game ON player_game_logs(source, source_game_id, source_player_id);
@@ -182,6 +221,9 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_entity_id_map_source_name ON entity_id_map(entity_type, source_name);
         CREATE INDEX IF NOT EXISTS idx_players_normalized_name ON players(normalized_name);
         CREATE INDEX IF NOT EXISTS idx_teams_source ON teams(source, source_id);
+        CREATE INDEX IF NOT EXISTS idx_player_prop_snapshots_sync_run ON player_prop_snapshots(sync_run_id);
+        CREATE INDEX IF NOT EXISTS idx_game_source_links_odds ON game_source_links(odds_game_id);
+        CREATE INDEX IF NOT EXISTS idx_game_source_links_espn ON game_source_links(espn_game_id);
         """
     )
     conn.execute(
@@ -317,9 +359,11 @@ CREATE TABLE IF NOT EXISTS player_prop_snapshots (
   source_updated_at TEXT,
   ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   raw_response_id INTEGER,
+  sync_run_id INTEGER,
   FOREIGN KEY(game_id) REFERENCES games(id),
   FOREIGN KEY(player_id) REFERENCES players(id),
-  FOREIGN KEY(raw_response_id) REFERENCES raw_api_responses(id)
+  FOREIGN KEY(raw_response_id) REFERENCES raw_api_responses(id),
+  FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id)
 );
 
 CREATE TABLE IF NOT EXISTS market_movements (
@@ -464,6 +508,36 @@ CREATE TABLE IF NOT EXISTS graded_results (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(recommendation_id) REFERENCES recommendations(id),
   FOREIGN KEY(outcome_id) REFERENCES outcomes(id)
+);
+
+CREATE TABLE IF NOT EXISTS game_source_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  odds_game_id INTEGER NOT NULL UNIQUE,
+  espn_game_id INTEGER NOT NULL,
+  odds_source_game_id TEXT,
+  espn_source_game_id TEXT,
+  game_date TEXT,
+  home_team_name TEXT,
+  away_team_name TEXT,
+  match_method TEXT NOT NULL,
+  confidence REAL NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(odds_game_id) REFERENCES games(id),
+  FOREIGN KEY(espn_game_id) REFERENCES games(id),
+  UNIQUE(odds_game_id, espn_game_id)
+);
+
+CREATE TABLE IF NOT EXISTS grading_skips (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prop_snapshot_id INTEGER,
+  odds_game_id INTEGER,
+  espn_game_id INTEGER,
+  reason TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(odds_game_id) REFERENCES games(id),
+  FOREIGN KEY(espn_game_id) REFERENCES games(id)
 );
 
 CREATE TABLE IF NOT EXISTS backtest_runs (

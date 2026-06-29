@@ -100,6 +100,14 @@ export type EvidencePacket = {
   minutes: Record<string, number | null>;
   rates: Record<string, number | string | null>;
   recent_logs: EvidenceLog[];
+  match_provenance: {
+    matched: boolean;
+    match_method: string;
+    match_confidence: number;
+    stats_player_id: number | null;
+    stats_source_player_id: string | null;
+    logs_sample_size: number;
+  };
   drivers: string[];
   risks: string[];
   missing_data: string[];
@@ -112,4 +120,26 @@ export type ResultsData = {
   grading: { graded_count: number; hit_rate: number | null; avg_projection_error: number | null };
   hitRateByLabel: Array<Record<string, unknown>>;
   hitRateByType: Array<Record<string, unknown>>;
+  skipped?: { skipped_count: number };
+};
+
+export type MatchingStatus = {
+  total_prop_players: number;
+  matched_players: number;
+  unmatched_players: number;
+  low_confidence_matches: number;
+  unmatched: Array<Record<string, unknown>>;
+  low_confidence: Array<Record<string, unknown>>;
+};
+
+export type ProjectionAudit = {
+  total_latest_props: number;
+  model_counts: Record<string, number>;
+  player_history_v1: number;
+  fallback_market_proxy_v0: number;
+  missing_logs: number;
+  low_sample_size: number;
+  low_confidence_matches: number;
+  sample_size_buckets: Record<string, number>;
+  warnings: string[];
 };

@@ -5,8 +5,9 @@ from typing import Any
 
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
+from .entity_matching import match_provenance
 from .player_splits import player_logs
-from .stat_math import prop_type_to_stat_key, stat_value
+from .stat_math import prop_type_to_stat_key
 
 
 def _loads(value: str | None, default: Any) -> Any:
@@ -18,12 +19,24 @@ def _loads(value: str | None, default: Any) -> Any:
         return default
 
 
-def latest_sync(source: str | None = None) -> dict[str, Any] | None:
+def latest_sync(source: str | None = None, status: str | None = None) -> dict[str, Any] | None:
     with connect() as conn:
+        if source and status:
+            row = conn.execute(
+                "SELECT * FROM source_sync_runs WHERE source = ? AND status = ? ORDER BY id DESC LIMIT 1",
+                (source, status),
+            ).fetchone()
+            return row_to_dict(row)
         if source:
             row = conn.execute(
                 "SELECT * FROM source_sync_runs WHERE source = ? ORDER BY id DESC LIMIT 1",
                 (source,),
+            ).fetchone()
+            return row_to_dict(row)
+        if status:
+            row = conn.execute(
+                "SELECT * FROM source_sync_runs WHERE status = ? ORDER BY id DESC LIMIT 1",
+                (status,),
             ).fetchone()
             return row_to_dict(row)
         row = conn.execute(
@@ -32,13 +45,31 @@ def latest_sync(source: str | None = None) -> dict[str, Any] | None:
     return row_to_dict(row)
 
 
+def _metadata(sync: dict[str, Any] | None) -> dict[str, Any]:
+    if not sync:
+        return {}
+    return _loads(sync.get("metadata_json"), {})
+
+
 def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[str, Any]:
-    sync = latest_sync()
+    odds_sync = latest_sync("the_odds_api")
+    stats_sync = latest_sync("espn")
+    stats_metadata = _metadata(stats_sync)
     return {
         "oddsApi": {
             "configured": has_odds_key,
             "sportKey": "basketball_wnba",
-            "lastSync": sync,
+            "lastSync": odds_sync,
+            "lastStatus": odds_sync.get("status") if odds_sync else None,
+            "requestsUsed": odds_sync.get("requests_used") if odds_sync else None,
+            "requestsRemaining": odds_sync.get("requests_remaining") if odds_sync else None,
+        },
+        "stats": {
+            "source": "espn",
+            "lastSync": stats_sync,
+            "lastStatus": stats_sync.get("status") if stats_sync else None,
+            "gamesUpdated": stats_metadata.get("games_upserted"),
+            "playerLogsUpdated": stats_metadata.get("logs_upserted"),
         },
         "database": {"connected": True},
         "bridge": bridge_status,
@@ -46,17 +77,31 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
 
 
 def dashboard(include_secondary: bool = False) -> dict[str, Any]:
-    sync = latest_sync("the_odds_api")
+    sync = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
     markets = None if include_secondary else MAJOR_MARKETS
     clauses: list[str] = []
     params: list[Any] = []
     latest_props_join_filter = ""
     games_params: list[Any] = []
     if sync:
-        clauses.append("pps.ingested_at >= ?")
-        params.append(sync["started_at"])
-        latest_props_join_filter = "AND pps.ingested_at >= ?"
-        games_params.append(sync["started_at"])
+        with connect() as conn:
+            has_sync_rows = (
+                conn.execute(
+                    "SELECT 1 FROM player_prop_snapshots WHERE sync_run_id = ? LIMIT 1",
+                    (sync["id"],),
+                ).fetchone()
+                is not None
+            )
+        if has_sync_rows:
+            clauses.append("pps.sync_run_id = ?")
+            params.append(sync["id"])
+            latest_props_join_filter = "AND pps.sync_run_id = ?"
+            games_params.append(sync["id"])
+        else:
+            clauses.append("pps.ingested_at >= ?")
+            params.append(sync["started_at"])
+            latest_props_join_filter = "AND pps.ingested_at >= ?"
+            games_params.append(sync["started_at"])
     if markets:
         clauses.append(f"pps.prop_type IN ({','.join('?' for _ in markets)})")
         params.extend(markets)
@@ -335,12 +380,14 @@ def results_summary() -> dict[str, Any]:
                 """
             ).fetchall()
         )
+        skipped = row_to_dict(conn.execute("SELECT COUNT(*) AS skipped_count FROM grading_skips").fetchone())
     return {
         "byLabel": by_label,
         "byMarket": by_market,
         "grading": grading or {"graded_count": 0, "hit_rate": None, "avg_projection_error": None},
         "hitRateByLabel": hit_rate_by_label,
         "hitRateByType": hit_rate_by_type,
+        "skipped": skipped or {"skipped_count": 0},
     }
 
 
@@ -364,6 +411,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
     }
     stat_key = (evidence.get("rates") or {}).get("stat_key") or prop_type_to_stat_key(str(detail.get("prop_type")))
     logs = evidence.get("recent_logs") or player_logs(int(detail["player_id"]), limit=10)
+    provenance = match_provenance(int(detail["player_id"]))
     return {
         "player": {
             "id": detail.get("player_id"),
@@ -402,6 +450,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "last_10_per_min": detail.get("last10_rate"),
         },
         "recent_logs": logs,
+        "match_provenance": provenance,
         "drivers": detail.get("drivers") or [],
         "risks": detail.get("risks") or [],
         "missing_data": detail.get("missing_data") or [],
@@ -410,96 +459,46 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
     }
 
 
-def grade_final_games() -> dict[str, Any]:
-    graded = 0
-    skipped = 0
-    with connect() as conn:
-        rows = rows_to_dicts(
-            conn.execute(
-                """
-                WITH latest_projection AS (
-                  SELECT MAX(id) AS projection_id, prop_snapshot_id
-                  FROM prop_projections
-                  GROUP BY prop_snapshot_id
-                )
-                SELECT
-                  pps.id AS prop_snapshot_id,
-                  pps.player_id,
-                  pps.game_id,
-                  pps.prop_type,
-                  pps.line_value,
-                  pp.projected_mean,
-                  r.id AS recommendation_id,
-                  r.side
-                FROM player_prop_snapshots pps
-                JOIN latest_projection lp ON lp.prop_snapshot_id = pps.id
-                JOIN prop_projections pp ON pp.id = lp.projection_id
-                JOIN recommendations r ON r.projection_id = pp.id
-                WHERE EXISTS (
-                  SELECT 1
-                  FROM player_game_logs pgl
-                  WHERE pgl.player_id = pps.player_id
-                    AND pgl.game_id = pps.game_id
-                )
-                AND NOT EXISTS (
-                  SELECT 1
-                  FROM outcomes o
-                  WHERE o.prop_snapshot_id = pps.id
-                )
-                ORDER BY pps.id ASC
-                """
-            ).fetchall()
-        )
-        for row in rows:
-            log = row_to_dict(
-                conn.execute(
-                    """
-                    SELECT *
-                    FROM player_game_logs
-                    WHERE player_id = ? AND game_id = ?
-                    ORDER BY id DESC
-                    LIMIT 1
-                    """,
-                    (row["player_id"], row["game_id"]),
-                ).fetchone()
-            )
-            if log is None:
-                skipped += 1
-                continue
-            stat_key = prop_type_to_stat_key(str(row["prop_type"]))
-            actual_value = stat_value(log, stat_key)
-            line = float(row["line_value"])
-            side = row.get("side")
-            if actual_value == line:
-                result = "push"
-                hit = None
-            elif side == "MORE":
-                hit = 1 if actual_value > line else 0
-                result = "hit" if hit else "miss"
-            elif side == "LESS":
-                hit = 1 if actual_value < line else 0
-                result = "hit" if hit else "miss"
-            else:
-                hit = None
-                result = "tracked"
-            outcome = conn.execute(
-                """
-                INSERT INTO outcomes(prop_snapshot_id, actual_value, result, closing_line, graded_at)
-                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
-                """,
-                (row["prop_snapshot_id"], actual_value, result, line),
-            )
-            outcome_id = int(outcome.lastrowid)
-            projection_error = actual_value - float(row["projected_mean"])
-            conn.execute(
-                """
-                INSERT INTO graded_results(
-                  recommendation_id, outcome_id, hit, closing_line_value, projection_error
-                )
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (row["recommendation_id"], outcome_id, hit, line, projection_error),
-            )
-            graded += 1
-    summary = results_summary()
-    return {"graded": graded, "skipped": skipped, "results": summary}
+def projection_audit() -> dict[str, Any]:
+    board = dashboard(include_secondary=False)
+    props = board["props"]
+    model_counts: dict[str, int] = {}
+    missing_logs = 0
+    low_sample_size = 0
+    low_confidence_matches = 0
+    sample_sizes: dict[str, int] = {"0": 0, "1-4": 0, "5-9": 0, "10+": 0}
+    warnings: list[str] = []
+    for prop in props:
+        model = prop.get("model_version") or "unknown"
+        model_counts[model] = model_counts.get(model, 0) + 1
+        provenance = match_provenance(int(prop["player_id"]))
+        sample_size = int(provenance.get("logs_sample_size") or 0)
+        if sample_size == 0:
+            missing_logs += 1
+            sample_sizes["0"] += 1
+        elif sample_size < 5:
+            low_sample_size += 1
+            sample_sizes["1-4"] += 1
+        elif sample_size < 10:
+            sample_sizes["5-9"] += 1
+        else:
+            sample_sizes["10+"] += 1
+        if float(provenance.get("match_confidence") or 0) < 0.85:
+            low_confidence_matches += 1
+    if missing_logs:
+        warnings.append(f"{missing_logs} latest props have no matched player logs.")
+    if low_sample_size:
+        warnings.append(f"{low_sample_size} latest props have fewer than 5 matched player logs.")
+    if low_confidence_matches:
+        warnings.append(f"{low_confidence_matches} latest props depend on low-confidence player matching.")
+    return {
+        "total_latest_props": len(props),
+        "model_counts": model_counts,
+        "player_history_v1": model_counts.get("player_history_v1", 0),
+        "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
+        "missing_logs": missing_logs,
+        "low_sample_size": low_sample_size,
+        "low_confidence_matches": low_confidence_matches,
+        "sample_size_buckets": sample_sizes,
+        "warnings": warnings,
+    }

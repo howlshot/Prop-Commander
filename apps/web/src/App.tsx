@@ -17,7 +17,7 @@ import {
   Zap
 } from "lucide-react";
 import { api } from "./api";
-import type { DashboardData, EvidenceLog, EvidencePacket, PropDetail, PropRow, ResultsData } from "./types";
+import type { DashboardData, EvidenceLog, EvidencePacket, MatchingStatus, ProjectionAudit, PropDetail, PropRow, ResultsData } from "./types";
 
 const labelClass: Record<string, string> = {
   PLAY: "label label-play",
@@ -413,6 +413,8 @@ function PropPage() {
             <Stat label="Last 5 rate" value={fmtNum(detail.last5_rate, 3)} />
             <Stat label="Last 10 rate" value={fmtNum(detail.last10_rate, 3)} />
             <Stat label="Stat key" value={String(evidence?.rates?.stat_key ?? "-")} compact />
+            <Stat label="Match" value={String(evidence?.match_provenance?.match_method ?? "-")} compact />
+            <Stat label="Log sample" value={String(evidence?.match_provenance?.logs_sample_size ?? "-")} />
           </div>
           <p className="note">{evidence?.formula ?? "Evidence packet unavailable."}</p>
         </Panel>
@@ -558,7 +560,7 @@ function ResultsPage() {
         <Metric title="Graded" value={String(data.grading.graded_count ?? 0)} detail="Props with outcomes" icon={Trophy} />
         <Metric title="Hit rate" value={fmtPct(data.grading.hit_rate)} detail="Hit/miss only" icon={ShieldCheck} />
         <Metric title="Avg error" value={fmtNum(data.grading.avg_projection_error)} detail="Absolute projection error" icon={Gauge} />
-        <Metric title="Markets" value={String(data.hitRateByType.length)} detail="Graded prop types" icon={Database} />
+        <Metric title="Skipped" value={String(data.skipped?.skipped_count ?? 0)} detail="Needs link or player log" icon={Database} />
       </section>
       <div className="layout-grid">
         <Panel title="Hit rate by label" icon={BarChart3}>
@@ -574,17 +576,26 @@ function ResultsPage() {
 
 function SettingsPage() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [matching, setMatching] = useState<MatchingStatus | null>(null);
+  const [audit, setAudit] = useState<ProjectionAudit | null>(null);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    api.settings().then(setData);
+  const load = useCallback(async () => {
+    const [settings, matchingStatus, projectionAudit] = await Promise.all([api.settings(), api.matchingStatus(), api.projectionAudit()]);
+    setData(settings);
+    setMatching(matchingStatus);
+    setAudit(projectionAudit);
   }, []);
+  useEffect(() => {
+    load().catch((err) => setError(err.message));
+  }, [load]);
   async function refreshStats() {
     setRefreshingStats(true);
     setError(null);
     try {
       setRefreshResult(await api.refreshStats(45));
+      await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Stats refresh failed");
     } finally {
@@ -595,6 +606,12 @@ function SettingsPage() {
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
+      <section className="metric-grid">
+        <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
+        <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail="Name-only or weak matches" icon={Activity} />
+        <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${audit?.player_history_v1 ?? "-"} player-history`} icon={Gauge} />
+        <Metric title="Missing logs" value={String(audit?.missing_logs ?? "-")} detail="Latest props audit" icon={Database} />
+      </section>
       <section className="panel">
         <div className="panel-heading">
           <Settings size={18} />
@@ -613,6 +630,15 @@ function SettingsPage() {
             <h2>Last stat refresh</h2>
           </div>
           <pre className="status-json">{JSON.stringify(refreshResult, null, 2)}</pre>
+        </section>
+      )}
+      {(matching || audit) && (
+        <section className="panel">
+          <div className="panel-heading">
+            <ShieldCheck size={18} />
+            <h2>Matching and projection audit</h2>
+          </div>
+          <pre className="status-json">{JSON.stringify({ matching, audit }, null, 2)}</pre>
         </section>
       )}
     </div>

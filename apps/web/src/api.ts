@@ -1,4 +1,4 @@
-import type { DashboardData, EvidencePacket, PropDetail, ResultsData } from "./types";
+import type { DashboardData, EvidencePacket, MatchingStatus, ProjectionAudit, PropDetail, ResultsData } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -24,7 +24,10 @@ export const api = {
   game: (id: string | number) => request<{ game: Record<string, unknown>; props: PropDetail[] }>(`/games/${id}`),
   playerLogs: (id: string | number) => request<Record<string, unknown>>(`/players/${id}/logs`),
   playerSplits: (id: string | number) => request<Record<string, unknown>>(`/players/${id}/splits`),
+  reconcileGames: () => request<Record<string, unknown>>("/games/reconcile", { method: "POST" }),
   gradeFinalGames: () => request<Record<string, unknown>>("/results/grade-final-games", { method: "POST" }),
+  matchingStatus: () => request<MatchingStatus>("/matching/status"),
+  projectionAudit: () => request<ProjectionAudit>("/projections/audit"),
   results: () => request<ResultsData>("/results"),
   settings: () => request<Record<string, unknown>>("/settings/status")
 };
