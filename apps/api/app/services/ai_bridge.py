@@ -7,7 +7,7 @@ import httpx
 
 from ..config import get_settings
 from ..db import connect, json_dumps
-from .queries import prop_detail
+from .queries import prop_detail, prop_evidence
 
 
 PROMPT_VERSION = "prop_commander_v0"
@@ -26,38 +26,40 @@ async def bridge_status() -> dict[str, Any]:
 
 
 def build_fact_packet(prop_snapshot_id: int) -> dict[str, Any]:
-    detail = prop_detail(prop_snapshot_id)
-    if detail is None:
+    evidence = prop_evidence(prop_snapshot_id)
+    if evidence is None:
         raise ValueError("Prop not found.")
+    projection = evidence["projection"]
+    market = evidence["market"]
+    player = evidence["player"]
+    game = evidence["game"]
     return {
         "task": "explain_prop_analysis",
         "sport": "WNBA",
-        "player": detail["player_name"],
-        "team": "Unavailable in v0 feed",
-        "opponent": f"{detail['away_team']} at {detail['home_team']}",
-        "prop_type": detail["prop_type"],
-        "market_label": detail["market_label"],
-        "line": detail["line_value"],
-        "book": detail["bookmaker"],
-        "projection": {
-            "mean": detail["projected_mean"],
-            "median": detail["projected_median"],
-            "prob_over": detail["prob_over"],
-            "prob_under": detail["prob_under"],
-            "confidence": detail["confidence"],
-            "recommendation": detail["label"],
-            "side": detail["side"],
-        },
-        "drivers": detail["drivers"],
-        "risks": detail["risks"],
+        "player": player,
+        "game": game,
+        "prop_type": market["prop_type"],
+        "market_label": market["market_label"],
+        "line": market["line_value"],
+        "book": market["bookmaker"],
+        "market": market,
+        "projection": projection,
+        "minutes": evidence["minutes"],
+        "rates": evidence["rates"],
+        "recent_logs": evidence["recent_logs"],
+        "drivers": evidence["drivers"],
+        "risks": evidence["risks"],
+        "missing_data": evidence["missing_data"],
+        "formula": evidence["formula"],
         "data_freshness": {
-            "props": detail["ingested_at"],
-            "source_updated_at": detail["source_updated_at"],
+            "props": market["ingested_at"],
+            "source_updated_at": market["source_updated_at"],
         },
         "rules": [
             "Use only provided facts.",
             "Do not invent injuries, defender assignments, or prop lines.",
-            "Mention uncertainty when data is missing or v0 is using proxy inputs.",
+            "Mention uncertainty when data is missing or the fallback model is active.",
+            "If a value is absent from this packet, say it is unavailable instead of filling it in.",
         ],
     }
 
@@ -185,4 +187,3 @@ async def analyze_prop(prop_snapshot_id: int) -> dict[str, Any]:
             )
         raise
     return {"cached": False, "output": _cached_output(inputs_hash)}
-

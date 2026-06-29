@@ -9,9 +9,20 @@ from ..config import get_settings
 from ..db import connect, json_dumps
 from ..markets import MARKET_LABELS
 from ..services.ai_bridge import analyze_prop, bridge_status
+from ..services.entity_matching import unmatched_prop_players
+from ..services.espn import refresh_recent
 from ..services.odds_api import refresh_game, refresh_today
-from ..services.projections import MODEL_VERSION, distribution_stub, project_prop
-from ..services.queries import dashboard, game_detail, prop_detail, results_summary, settings_status
+from ..services.player_splits import player_logs, player_splits
+from ..services.projections import distribution_stub, project_prop
+from ..services.queries import (
+    dashboard,
+    game_detail,
+    grade_final_games,
+    prop_detail,
+    prop_evidence,
+    results_summary,
+    settings_status,
+)
 
 
 router = APIRouter()
@@ -88,6 +99,14 @@ async def get_prop(prop_snapshot_id: int) -> dict[str, Any]:
     return detail
 
 
+@router.get("/props/{prop_snapshot_id}/evidence")
+async def get_prop_evidence(prop_snapshot_id: int) -> dict[str, Any]:
+    evidence = prop_evidence(prop_snapshot_id)
+    if evidence is None:
+        raise HTTPException(status_code=404, detail="Prop not found.")
+    return evidence
+
+
 @router.post("/props/{prop_snapshot_id}/analyze-ai")
 async def post_analyze_prop(prop_snapshot_id: int) -> dict[str, Any]:
     try:
@@ -143,13 +162,15 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
             """
             INSERT INTO prop_projections(
               prop_snapshot_id, model_version, projected_mean, projected_median, prob_over,
-              prob_under, fair_line, confidence, inputs_hash
+              prob_under, fair_line, confidence, inputs_hash, projected_minutes,
+              season_rate, last5_rate, last10_rate, probability_more, probability_less,
+              drivers_json, risks_json, missing_data_json, evidence_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 prop_snapshot_id,
-                MODEL_VERSION,
+                projection.model_version,
                 projection.projected_mean,
                 projection.projected_median,
                 projection.prob_over,
@@ -157,6 +178,16 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
                 projection.fair_line,
                 projection.confidence,
                 projection.inputs_hash,
+                projection.projected_minutes,
+                projection.season_rate,
+                projection.last5_rate,
+                projection.last10_rate,
+                projection.probability_more,
+                projection.probability_less,
+                json_dumps(projection.drivers),
+                json_dumps(projection.risks),
+                json_dumps(projection.missing_data),
+                json_dumps(projection.evidence),
             ),
         )
         projection_id = int(pcur.lastrowid)
@@ -217,6 +248,30 @@ async def post_grade(payload: GradeIn) -> dict[str, Any]:
     return {"outcome_id": int(cur.lastrowid), "result": result}
 
 
+@router.post("/stats/refresh/recent")
+async def post_stats_refresh_recent(days: int = Query(45, ge=1, le=45)) -> dict[str, Any]:
+    result = await refresh_recent(days=days)
+    unmatched = unmatched_prop_players()
+    result["unmatched_prop_players"] = unmatched[:50]
+    result["unmatched_prop_player_count"] = len(unmatched)
+    return result
+
+
+@router.get("/players/{player_id}/logs")
+async def get_player_logs(player_id: int, limit: int = Query(20, ge=1, le=80)) -> dict[str, Any]:
+    return {"player_id": player_id, "logs": player_logs(player_id, limit=limit)}
+
+
+@router.get("/players/{player_id}/splits")
+async def get_player_splits(player_id: int) -> dict[str, Any]:
+    return player_splits(player_id)
+
+
+@router.post("/results/grade-final-games")
+async def post_grade_final_games() -> dict[str, Any]:
+    return grade_final_games()
+
+
 @router.get("/results")
 async def get_results() -> dict[str, Any]:
     return results_summary()
@@ -226,4 +281,3 @@ async def get_results() -> dict[str, Any]:
 async def get_settings_status() -> dict[str, Any]:
     settings = get_settings()
     return settings_status(settings.has_odds_key, await bridge_status())
-

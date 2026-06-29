@@ -27,10 +27,8 @@ def startup() -> None:
 
 
 app.include_router(router, prefix="/api")
-app.include_router(router)
 
 
 WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 if WEB_DIST.exists():
     app.mount("/", StaticFiles(directory=WEB_DIST, html=True), name="web")
-

@@ -17,7 +17,7 @@ import {
   Zap
 } from "lucide-react";
 import { api } from "./api";
-import type { DashboardData, PropDetail, PropRow } from "./types";
+import type { DashboardData, EvidenceLog, EvidencePacket, PropDetail, PropRow, ResultsData } from "./types";
 
 const labelClass: Record<string, string> = {
   PLAY: "label label-play",
@@ -44,6 +44,11 @@ function fmtTime(value: string | null | undefined) {
     hour: "numeric",
     minute: "2-digit"
   }).format(new Date(value));
+}
+
+function fmtDate(value: string | null | undefined) {
+  if (!value) return "-";
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }).format(new Date(value));
 }
 
 function Shell() {
@@ -297,7 +302,7 @@ function PropTable({ props }: { props: PropRow[] }) {
             {props.map((prop) => (
               <tr key={prop.id} onClick={() => (window.location.href = `/props/${prop.id}`)}>
                 <td>
-                  <Link to={`/players/${encodeURIComponent(prop.player_name)}`} className="player-link" onClick={(event) => event.stopPropagation()}>
+                  <Link to={`/players/${prop.player_id}`} className="player-link" onClick={(event) => event.stopPropagation()}>
                     {prop.player_name}
                   </Link>
                   <div className="cell-sub">{prop.quick_reason}</div>
@@ -329,13 +334,16 @@ function PropTable({ props }: { props: PropRow[] }) {
 function PropPage() {
   const { propId } = useParams();
   const [detail, setDetail] = useState<PropDetail | null>(null);
+  const [evidence, setEvidence] = useState<EvidencePacket | null>(null);
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!propId) return;
-    setDetail(await api.prop(propId));
+    const [nextDetail, nextEvidence] = await Promise.all([api.prop(propId), api.evidence(propId)]);
+    setDetail(nextDetail);
+    setEvidence(nextEvidence);
   }, [propId]);
 
   useEffect(() => {
@@ -387,6 +395,8 @@ function PropPage() {
             <Stat label="Fair line" value={fmtNum(detail.fair_line)} />
             <Stat label="Over" value={fmtPct(detail.prob_over)} />
             <Stat label="Under" value={fmtPct(detail.prob_under)} />
+            <Stat label="Model" value={detail.model_version ?? "-"} compact />
+            <Stat label="Minutes" value={fmtNum(detail.projected_minutes)} />
           </div>
           <p className="note">{detail.quick_reason}</p>
         </Panel>
@@ -394,6 +404,29 @@ function PropPage() {
           <FactList title="Drivers" items={detail.drivers} />
           <FactList title="Risks" items={detail.risks} />
         </Panel>
+      </section>
+
+      <section className="detail-grid">
+        <Panel title="Evidence" icon={Database}>
+          <div className="stat-grid">
+            <Stat label="Season rate" value={fmtNum(detail.season_rate, 3)} />
+            <Stat label="Last 5 rate" value={fmtNum(detail.last5_rate, 3)} />
+            <Stat label="Last 10 rate" value={fmtNum(detail.last10_rate, 3)} />
+            <Stat label="Stat key" value={String(evidence?.rates?.stat_key ?? "-")} compact />
+          </div>
+          <p className="note">{evidence?.formula ?? "Evidence packet unavailable."}</p>
+        </Panel>
+        <Panel title="Missing data" icon={ShieldCheck}>
+          <FactList title="Warnings" items={evidence?.missing_data?.length ? evidence.missing_data : detail.missing_data} />
+        </Panel>
+      </section>
+
+      <section className="panel">
+        <div className="panel-heading">
+          <BarChart3 size={18} />
+          <h2>Recent logs</h2>
+        </div>
+        <RecentLogTable logs={evidence?.recent_logs ?? []} statKey={String(evidence?.rates?.stat_key ?? "points")} />
       </section>
 
       <section className="panel">
@@ -449,15 +482,36 @@ function GamePage() {
 function PlayerPage() {
   const { playerName } = useParams();
   const navigate = useNavigate();
+  const [logs, setLogs] = useState<EvidenceLog[]>([]);
+  const [splits, setSplits] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!playerName || Number.isNaN(Number(playerName))) return;
+    Promise.all([api.playerLogs(playerName), api.playerSplits(playerName)])
+      .then(([logData, splitData]) => {
+        setLogs((logData.logs as EvidenceLog[]) ?? []);
+        setSplits(splitData);
+      })
+      .catch((err) => setError(err.message));
+  }, [playerName]);
   return (
     <section className="panel">
       <div className="panel-heading">
         <Activity size={18} />
-        <h2>{playerName ? decodeURIComponent(playerName) : "Player"}</h2>
+        <h2>{playerName ? `Player ${decodeURIComponent(playerName)}` : "Player"}</h2>
       </div>
-      <div className="empty-state large">
-        Player trend pages are reserved for the stat warehouse sprint. For now, use prop detail cards and game pages.
-      </div>
+      {error && <Alert tone="danger" text={error} />}
+      {splits ? (
+        <div className="space-y-4">
+          <div className="stat-grid">
+            <Stat label="Games" value={String(splits.games ?? 0)} />
+            <Stat label="Last 5 min" value={fmtNum((splits.minutes as Record<string, number | null>)?.last_5_avg)} />
+          </div>
+          <RecentLogTable logs={logs} statKey="points" />
+        </div>
+      ) : (
+        <div className="empty-state large">Player logs appear after an ESPN stat refresh matches this player.</div>
+      )}
       <button className="primary-button mt-4" onClick={() => navigate("/dashboard")}>
         <span>Back to board</span>
       </button>
@@ -466,37 +520,102 @@ function PlayerPage() {
 }
 
 function ResultsPage() {
-  const [data, setData] = useState<{ byLabel: Array<Record<string, unknown>>; byMarket: Array<Record<string, unknown>> } | null>(null);
+  const [data, setData] = useState<ResultsData | null>(null);
+  const [grading, setGrading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => api.results().then(setData), []);
   useEffect(() => {
-    api.results().then(setData);
-  }, []);
+    load();
+  }, [load]);
+  async function grade() {
+    setGrading(true);
+    setError(null);
+    try {
+      await api.gradeFinalGames();
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Grading failed");
+    } finally {
+      setGrading(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Loading results" />;
   return (
-    <div className="layout-grid">
-      <Panel title="Recommendations" icon={BarChart3}>
-        <SummaryRows rows={data.byLabel} labelKey="label" />
-      </Panel>
-      <Panel title="Markets" icon={Database}>
-        <SummaryRows rows={data.byMarket} labelKey="prop_type" />
-      </Panel>
+    <div className="space-y-5">
+      {error && <Alert tone="danger" text={error} />}
+      <section className="hero-band">
+        <div>
+          <div className="eyebrow">Calibration</div>
+          <h1>Results</h1>
+          <p>{data.grading.graded_count ?? 0} graded props tracked.</p>
+        </div>
+        <button className="primary-button" onClick={grade} disabled={grading}>
+          {grading ? <Loader2 className="animate-spin" size={18} /> : <Trophy size={18} />}
+          <span>{grading ? "Grading" : "Grade finals"}</span>
+        </button>
+      </section>
+      <section className="metric-grid">
+        <Metric title="Graded" value={String(data.grading.graded_count ?? 0)} detail="Props with outcomes" icon={Trophy} />
+        <Metric title="Hit rate" value={fmtPct(data.grading.hit_rate)} detail="Hit/miss only" icon={ShieldCheck} />
+        <Metric title="Avg error" value={fmtNum(data.grading.avg_projection_error)} detail="Absolute projection error" icon={Gauge} />
+        <Metric title="Markets" value={String(data.hitRateByType.length)} detail="Graded prop types" icon={Database} />
+      </section>
+      <div className="layout-grid">
+        <Panel title="Hit rate by label" icon={BarChart3}>
+          <SummaryRows rows={data.hitRateByLabel.length ? data.hitRateByLabel : data.byLabel} labelKey="label" />
+        </Panel>
+        <Panel title="Hit rate by market" icon={Database}>
+          <SummaryRows rows={data.hitRateByType.length ? data.hitRateByType : data.byMarket} labelKey="prop_type" />
+        </Panel>
+      </div>
     </div>
   );
 }
 
 function SettingsPage() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [refreshingStats, setRefreshingStats] = useState(false);
+  const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
+  const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     api.settings().then(setData);
   }, []);
+  async function refreshStats() {
+    setRefreshingStats(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.refreshStats(45));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Stats refresh failed");
+    } finally {
+      setRefreshingStats(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Checking settings" />;
   return (
-    <section className="panel">
-      <div className="panel-heading">
-        <Settings size={18} />
-        <h2>Operations</h2>
-      </div>
-      <pre className="status-json">{JSON.stringify(data, null, 2)}</pre>
-    </section>
+    <div className="space-y-5">
+      {error && <Alert tone="danger" text={error} />}
+      <section className="panel">
+        <div className="panel-heading">
+          <Settings size={18} />
+          <h2>Operations</h2>
+          <button className="ghost-button ml-auto" onClick={refreshStats} disabled={refreshingStats}>
+            {refreshingStats ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>{refreshingStats ? "Refreshing" : "Refresh ESPN stats"}</span>
+          </button>
+        </div>
+        <pre className="status-json">{JSON.stringify(data, null, 2)}</pre>
+      </section>
+      {refreshResult && (
+        <section className="panel">
+          <div className="panel-heading">
+            <Database size={18} />
+            <h2>Last stat refresh</h2>
+          </div>
+          <pre className="status-json">{JSON.stringify(refreshResult, null, 2)}</pre>
+        </section>
+      )}
+    </div>
   );
 }
 
@@ -507,7 +626,7 @@ function SummaryRows({ rows, labelKey }: { rows: Array<Record<string, unknown>>;
       {rows.map((row) => (
         <div className="summary-row" key={String(row[labelKey])}>
           <span>{String(row[labelKey])}</span>
-          <strong>{String(row.total ?? 0)}</strong>
+          <strong>{row.hit_rate === undefined || row.hit_rate === null ? String(row.total ?? 0) : fmtPct(Number(row.hit_rate))}</strong>
         </div>
       ))}
     </div>
@@ -523,11 +642,45 @@ function FactList({ title, items }: { title: string; items: string[] }) {
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function RecentLogTable({ logs, statKey }: { logs: EvidenceLog[]; statKey: string }) {
+  if (!logs.length) return <div className="empty-state">No recent logs are available for this player yet.</div>;
+  return (
+    <div className="mini-table-wrap">
+      <table className="mini-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Min</th>
+            <th>PTS</th>
+            <th>REB</th>
+            <th>AST</th>
+            <th>3PM</th>
+            <th>{statKey}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {logs.slice(0, 10).map((log, index) => (
+            <tr key={`${log.id ?? index}-${log.game_date ?? index}`}>
+              <td>{fmtDate(log.game_date)}</td>
+              <td>{fmtNum(log.minutes)}</td>
+              <td>{fmtNum(log.points, 0)}</td>
+              <td>{fmtNum(log.rebounds, 0)}</td>
+              <td>{fmtNum(log.assists, 0)}</td>
+              <td>{fmtNum(log.three_pointers_made, 0)}</td>
+              <td>{fmtNum((log as Record<string, number | string | null | undefined>)[statKey] as number | null | undefined)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Stat({ label, value, compact = false }: { label: string; value: string; compact?: boolean }) {
   return (
     <div className="stat">
       <span>{label}</span>
-      <strong>{value}</strong>
+      <strong className={compact ? "stat-compact" : ""}>{value}</strong>
     </div>
   );
 }

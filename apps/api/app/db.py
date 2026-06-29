@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,7 @@ def connect() -> sqlite3.Connection:
 def init_db() -> None:
     with connect() as conn:
         conn.executescript(SCHEMA)
+        upgrade_schema(conn)
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -34,6 +37,157 @@ def rows_to_dicts(rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
 
 def json_dumps(value: Any) -> str:
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def _normalize_name(value: str | None) -> str:
+    if not value:
+        return ""
+    text = unicodedata.normalize("NFKD", value)
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = text.lower()
+    text = re.sub(r"['’`]", "", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _add_column(conn: sqlite3.Connection, table: str, definition: str) -> None:
+    column = definition.split()[0]
+    if column not in _table_columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {definition}")
+
+
+def upgrade_schema(conn: sqlite3.Connection) -> None:
+    """Apply additive v0.2 schema updates to existing SQLite databases."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version TEXT PRIMARY KEY,
+          applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+
+    for definition in (
+        "created_at TEXT",
+        "normalized_name TEXT",
+        "source TEXT",
+        "source_id TEXT",
+        "updated_at TEXT",
+    ):
+        _add_column(conn, "players", definition)
+    for row in conn.execute("SELECT id, name FROM players WHERE normalized_name IS NULL OR normalized_name = ''").fetchall():
+        conn.execute("UPDATE players SET normalized_name = ? WHERE id = ?", (_normalize_name(row["name"]), row["id"]))
+
+    for definition in (
+        "abbreviation TEXT",
+        "normalized_name TEXT",
+        "source TEXT",
+        "source_id TEXT",
+        "updated_at TEXT",
+    ):
+        _add_column(conn, "teams", definition)
+    for row in conn.execute("SELECT id, name FROM teams WHERE normalized_name IS NULL OR normalized_name = ''").fetchall():
+        conn.execute("UPDATE teams SET normalized_name = ? WHERE id = ?", (_normalize_name(row["name"]), row["id"]))
+
+    for definition in (
+        "sport TEXT NOT NULL DEFAULT 'WNBA'",
+        "commence_time TEXT",
+        "home_team TEXT",
+        "away_team TEXT",
+        "created_at TEXT",
+        "updated_at TEXT",
+        "game_date TEXT",
+        "home_team_id INTEGER",
+        "away_team_id INTEGER",
+        "home_score INTEGER",
+        "away_score INTEGER",
+        "final_score TEXT",
+    ):
+        _add_column(conn, "games", definition)
+
+    for definition in (
+        "canonical_id INTEGER",
+        "source_name TEXT",
+        "confidence REAL",
+        "updated_at TEXT",
+    ):
+        _add_column(conn, "entity_id_map", definition)
+
+    for definition in (
+        "minutes REAL",
+        "points INTEGER",
+        "rebounds INTEGER",
+        "offensive_rebounds INTEGER",
+        "defensive_rebounds INTEGER",
+        "assists INTEGER",
+        "steals INTEGER",
+        "blocks INTEGER",
+        "turnovers INTEGER",
+        "personal_fouls INTEGER",
+        "field_goals_made INTEGER",
+        "field_goals_attempted INTEGER",
+        "three_pointers_made INTEGER",
+        "three_pointers_attempted INTEGER",
+        "free_throws_made INTEGER",
+        "free_throws_attempted INTEGER",
+        "plus_minus REAL",
+        "started INTEGER",
+        "source TEXT",
+        "source_updated_at TEXT",
+        "ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "source_game_id TEXT",
+        "source_player_id TEXT",
+        "team_id INTEGER",
+        "opponent_team_id INTEGER",
+        "game_date TEXT",
+        "home_away TEXT",
+        "updated_at TEXT",
+    ):
+        _add_column(conn, "player_game_logs", definition)
+
+    for definition in (
+        "projected_median REAL",
+        "fair_line REAL",
+        "created_at TEXT",
+        "projected_minutes REAL",
+        "season_rate REAL",
+        "last5_rate REAL",
+        "last10_rate REAL",
+        "probability_more REAL",
+        "probability_less REAL",
+        "drivers_json TEXT NOT NULL DEFAULT '[]'",
+        "risks_json TEXT NOT NULL DEFAULT '[]'",
+        "missing_data_json TEXT NOT NULL DEFAULT '[]'",
+        "evidence_json TEXT NOT NULL DEFAULT '{}'",
+    ):
+        _add_column(conn, "prop_projections", definition)
+
+    for definition in (
+        "closing_line_value REAL",
+        "created_at TEXT",
+        "projection_error REAL",
+    ):
+        _add_column(conn, "graded_results", definition)
+
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_player_game_logs_player_date ON player_game_logs(player_id, game_date);
+        CREATE INDEX IF NOT EXISTS idx_player_game_logs_game ON player_game_logs(game_id);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_player_game_logs_source_player_game ON player_game_logs(source, source_game_id, source_player_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_id_map_source ON entity_id_map(entity_type, source, source_id);
+        CREATE INDEX IF NOT EXISTS idx_entity_id_map_source_name ON entity_id_map(entity_type, source_name);
+        CREATE INDEX IF NOT EXISTS idx_players_normalized_name ON players(normalized_name);
+        CREATE INDEX IF NOT EXISTS idx_teams_source ON teams(source, source_id);
+        """
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO schema_migrations(version) VALUES (?)",
+        ("v0.2_stat_projection_schema",),
+    )
 
 
 SCHEMA = """
@@ -372,4 +526,3 @@ CREATE TABLE IF NOT EXISTS team_game_logs (
   FOREIGN KEY(game_id) REFERENCES games(id)
 );
 """
-

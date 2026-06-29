@@ -26,8 +26,26 @@ Backend: `http://127.0.0.1:8000`
 Use the dashboard refresh button, or call:
 
 ```bash
-curl -X POST http://127.0.0.1:8000/refresh/today
+curl -X POST http://127.0.0.1:8000/api/refresh/today
+```
+
+Then load recent ESPN stat history for player-history projections:
+
+```bash
+curl -X POST 'http://127.0.0.1:8000/api/stats/refresh/recent?days=45'
 ```
 
 The Odds API key is read from `.env.local` or `.env` and is never returned to the browser.
 
+## Core API
+
+- `GET /api/dashboard`
+- `POST /api/refresh/today`
+- `POST /api/stats/refresh/recent`
+- `GET /api/props/{prop_snapshot_id}`
+- `GET /api/props/{prop_snapshot_id}/evidence`
+- `GET /api/players/{player_id}/logs`
+- `GET /api/players/{player_id}/splits`
+- `POST /api/results/grade-final-games`
+- `GET /api/results`
+- `GET /api/settings/status`

@@ -9,7 +9,8 @@ import httpx
 from ..config import get_settings, redact_url
 from ..db import connect, json_dumps
 from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS
-from .projections import MODEL_VERSION, distribution_stub, project_prop
+from .entity_matching import normalize_name
+from .projections import distribution_stub, project_prop
 
 
 SOURCE = "the_odds_api"
@@ -115,9 +116,28 @@ def _upsert_game(event: dict[str, Any]) -> int:
 
 
 def _upsert_player(name: str) -> int:
+    normalized = normalize_name(name)
     with connect() as conn:
-        conn.execute("INSERT OR IGNORE INTO players(name, sport) VALUES (?, 'WNBA')", (name,))
-        row = conn.execute("SELECT id FROM players WHERE name = ? AND sport = 'WNBA' AND team_id IS NULL", (name,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT id
+            FROM players
+            WHERE normalized_name = ? AND sport = 'WNBA'
+            ORDER BY CASE WHEN team_id IS NULL THEN 0 ELSE 1 END, id
+            LIMIT 1
+            """,
+            (normalized,),
+        ).fetchone()
+        if row:
+            return int(row["id"])
+        conn.execute(
+            "INSERT OR IGNORE INTO players(name, sport, normalized_name) VALUES (?, 'WNBA', ?)",
+            (name, normalized),
+        )
+        row = conn.execute(
+            "SELECT id FROM players WHERE normalized_name = ? AND sport = 'WNBA' AND team_id IS NULL",
+            (normalized,),
+        ).fetchone()
         return int(row["id"])
 
 
@@ -162,13 +182,15 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             """
             INSERT INTO prop_projections(
               prop_snapshot_id, model_version, projected_mean, projected_median, prob_over,
-              prob_under, fair_line, confidence, inputs_hash
+              prob_under, fair_line, confidence, inputs_hash, projected_minutes,
+              season_rate, last5_rate, last10_rate, probability_more, probability_less,
+              drivers_json, risks_json, missing_data_json, evidence_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 prop_snapshot_id,
-                MODEL_VERSION,
+                projection.model_version,
                 projection.projected_mean,
                 projection.projected_median,
                 projection.prob_over,
@@ -176,6 +198,16 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                 projection.fair_line,
                 projection.confidence,
                 projection.inputs_hash,
+                projection.projected_minutes,
+                projection.season_rate,
+                projection.last5_rate,
+                projection.last10_rate,
+                projection.probability_more,
+                projection.probability_less,
+                json_dumps(projection.drivers),
+                json_dumps(projection.risks),
+                json_dumps(projection.missing_data),
+                json_dumps(projection.evidence),
             ),
         )
         projection_id = int(cur.lastrowid)
@@ -195,7 +227,11 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         )
         conn.execute(
             "INSERT INTO confidence_scores(projection_id, score, factors_json) VALUES (?, ?, ?)",
-            (projection_id, projection.confidence, json_dumps({"noisy_market": snapshot["prop_type"] not in MAJOR_MARKETS})),
+            (
+                projection_id,
+                projection.confidence,
+                json_dumps({"model_version": projection.model_version, "noisy_market": snapshot["prop_type"] not in MAJOR_MARKETS}),
+            ),
         )
         conn.execute(
             "INSERT INTO simulation_outputs(projection_id, distribution_json) VALUES (?, ?)",
@@ -343,4 +379,3 @@ async def refresh_game(game_id: int) -> dict[str, Any]:
     except Exception as exc:
         _finish_sync_run(sync_run_id, "failed", str(exc))
         raise
-

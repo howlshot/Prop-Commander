@@ -265,6 +265,10 @@ tbody tr {
   @apply mt-1 block text-2xl font-black text-white;
 }
 
+.stat strong.stat-compact {
+  @apply break-words text-sm leading-tight;
+}
+
 .note {
   @apply mt-4 rounded-md border border-command-mint/20 bg-command-mint/10 p-3 text-sm text-command-mint;
 }
@@ -303,6 +307,22 @@ tbody tr {
 
 .summary-row strong {
   @apply text-command-mint;
+}
+
+.mini-table-wrap {
+  @apply overflow-x-auto rounded-md border border-white/10;
+}
+
+.mini-table {
+  @apply min-w-[680px];
+}
+
+.mini-table th {
+  @apply bg-black/25;
+}
+
+.mini-table tbody tr {
+  @apply cursor-default;
 }
 
 .status-json {

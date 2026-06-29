@@ -3,12 +3,18 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from statistics import pstdev
+from typing import Any
 
-from ..markets import NOISY_MARKETS
+from ..db import connect
+from .player_splits import player_logs, player_splits
+from .stat_math import FANTASY_SCORING_NOTE, is_noisy_stat, prop_type_to_stat_key, safe_float, stat_value
 
 
-MODEL_VERSION = "v0_market_minutes_proxy"
+PLAYER_MODEL_VERSION = "player_history_v1"
+FALLBACK_MODEL_VERSION = "fallback_market_proxy_v0"
+MODEL_VERSION = FALLBACK_MODEL_VERSION
 
 
 def american_to_implied_probability(price: int | None) -> float | None:
@@ -49,9 +55,222 @@ class ProjectionResult:
     drivers: list[str]
     risks: list[str]
     inputs_hash: str
+    model_version: str
+    projected_minutes: float | None = None
+    season_rate: float | None = None
+    last5_rate: float | None = None
+    last10_rate: float | None = None
+    probability_more: float | None = None
+    probability_less: float | None = None
+    missing_data: list[str] = field(default_factory=list)
+    evidence: dict[str, Any] = field(default_factory=dict)
 
 
-def project_prop(snapshot: dict) -> ProjectionResult:
+def _weighted_average(parts: list[tuple[float | None, float]]) -> float | None:
+    available = [(value, weight) for value, weight in parts if value is not None]
+    weight_sum = sum(weight for _, weight in available)
+    if not available or weight_sum <= 0:
+        return None
+    return sum((value or 0) * weight for value, weight in available) / weight_sum
+
+
+def _normal_cdf(value: float) -> float:
+    return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
+
+
+def _prob_more(mean: float, line: float, logs: list[dict[str, Any]], stat_key: str, noisy: bool) -> float:
+    values = [stat_value(log, stat_key) for log in logs[:10]]
+    if len(values) > 1:
+        stdev = max(0.75, pstdev(values))
+    else:
+        stdev = max(1.0, math.sqrt(max(abs(mean), 1.0)))
+    if noisy:
+        stdev *= 1.35
+    return max(0.01, min(0.99, 1.0 - _normal_cdf((line - mean) / stdev)))
+
+
+def _recommendation(
+    probability_more: float,
+    probability_less: float,
+    confidence: int,
+    noisy: bool,
+    missing_data: list[str],
+    market_more: float,
+    market_less: float,
+) -> tuple[str, str, str]:
+    model_side = "MORE" if probability_more >= probability_less else "LESS"
+    selected_prob = max(probability_more, probability_less)
+    market_side = "MORE" if market_more >= market_less else "LESS"
+    model_prob_for_market = probability_more if market_side == "MORE" else probability_less
+    severe_missing = len(missing_data) >= 3
+
+    if model_prob_for_market < 0.48 and confidence >= 60:
+        return "AVOID", market_side, "Model disagrees with the market-preferred side."
+    if severe_missing:
+        return "PASS", "NONE", "Too much missing data for an actionable recommendation."
+
+    if noisy:
+        if selected_prob >= 0.60 and confidence >= 68:
+            return "PLAY", model_side, "Noisy market clears stricter v0.2 model thresholds."
+        if selected_prob >= 0.56 and confidence >= 58:
+            return "LEAN", model_side, "Noisy market has a modest edge but needs caution."
+    else:
+        if selected_prob >= 0.57 and confidence >= 65:
+            return "PLAY", model_side, "Player-history projection shows a meaningful edge."
+        if selected_prob >= 0.54 and confidence >= 55:
+            return "LEAN", model_side, "Player-history projection shows a modest edge."
+    return "PASS", "NONE", "Projection is close to the line or confidence is too low."
+
+
+def _recent_logs_for_player(player_id: int) -> list[dict[str, Any]]:
+    return player_logs(player_id, limit=20)
+
+
+def _project_with_history(snapshot: dict) -> ProjectionResult | None:
+    if not snapshot.get("player_id"):
+        return None
+    player_id = int(snapshot["player_id"])
+    logs = _recent_logs_for_player(player_id)
+    if not logs:
+        return None
+
+    prop_type = snapshot["prop_type"]
+    stat_key = prop_type_to_stat_key(prop_type)
+    line = float(snapshot["line_value"])
+    splits = player_splits(player_id)
+    stat_splits = splits["stats"].get(stat_key)
+    if not stat_splits:
+        return None
+
+    minutes = splits["minutes"]
+    projected_minutes = _weighted_average(
+        [
+            (minutes.get("last_5_avg"), 0.45),
+            (minutes.get("last_10_avg"), 0.25),
+            (minutes.get("season_avg"), 0.20),
+            (minutes.get("last_game"), 0.10),
+        ]
+    )
+    season_rate = stat_splits["season"].get("per_minute")
+    last5_rate = stat_splits["last5"].get("per_minute")
+    last10_rate = stat_splits["last10"].get("per_minute")
+    noisy = is_noisy_stat(stat_key)
+    if noisy:
+        projected_rate = _weighted_average([(season_rate, 0.60), (last10_rate, 0.25), (last5_rate, 0.15)])
+    else:
+        projected_rate = _weighted_average([(last10_rate, 0.50), (season_rate, 0.30), (last5_rate, 0.20)])
+
+    missing_data: list[str] = []
+    if len(logs) < 3:
+        missing_data.append("Fewer than 3 player game logs are available.")
+    if len(logs) < 5:
+        missing_data.append("Last 5 sample is incomplete.")
+    if projected_minutes is None:
+        missing_data.append("Projected minutes could not be calculated.")
+    if projected_rate is None:
+        missing_data.append(f"Projected {stat_key} rate could not be calculated.")
+    if projected_minutes is None or projected_rate is None:
+        return None
+
+    projected_mean = max(0.0, projected_minutes * projected_rate)
+    if stat_key in {"double_double", "triple_double"}:
+        event_rate = stat_splits["season"].get("average") or 0
+        projected_mean = max(0.0, min(1.0, event_rate))
+        missing_data.append("Milestone projection is a limited v0.2 event-rate proxy.")
+
+    probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy)
+    probability_less = 1.0 - probability_more
+
+    market_more, market_less = no_vig_probabilities(snapshot.get("over_price"), snapshot.get("under_price"))
+    edge = abs(max(probability_more, probability_less) - 0.5)
+    confidence = int(round(50 + edge * 180 + min(len(logs), 10) * 2))
+    if noisy:
+        confidence -= 8
+    if len(logs) < 5:
+        confidence -= 10
+    if missing_data:
+        confidence -= min(18, len(missing_data) * 5)
+    confidence = max(20, min(88, confidence))
+
+    label, side, quick_reason = _recommendation(
+        probability_more,
+        probability_less,
+        confidence,
+        noisy,
+        missing_data,
+        market_more,
+        market_less,
+    )
+    drivers = [
+        f"Projected minutes from recent history: {projected_minutes:.1f}.",
+        f"Projected {stat_key} rate: {projected_rate:.4f} per minute.",
+        "Projection uses player logs as the source of truth.",
+    ]
+    risks = []
+    if noisy:
+        risks.append("High-volatility prop type uses stricter thresholds.")
+    if missing_data:
+        risks.extend(missing_data)
+
+    evidence = {
+        "model_version": PLAYER_MODEL_VERSION,
+        "minutes": {
+            "projected": round(projected_minutes, 3),
+            "season_avg": minutes.get("season_avg"),
+            "last_5_avg": minutes.get("last_5_avg"),
+            "last_10_avg": minutes.get("last_10_avg"),
+            "volatility": minutes.get("volatility"),
+        },
+        "rates": {
+            "season_per_min": season_rate,
+            "last_5_per_min": last5_rate,
+            "last_10_per_min": last10_rate,
+            "projected_per_min": round(projected_rate, 6),
+            "stat_key": stat_key,
+        },
+        "recent_logs": logs[:10],
+        "fantasy_scoring": FANTASY_SCORING_NOTE if stat_key == "fantasy_points" else None,
+    }
+    inputs_hash = hashlib.sha256(
+        json.dumps(
+            {
+                "model_version": PLAYER_MODEL_VERSION,
+                "prop_snapshot_id": snapshot.get("id"),
+                "player_id": player_id,
+                "prop_type": prop_type,
+                "line": line,
+                "logs": [(log.get("source_game_id"), log.get("updated_at")) for log in logs[:10]],
+            },
+            sort_keys=True,
+            default=str,
+        ).encode("utf-8")
+    ).hexdigest()
+    return ProjectionResult(
+        projected_mean=round(projected_mean, 3),
+        projected_median=round(projected_mean, 3),
+        prob_over=round(probability_more, 4),
+        prob_under=round(probability_less, 4),
+        fair_line=round(projected_mean, 3),
+        confidence=confidence,
+        label=label,
+        side=side,
+        quick_reason=quick_reason,
+        drivers=drivers,
+        risks=risks,
+        inputs_hash=inputs_hash,
+        model_version=PLAYER_MODEL_VERSION,
+        projected_minutes=round(projected_minutes, 3),
+        season_rate=season_rate,
+        last5_rate=last5_rate,
+        last10_rate=last10_rate,
+        probability_more=round(probability_more, 4),
+        probability_less=round(probability_less, 4),
+        missing_data=missing_data,
+        evidence=evidence,
+    )
+
+
+def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None) -> ProjectionResult:
     line = float(snapshot["line_value"])
     prop_type = snapshot["prop_type"]
     over_price = snapshot.get("over_price")
@@ -60,63 +279,32 @@ def project_prop(snapshot: dict) -> ProjectionResult:
     selected_side = "MORE" if prob_over >= prob_under else "LESS"
     selected_prob = max(prob_over, prob_under)
     edge = abs(selected_prob - 0.5)
-    noisy = prop_type in NOISY_MARKETS
+    stat_key = prop_type_to_stat_key(prop_type)
+    noisy = is_noisy_stat(stat_key)
 
     direction = 1 if selected_side == "MORE" else -1
     volatility_scale = 1.0 if not noisy else 0.65
     projected_mean = max(0.0, line + direction * edge * 2.4 * volatility_scale)
-    projected_median = projected_mean
-    fair_line = projected_mean
 
-    confidence = int(round(52 + edge * 220))
+    confidence = int(round(45 + edge * 180))
     if noisy:
         confidence -= 12
     if over_price is None or under_price is None:
         confidence -= 8
-    confidence = max(25, min(82, confidence))
+    confidence = max(20, min(62, confidence))
 
-    risks = []
-    drivers = []
-    if noisy:
-        risks.append("High-volatility market; v0 requires a stronger edge.")
-    if over_price is None or under_price is None:
-        risks.append("One side of the market is missing, so probability is less stable.")
-    if edge < 0.035:
-        risks.append("Market-implied edge is thin.")
-    else:
-        drivers.append("Market price implies a modest side preference.")
-    drivers.append("Line and price were snapshotted before projection.")
-
-    if noisy and not risks:
-        risks.append("Conservative handling applied for this stat family.")
-
-    label = "PASS"
-    if noisy:
-        if selected_prob >= 0.60 and confidence >= 70 and not any("missing" in r for r in risks):
-            label = "PLAY"
-        elif selected_prob >= 0.56 and confidence >= 55:
-            label = "LEAN"
-    else:
-        if selected_prob >= 0.57 and confidence >= 65 and not any("missing" in r for r in risks):
-            label = "PLAY"
-        elif selected_prob >= 0.54 or 55 <= confidence <= 64:
-            label = "LEAN"
-
-    if selected_prob < 0.515 and confidence < 55:
-        label = "PASS"
-        selected_side = "NONE"
-
+    missing = missing_data or ["No player game logs available; using market proxy fallback."]
+    drivers = ["Market price is used only because player-history data is missing."]
+    risks = ["Fallback projection is lower confidence than player_history_v1."] + missing
+    label, side, quick_reason = _recommendation(prob_over, prob_under, confidence, noisy, missing, prob_over, prob_under)
     if label == "PLAY":
-        quick_reason = "Meaningful price edge with acceptable v0 confidence."
-    elif label == "LEAN":
-        quick_reason = "Interesting angle, but not strong enough for a top label."
-    else:
-        quick_reason = "Projection is close to the line or uncertainty is too high."
+        label = "LEAN"
+        quick_reason = "Fallback model has an apparent edge, but it is capped below PLAY."
 
     inputs_hash = hashlib.sha256(
         json.dumps(
             {
-                "model_version": MODEL_VERSION,
+                "model_version": FALLBACK_MODEL_VERSION,
                 "prop_type": prop_type,
                 "line": line,
                 "over_price": over_price,
@@ -126,30 +314,48 @@ def project_prop(snapshot: dict) -> ProjectionResult:
             sort_keys=True,
         ).encode("utf-8")
     ).hexdigest()
-
+    evidence = {
+        "model_version": FALLBACK_MODEL_VERSION,
+        "minutes": {"projected": None, "season_avg": None, "last_5_avg": None, "last_10_avg": None, "volatility": None},
+        "rates": {"season_per_min": None, "last_5_per_min": None, "last_10_per_min": None, "stat_key": stat_key},
+        "recent_logs": [],
+    }
     return ProjectionResult(
         projected_mean=round(projected_mean, 3),
-        projected_median=round(projected_median, 3),
+        projected_median=round(projected_mean, 3),
         prob_over=round(prob_over, 4),
         prob_under=round(prob_under, 4),
-        fair_line=round(fair_line, 3),
+        fair_line=round(projected_mean, 3),
         confidence=confidence,
         label=label,
-        side=selected_side,
+        side=side,
         quick_reason=quick_reason,
         drivers=drivers,
         risks=risks,
         inputs_hash=inputs_hash,
+        model_version=FALLBACK_MODEL_VERSION,
+        probability_more=round(prob_over, 4),
+        probability_less=round(prob_under, 4),
+        missing_data=missing,
+        evidence=evidence,
     )
 
 
+def project_prop(snapshot: dict) -> ProjectionResult:
+    history = _project_with_history(snapshot)
+    if history is not None:
+        return history
+    return _fallback_projection(snapshot)
+
+
 def distribution_stub(mean: float, line: float, prop_type: str) -> dict:
+    stat_key = prop_type_to_stat_key(prop_type)
     spread = max(1.0, math.sqrt(max(abs(mean), abs(line), 1.0)))
-    if prop_type in NOISY_MARKETS:
+    if is_noisy_stat(stat_key):
         spread *= 1.4
     return {
         "kind": "normal_proxy",
         "mean": mean,
         "stdev_proxy": round(spread, 3),
-        "note": "v0 distribution proxy until player historical logs are ingested.",
+        "note": "v0.2 distribution proxy based on historical samples when available.",
     }

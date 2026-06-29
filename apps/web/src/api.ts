@@ -1,4 +1,4 @@
-import type { DashboardData, PropDetail } from "./types";
+import type { DashboardData, EvidencePacket, PropDetail, ResultsData } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api${path}`, {
@@ -16,10 +16,15 @@ export const api = {
   dashboard: (includeSecondary = false) =>
     request<DashboardData>(`/dashboard?include_secondary=${includeSecondary ? "true" : "false"}`),
   refreshToday: () => request<{ events_inserted: number; props_inserted: number }>("/refresh/today", { method: "POST" }),
+  refreshStats: (days = 45) =>
+    request<Record<string, unknown>>(`/stats/refresh/recent?days=${days}`, { method: "POST" }),
   prop: (id: string | number) => request<PropDetail>(`/props/${id}`),
+  evidence: (id: string | number) => request<EvidencePacket>(`/props/${id}/evidence`),
   analyzeProp: (id: string | number) => request(`/props/${id}/analyze-ai`, { method: "POST" }),
   game: (id: string | number) => request<{ game: Record<string, unknown>; props: PropDetail[] }>(`/games/${id}`),
-  results: () => request<{ byLabel: Array<Record<string, unknown>>; byMarket: Array<Record<string, unknown>> }>("/results"),
+  playerLogs: (id: string | number) => request<Record<string, unknown>>(`/players/${id}/logs`),
+  playerSplits: (id: string | number) => request<Record<string, unknown>>(`/players/${id}/splits`),
+  gradeFinalGames: () => request<Record<string, unknown>>("/results/grade-final-games", { method: "POST" }),
+  results: () => request<ResultsData>("/results"),
   settings: () => request<Record<string, unknown>>("/settings/status")
 };
-
