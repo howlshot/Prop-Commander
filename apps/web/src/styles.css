@@ -1,0 +1,326 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: #07080c;
+  font-family:
+    Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input {
+  font: inherit;
+}
+
+.nav-pill {
+  @apply flex h-9 items-center gap-2 rounded-md px-3 text-sm font-bold text-white/60 transition;
+}
+
+.nav-pill-active {
+  @apply bg-command-mint text-black;
+}
+
+.hero-band,
+.detail-hero {
+  @apply flex flex-col gap-4 rounded-lg border border-white/10 bg-white/[0.055] p-5 shadow-glow sm:flex-row sm:items-end sm:justify-between;
+}
+
+.hero-band h1,
+.detail-hero h1 {
+  @apply text-3xl font-black sm:text-5xl;
+  letter-spacing: 0;
+}
+
+.hero-band p,
+.detail-hero p {
+  @apply mt-2 text-sm text-white/60;
+}
+
+.eyebrow {
+  @apply mb-2 text-xs font-black uppercase text-command-mint;
+  letter-spacing: 0;
+}
+
+.primary-button,
+.ghost-button {
+  @apply inline-flex h-11 items-center justify-center gap-2 rounded-md px-4 text-sm font-black transition disabled:cursor-not-allowed disabled:opacity-60;
+}
+
+.primary-button {
+  @apply bg-command-mint text-black hover:bg-white;
+}
+
+.ghost-button {
+  @apply border border-white/10 bg-white/[0.055] text-white hover:border-command-mint/50 hover:text-command-mint;
+}
+
+.metric-grid {
+  @apply grid grid-cols-2 gap-3 lg:grid-cols-4;
+}
+
+.metric {
+  @apply flex min-h-28 gap-3 rounded-lg border border-white/10 bg-command-panel p-4;
+}
+
+.metric-icon {
+  @apply grid h-10 w-10 shrink-0 place-items-center rounded-md bg-white/10 text-command-mint;
+}
+
+.metric-title {
+  @apply text-xs font-black uppercase text-white/50;
+}
+
+.metric-value {
+  @apply mt-1 text-3xl font-black text-white;
+}
+
+.metric-detail {
+  @apply mt-1 text-xs text-white/50;
+}
+
+.layout-grid,
+.detail-grid {
+  @apply grid gap-4 lg:grid-cols-2;
+}
+
+.panel,
+.board-shell {
+  @apply rounded-lg border border-white/10 bg-command-panel p-4;
+}
+
+.panel-heading,
+.board-toolbar {
+  @apply mb-4 flex items-center gap-2;
+}
+
+.panel-heading h2,
+.board-toolbar h2 {
+  @apply text-lg font-black;
+}
+
+.board-toolbar {
+  @apply flex-col items-start justify-between gap-4 sm:flex-row sm:items-center;
+}
+
+.board-toolbar p {
+  @apply text-xs text-white/50;
+}
+
+.toolbar-actions {
+  @apply flex w-full flex-col gap-2 sm:w-auto sm:flex-row;
+}
+
+.search-box {
+  @apply flex h-11 min-w-0 items-center gap-2 rounded-md border border-white/10 bg-black/25 px-3 text-white/60 sm:w-80;
+}
+
+.search-box input {
+  @apply w-full bg-transparent text-sm text-white outline-none placeholder:text-white/30;
+}
+
+.prop-stack {
+  @apply space-y-2;
+}
+
+.prop-tile {
+  @apply flex min-h-20 items-center justify-between gap-3 rounded-md border border-white/10 bg-white/[0.045] p-3 transition hover:border-command-mint/50;
+}
+
+.prop-tile-compact {
+  @apply min-h-16;
+}
+
+.label {
+  @apply inline-flex h-7 items-center rounded-md px-2 text-xs font-black;
+}
+
+.label-play {
+  @apply bg-command-mint text-black;
+}
+
+.label-lean {
+  @apply bg-command-cyan text-black;
+}
+
+.label-pass {
+  @apply bg-white/10 text-white/70;
+}
+
+.label-avoid {
+  @apply bg-command-pink text-white;
+}
+
+.table-wrap {
+  @apply hidden overflow-x-auto sm:block;
+}
+
+table {
+  @apply w-full min-w-[980px] border-collapse;
+}
+
+th {
+  @apply border-b border-white/10 px-3 py-3 text-left text-xs font-black uppercase text-white/50;
+}
+
+td {
+  @apply border-b border-white/10 px-3 py-3 text-sm text-white/80;
+}
+
+tbody tr {
+  @apply cursor-pointer transition hover:bg-white/[0.045];
+}
+
+.player-link {
+  @apply font-black text-white hover:text-command-mint;
+}
+
+.cell-sub {
+  @apply mt-1 max-w-xs truncate text-xs text-white/40;
+}
+
+.mobile-prop-list {
+  @apply space-y-3 sm:hidden;
+}
+
+.mobile-prop-card {
+  @apply block rounded-md border border-white/10 bg-black/20 p-3;
+}
+
+.mobile-prop-stats {
+  @apply mt-3 grid grid-cols-3 gap-2;
+}
+
+.mobile-prop-stats .stat {
+  @apply p-2;
+}
+
+.mobile-prop-stats .stat strong {
+  @apply text-base;
+}
+
+.mobile-prop-card p {
+  @apply mt-3 text-xs text-white/60;
+}
+
+.empty-state,
+.loading-block,
+.alert {
+  @apply rounded-md border border-white/10 bg-white/[0.045] p-4 text-sm text-white/60;
+}
+
+.empty-state.large,
+.loading-block {
+  @apply min-h-40;
+}
+
+.loading-block {
+  @apply grid place-items-center gap-3 text-command-mint;
+}
+
+.alert-warning {
+  @apply border-command-amber/30 bg-command-amber/10 text-command-amber;
+}
+
+.alert-danger {
+  @apply border-command-pink/30 bg-command-pink/10 text-command-pink;
+}
+
+.verdict-box {
+  @apply flex min-w-48 flex-row items-center gap-3 rounded-md border border-white/10 bg-black/25 p-3 sm:flex-col sm:items-start;
+}
+
+.verdict-box strong {
+  @apply text-2xl font-black text-command-mint;
+}
+
+.verdict-box span:last-child {
+  @apply text-xs text-white/50;
+}
+
+.stat-grid {
+  @apply grid grid-cols-2 gap-3;
+}
+
+.stat {
+  @apply rounded-md border border-white/10 bg-black/25 p-3;
+}
+
+.stat span {
+  @apply text-xs font-black uppercase text-white/50;
+}
+
+.stat strong {
+  @apply mt-1 block text-2xl font-black text-white;
+}
+
+.note {
+  @apply mt-4 rounded-md border border-command-mint/20 bg-command-mint/10 p-3 text-sm text-command-mint;
+}
+
+.fact-list {
+  @apply mb-4 last:mb-0;
+}
+
+.fact-list h3 {
+  @apply mb-2 text-xs font-black uppercase text-white/50;
+}
+
+.fact-list p {
+  @apply mb-2 rounded-md border border-white/10 bg-white/[0.035] p-3 text-sm text-white/70 last:mb-0;
+}
+
+.ai-block {
+  @apply space-y-4;
+}
+
+.ai-block > p {
+  @apply rounded-md border border-command-cyan/20 bg-command-cyan/10 p-4 text-command-cyan;
+}
+
+.summary-rows {
+  @apply space-y-2;
+}
+
+.summary-row {
+  @apply flex items-center justify-between rounded-md border border-white/10 bg-white/[0.04] p-3;
+}
+
+.summary-row span {
+  @apply font-bold text-white/75;
+}
+
+.summary-row strong {
+  @apply text-command-mint;
+}
+
+.status-json {
+  @apply max-h-[70vh] overflow-auto rounded-md border border-white/10 bg-black/30 p-4 text-xs text-command-cyan;
+}
+
+@media (max-width: 640px) {
+  .nav-pill span {
+    display: none;
+  }
+
+  .hero-band h1,
+  .detail-hero h1 {
+    font-size: 2rem;
+    line-height: 1.05;
+  }
+
+  .metric {
+    min-height: 8rem;
+  }
+}

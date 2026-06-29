@@ -1,0 +1,229 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from ..config import get_settings
+from ..db import connect, json_dumps
+from ..markets import MARKET_LABELS
+from ..services.ai_bridge import analyze_prop, bridge_status
+from ..services.odds_api import refresh_game, refresh_today
+from ..services.projections import MODEL_VERSION, distribution_stub, project_prop
+from ..services.queries import dashboard, game_detail, prop_detail, results_summary, settings_status
+
+
+router = APIRouter()
+
+
+class ManualPropIn(BaseModel):
+    player_name: str
+    home_team: str = "Manual Home"
+    away_team: str = "Manual Away"
+    bookmaker: str = "Manual"
+    prop_type: str
+    line_value: float
+    over_price: int | None = None
+    under_price: int | None = None
+
+
+class WatchlistIn(BaseModel):
+    prop_snapshot_id: int
+    note: str | None = None
+
+
+class GradeIn(BaseModel):
+    prop_snapshot_id: int
+    actual_value: float
+    closing_line: float | None = None
+    closing_price: int | None = None
+
+
+@router.get("/health")
+async def health() -> dict[str, Any]:
+    return {"ok": True, "service": "prop-commander-api"}
+
+
+@router.get("/dashboard")
+async def get_dashboard(include_secondary: bool = Query(False)) -> dict[str, Any]:
+    return dashboard(include_secondary=include_secondary)
+
+
+@router.post("/refresh/today")
+async def post_refresh_today() -> dict[str, Any]:
+    try:
+        return await refresh_today()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Data refresh failed: {exc}") from exc
+
+
+@router.post("/refresh/game/{game_id}")
+async def post_refresh_game(game_id: int) -> dict[str, Any]:
+    try:
+        return await refresh_game(game_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Game refresh failed: {exc}") from exc
+
+
+@router.get("/games/{game_id}")
+async def get_game(game_id: int) -> dict[str, Any]:
+    detail = game_detail(game_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Game not found.")
+    return detail
+
+
+@router.get("/props/{prop_snapshot_id}")
+async def get_prop(prop_snapshot_id: int) -> dict[str, Any]:
+    detail = prop_detail(prop_snapshot_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Prop not found.")
+    return detail
+
+
+@router.post("/props/{prop_snapshot_id}/analyze-ai")
+async def post_analyze_prop(prop_snapshot_id: int) -> dict[str, Any]:
+    try:
+        return await analyze_prop(prop_snapshot_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI analysis failed: {exc}") from exc
+
+
+@router.post("/props/manual")
+async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO games(source, source_event_id, home_team, away_team, status)
+            VALUES ('manual', ?, ?, ?, 'manual')
+            ON CONFLICT(source, source_event_id) DO UPDATE SET home_team=excluded.home_team, away_team=excluded.away_team
+            """,
+            (f"{payload.away_team}-{payload.home_team}", payload.home_team, payload.away_team),
+        )
+        game = conn.execute(
+            "SELECT id FROM games WHERE source='manual' AND source_event_id = ?",
+            (f"{payload.away_team}-{payload.home_team}",),
+        ).fetchone()
+        conn.execute("INSERT OR IGNORE INTO players(name, sport) VALUES (?, 'WNBA')", (payload.player_name,))
+        player = conn.execute(
+            "SELECT id FROM players WHERE name = ? AND sport = 'WNBA' AND team_id IS NULL",
+            (payload.player_name,),
+        ).fetchone()
+        cur = conn.execute(
+            """
+            INSERT INTO player_prop_snapshots(
+              source, bookmaker, game_id, player_id, prop_type, line_value, over_price, under_price, market_key
+            )
+            VALUES ('manual', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.bookmaker,
+                game["id"],
+                player["id"],
+                payload.prop_type,
+                payload.line_value,
+                payload.over_price,
+                payload.under_price,
+                payload.prop_type,
+            ),
+        )
+        prop_snapshot_id = int(cur.lastrowid)
+        snapshot = dict(conn.execute("SELECT * FROM player_prop_snapshots WHERE id = ?", (prop_snapshot_id,)).fetchone())
+        projection = project_prop(snapshot)
+        pcur = conn.execute(
+            """
+            INSERT INTO prop_projections(
+              prop_snapshot_id, model_version, projected_mean, projected_median, prob_over,
+              prob_under, fair_line, confidence, inputs_hash
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                prop_snapshot_id,
+                MODEL_VERSION,
+                projection.projected_mean,
+                projection.projected_median,
+                projection.prob_over,
+                projection.prob_under,
+                projection.fair_line,
+                projection.confidence,
+                projection.inputs_hash,
+            ),
+        )
+        projection_id = int(pcur.lastrowid)
+        conn.execute(
+            "INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json) VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                projection_id,
+                projection.label,
+                projection.side,
+                projection.quick_reason,
+                json_dumps(projection.drivers),
+                json_dumps(projection.risks),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO simulation_outputs(projection_id, distribution_json) VALUES (?, ?)",
+            (projection_id, json_dumps(distribution_stub(projection.projected_mean, payload.line_value, payload.prop_type))),
+        )
+    return {"prop_snapshot_id": prop_snapshot_id}
+
+
+@router.post("/watchlist")
+async def post_watchlist(payload: WatchlistIn) -> dict[str, Any]:
+    if prop_detail(payload.prop_snapshot_id) is None:
+        raise HTTPException(status_code=404, detail="Prop not found.")
+    with connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO saved_props(prop_snapshot_id, note) VALUES (?, ?)",
+            (payload.prop_snapshot_id, payload.note),
+        )
+        conn.execute("INSERT INTO watchlist_items(prop_snapshot_id) VALUES (?)", (payload.prop_snapshot_id,))
+    return {"saved_prop_id": int(cur.lastrowid)}
+
+
+@router.post("/grade")
+async def post_grade(payload: GradeIn) -> dict[str, Any]:
+    detail = prop_detail(payload.prop_snapshot_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Prop not found.")
+    side = detail["side"]
+    line = float(detail["line_value"])
+    if payload.actual_value == line:
+        result = "push"
+    elif side == "MORE":
+        result = "hit" if payload.actual_value > line else "miss"
+    elif side == "LESS":
+        result = "hit" if payload.actual_value < line else "miss"
+    else:
+        result = "tracked"
+    with connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO outcomes(prop_snapshot_id, actual_value, result, closing_line, closing_price, graded_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """,
+            (payload.prop_snapshot_id, payload.actual_value, result, payload.closing_line, payload.closing_price),
+        )
+    return {"outcome_id": int(cur.lastrowid), "result": result}
+
+
+@router.get("/results")
+async def get_results() -> dict[str, Any]:
+    return results_summary()
+
+
+@router.get("/settings/status")
+async def get_settings_status() -> dict[str, Any]:
+    settings = get_settings()
+    return settings_status(settings.has_odds_key, await bridge_status())
+

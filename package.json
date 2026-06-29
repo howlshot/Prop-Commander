@@ -1,0 +1,18 @@
+{
+  "name": "prop-commander",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel dev:api dev:web",
+    "dev:api": "cd apps/api && ../../.venv/bin/uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "dev:bridge": "cd services/codex-bridge && ../../.venv/bin/uvicorn bridge:app --reload --host 127.0.0.1 --port 8765",
+    "dev:web": "cd apps/web && ./node_modules/.bin/vite --host 127.0.0.1",
+    "build": "cd apps/web && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build",
+    "test": "pnpm test:api && pnpm test:web",
+    "test:api": "cd apps/api && ../../.venv/bin/python -m pytest",
+    "test:web": "cd apps/web && ./node_modules/.bin/tsc --noEmit",
+    "setup": "python3 -m venv .venv && .venv/bin/python -m pip install -r apps/api/requirements.txt && pnpm install"
+  },
+  "packageManager": "pnpm@11.7.0"
+}

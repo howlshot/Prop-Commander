@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def load_dotenv() -> None:
+    for name in (".env.local", ".env"):
+        path = ROOT / name
+        if not path.exists():
+            continue
+        for line in path.read_text().splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                continue
+            key, value = stripped.split("=", 1)
+            os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def redact_url(url: str) -> str:
+    marker = "apiKey="
+    if marker not in url:
+        return url
+    before, after = url.split(marker, 1)
+    suffix = ""
+    if "&" in after:
+        _, suffix = after.split("&", 1)
+        suffix = "&" + suffix
+    return f"{before}{marker}REDACTED{suffix}"
+
+
+@dataclass(frozen=True)
+class Settings:
+    odds_api_key: str
+    odds_api_base_url: str
+    odds_api_sport_key: str
+    db_path: Path
+    codex_bridge_url: str
+
+    @property
+    def has_odds_key(self) -> bool:
+        return bool(self.odds_api_key)
+
+
+def get_settings() -> Settings:
+    load_dotenv()
+    db_value = os.getenv("PROP_COMMANDER_DB", "data/app.db")
+    db_path = Path(db_value)
+    if not db_path.is_absolute():
+        db_path = ROOT / db_path
+    return Settings(
+        odds_api_key=os.getenv("ODDS_API_KEY", ""),
+        odds_api_base_url=os.getenv("ODDS_API_BASE_URL", "https://api.the-odds-api.com").rstrip("/"),
+        odds_api_sport_key=os.getenv("ODDS_API_SPORT_KEY", "basketball_wnba"),
+        db_path=db_path,
+        codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
+    )
+
