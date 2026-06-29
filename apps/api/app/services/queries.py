@@ -14,6 +14,7 @@ from .player_splits import player_logs
 from .prop_context import prop_context
 from .readiness import market_readiness
 from .stat_math import prop_type_to_stat_key
+from .team_repair import team_assignment_provenance
 
 
 def _loads(value: str | None, default: Any) -> Any:
@@ -375,11 +376,93 @@ def _match_block(player_id: int) -> dict[str, Any]:
     }
 
 
+def _blocker_summary(markets: list[dict[str, Any]]) -> dict[str, Any]:
+    labels = {
+        "low_confidence_identity": "Low-confidence identity",
+        "missing_team": "Missing team",
+        "unknown_availability": "Unknown availability",
+        "stale_availability": "Stale availability",
+        "missing_logs": "Missing player logs",
+        "low_sample_size": "Low sample size",
+        "missing_game_context": "Missing spread/total",
+        "unavailable_players": "Unavailable players",
+        "no_strong_model_edge": "No strong model edge",
+    }
+    next_actions = {
+        "low_confidence_identity": "Verify safe identities or add manual identity overrides.",
+        "missing_team": "Run current-board team repair, then review skipped players.",
+        "unknown_availability": "Infer availability from a fresh covered report or mark statuses manually.",
+        "stale_availability": "Refresh injury data or update manual game-day statuses.",
+        "missing_logs": "Refresh ESPN stats and reconcile games.",
+        "low_sample_size": "Treat the edge as limited until more game logs are available.",
+        "missing_game_context": "Refresh game odds context for spreads and totals.",
+        "unavailable_players": "Keep unavailable players out of actionable ready edges.",
+        "no_strong_model_edge": "Wait for a better line or stronger model signal.",
+    }
+    players_by_reason: dict[str, set[int]] = {key: set() for key in labels}
+    markets_by_reason: dict[str, int] = {key: 0 for key in labels}
+
+    for market in markets:
+        reasons: set[str] = set()
+        match = market.get("match") or {}
+        availability = market.get("availability") or {}
+        game_context = market.get("game_context") or {}
+        projection = market.get("projection_summary") or {}
+        team_assignment = market.get("team_assignment") or {}
+        label = str((market.get("best_offer") or {}).get("recommendation") or "")
+        sample_size = int(match.get("logs_sample_size") or 0)
+
+        if match.get("is_low_confidence") or not match.get("matched"):
+            reasons.add("low_confidence_identity")
+        if not market.get("team") and not team_assignment.get("team_name"):
+            reasons.add("missing_team")
+        if availability.get("player_status") in {None, "unknown"}:
+            reasons.add("unknown_availability")
+        if availability.get("freshness_status") == "stale":
+            reasons.add("stale_availability")
+        if sample_size == 0:
+            reasons.add("missing_logs")
+        elif sample_size < 5:
+            reasons.add("low_sample_size")
+        if game_context.get("spread") is None or game_context.get("total") is None:
+            reasons.add("missing_game_context")
+        if availability.get("player_status") in {"out", "inactive"}:
+            reasons.add("unavailable_players")
+        if label not in {"PLAY", "LEAN"} or not projection.get("model_version"):
+            reasons.add("no_strong_model_edge")
+
+        for reason in reasons:
+            markets_by_reason[reason] += 1
+            if market.get("player_id") is not None:
+                players_by_reason[reason].add(int(market["player_id"]))
+
+    rows = [
+        {
+            "reason": key,
+            "label": labels[key],
+            "markets": markets_by_reason[key],
+            "players": len(players_by_reason[key]),
+            "next_action": next_actions[key],
+        }
+        for key in labels
+        if markets_by_reason[key] > 0
+    ]
+    rows.sort(key=lambda row: row["markets"], reverse=True)
+    return {
+        "total_blocked_markets": sum(1 for market in markets if not (market.get("readiness") or {}).get("actionable")),
+        "reasons": rows,
+        "counts": {row["reason"]: row["markets"] for row in rows},
+        "next_action": rows[0]["next_action"] if rows else "Current board has no major blockers.",
+    }
+
+
 def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, Any]], match: dict[str, Any]) -> dict[str, Any]:
     first = props[0]
     offers = sorted((_offer_from_prop(prop) for prop in props), key=_offer_sort_key, reverse=True)
     best_offer = offers[0]
     projection_summary = best_offer["projection"]
+    team_assignment = team_assignment_provenance(int(first["player_id"]))
+    team_name = team_assignment.get("team_name")
     context = prop_context(first)
     readiness = market_readiness(
         match=match,
@@ -392,7 +475,7 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         "game_id": first.get("game_id"),
         "player_id": first.get("player_id"),
         "player_name": first.get("player_name"),
-        "team": None,
+        "team": team_name,
         "opponent": None,
         "prop_type": first.get("prop_type"),
         "market_label": first.get("market_label"),
@@ -418,6 +501,7 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         },
         "projection_summary": projection_summary,
         "match": match,
+        "team_assignment": team_assignment,
         "availability": context.get("availability"),
         "opponent_context": context.get("opponent_context"),
         "context_chips": context.get("context_chips", []),
@@ -504,6 +588,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     top_edges = ready_edges[:8]
     edges_needing_review = [market for market in edge_markets if market not in ready_edges]
     top_passes = [market for market in markets if market["best_offer"].get("recommendation") == "PASS"][:8]
+    blockers = _blocker_summary(markets)
     unmatched_players = {
         int(market["player_id"])
         for market in markets
@@ -520,6 +605,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "top_edges": top_edges,
         "edges_needing_review": edges_needing_review,
         "top_passes": top_passes,
+        "blockers": blockers,
         "summary": {
             "games": len(board["games"]),
             "markets": len(markets),
@@ -602,6 +688,7 @@ def model_readiness_coverage() -> dict[str, Any]:
             "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
             "actionable_markets": sum(1 for market in markets if market.get("readiness", {}).get("actionable")),
         },
+        "blockers": board.get("blockers") or _blocker_summary(markets),
     }
 
 
@@ -857,6 +944,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         },
         "recent_logs": logs,
         "match_provenance": provenance,
+        "team_assignment": team_assignment_provenance(int(detail["player_id"])),
         "availability": availability,
         "teammate_context": evidence.get("teammate_context") or context.get("teammate_context"),
         "opponent_context": evidence.get("opponent_context") or context.get("opponent_context"),
@@ -913,5 +1001,6 @@ def projection_audit() -> dict[str, Any]:
         "low_confidence_matches": low_confidence_matches,
         "sample_size_buckets": sample_sizes,
         "coverage": model_readiness_coverage(),
+        "blockers": dashboard_grouped(include_secondary=False).get("blockers"),
         "warnings": warnings,
     }

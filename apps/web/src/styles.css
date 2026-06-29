@@ -71,11 +71,11 @@ input {
 }
 
 .metric-grid {
-  @apply grid grid-cols-2 gap-3 lg:grid-cols-4;
+  @apply grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4;
 }
 
 .metric {
-  @apply flex min-h-28 gap-3 rounded-lg border border-white/10 bg-command-panel p-4;
+  @apply flex min-h-28 min-w-0 gap-3 rounded-lg border border-white/10 bg-command-panel p-4;
 }
 
 .metric-icon {
@@ -431,7 +431,7 @@ tbody tr {
 }
 
 .verdict-box {
-  @apply flex min-w-48 flex-row items-center gap-3 rounded-md border border-white/10 bg-black/25 p-3 sm:flex-col sm:items-start;
+  @apply flex w-full min-w-0 flex-wrap items-center gap-3 rounded-md border border-white/10 bg-black/25 p-3 sm:w-auto sm:min-w-48 sm:flex-col sm:items-start;
 }
 
 .verdict-box strong {
@@ -440,6 +440,11 @@ tbody tr {
 
 .verdict-box span:last-child {
   @apply text-xs text-white/50;
+}
+
+.verdict-box .watch-note-input,
+.verdict-box .primary-button {
+  @apply w-full sm:w-auto;
 }
 
 .stat-grid {
@@ -515,15 +520,15 @@ tbody tr {
 }
 
 .mini-table-wrap {
-  @apply overflow-x-auto rounded-md border border-white/10;
+  @apply max-w-full min-w-0 overflow-x-auto rounded-md border border-white/10;
 }
 
 .mini-table {
-  @apply min-w-[680px];
+  @apply min-w-[640px];
 }
 
 .settings-table {
-  @apply min-w-[760px] text-sm;
+  @apply min-w-[680px] text-sm;
 }
 
 .settings-table td,
@@ -537,6 +542,10 @@ tbody tr {
 
 .settings-grid {
   @apply grid min-w-0 gap-4 xl:grid-cols-[1.2fr_0.8fr];
+}
+
+.settings-grid > * {
+  min-width: 0;
 }
 
 .settings-form {
@@ -615,6 +624,26 @@ tbody tr {
 
 .mini-heading {
   @apply mb-3 text-xs font-black uppercase text-white/50;
+}
+
+.blocker-grid {
+  @apply grid gap-2 sm:grid-cols-2 lg:grid-cols-3;
+}
+
+.blocker-item {
+  @apply flex min-w-0 items-center justify-between gap-3 rounded-md border border-command-amber/20 bg-command-amber/10 p-3;
+}
+
+.blocker-item strong {
+  @apply block truncate text-sm font-black text-command-amber;
+}
+
+.blocker-item span {
+  @apply text-xs text-command-amber/70;
+}
+
+.blocker-item b {
+  @apply text-2xl font-black text-command-amber;
 }
 
 .event-list {

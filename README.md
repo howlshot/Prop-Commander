@@ -43,6 +43,18 @@ pnpm dev:web
 pnpm dev:bridge
 ```
 
+## Production Build Serving
+
+Build the frontend and serve it from FastAPI:
+
+```bash
+pnpm build
+cd apps/api
+../../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+FastAPI serves `apps/web/dist` when it exists. Direct frontend routes such as `/dashboard`, `/settings`, `/watchlist`, `/results`, and `/props/{id}` fall back to `index.html`; `/api/*`, `/docs`, `/openapi.json`, `/redoc`, and static assets keep their normal behavior. The private deployment target remains a Cloudflare Tunnel or Cloudflare Access-protected origin pointed at the FastAPI service, with no public app accounts required for MVP/private use.
+
 ## Operating Workflow
 
 1. Run Daily Prep from Settings or call the endpoint:
@@ -51,7 +63,7 @@ pnpm dev:bridge
 curl http://127.0.0.1:8000/api/ops/daily-prep
 curl -X POST http://127.0.0.1:8000/api/ops/daily-prep/run \
   -H 'Content-Type: application/json' \
-  -d '{"refresh_board":true,"verify_safe_identities":true,"infer_availability":true}'
+  -d '{"refresh_board":true,"verify_safe_identities":true,"repair_teams":true,"infer_availability":true}'
 ```
 
 Daily Prep reports current-board freshness, sync tagging, identity blockers, availability gaps, injury-report coverage, game-context coverage, ready edges, edges needing review, active watchlist count, the next recommended repair action, and readiness impact after repair runs.
@@ -70,7 +82,15 @@ This runs the current Odds refresh, checks ESPN stat freshness, reconciles games
 curl -X POST http://127.0.0.1:8000/api/matching/review/verify-safe
 ```
 
-4. Infer availability from fresh official injury report absence when safe:
+4. Repair missing current-board teams when identity/log evidence is safe:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/ops/repair-current-board-teams
+```
+
+Team repair uses existing explicit teams first, then verified/manual/source-ID/logged-team evidence, then exact single logged team-aware candidates. It only assigns teams that are one of the current Odds game teams. Ambiguous or off-game candidates remain unassigned with skipped reasons. The response includes repaired counts, skipped reasons, warnings, and readiness impact.
+
+5. Infer availability from fresh official injury report absence when safe:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/infer-current-board-availability
@@ -78,7 +98,7 @@ curl -X POST http://127.0.0.1:8000/api/injuries/infer-current-board-availability
 
 Inference returns one decision row per current-board player with `inference_result`, `skip_reason`, matchup/team, current status, and markets affected. It only marks a current-board player available when the official report is fresh, parser coverage confidently confirms the relevant team/game, the player is not listed with an injury status, and no manual status overrides it. Unknown availability remains a blocker when these checks are not satisfied.
 
-5. Manually review remaining unknown or stale statuses in the Settings game-day availability checklist. Rows are grouped by matchup and team, show inference skip reasons, and support selected/team bulk actions:
+6. Manually review remaining unknown or stale statuses in the Settings game-day availability checklist. Rows are grouped by matchup and team, show inference skip reasons, and support selected/team bulk actions:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
@@ -88,8 +108,9 @@ curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
 
 Bulk “available today” actions are explicit manual writes and should be confirmed against the report/source you trust. Game-day manual statuses expire after the player’s current-board game plus buffer when start time is known, otherwise after 24 hours.
 
-6. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
-7. Watch selected ready edges:
+7. Review the Board Blockers cards on Dashboard and Settings. They summarize blocked markets by low-confidence identity, missing team, unknown/stale availability, missing logs, low sample size, missing game context, unavailable players, and no strong model edge.
+8. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
+9. Watch selected ready edges:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/watchlist/watch-ready-edges \
@@ -97,32 +118,32 @@ curl -X POST http://127.0.0.1:8000/api/watchlist/watch-ready-edges \
   -d '{"all":true}'
 ```
 
-8. Track movement on Watchlist and refresh as needed.
-9. If you need separate manual steps, refresh Odds data:
+10. Track movement on Watchlist and refresh as needed.
+11. If you need separate manual steps, refresh Odds data:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/refresh/today
 ```
 
-10. Refresh ESPN stat history:
+12. Refresh ESPN stat history:
 
 ```bash
 curl -X POST 'http://127.0.0.1:8000/api/stats/refresh/recent?days=45'
 ```
 
-11. Reconcile Odds games to ESPN games:
+13. Reconcile Odds games to ESPN games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/games/reconcile
 ```
 
-12. Refresh injuries:
+14. Refresh injuries:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/refresh
 ```
 
-13. Grade final games:
+15. Grade final games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
@@ -134,6 +155,7 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/dashboard`
 - `GET /api/dashboard/grouped`
 - `POST /api/ops/refresh-current-board`
+- `POST /api/ops/repair-current-board-teams`
 - `GET /api/ops/daily-prep`
 - `POST /api/ops/daily-prep/run`
 - `POST /api/refresh/today`
@@ -225,6 +247,19 @@ Grouped dashboard markets and prop evidence include a readiness block:
 The board keeps model labels visible but gates actionability. A `PLAY` can appear as “needs review” until identity, logs, availability, and game context are repaired.
 
 The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/`LEAN` grouped markets with verified/high-confidence identity, enough matched logs, fresh known or inferred availability, player-history projections, and spread/total context. Blocked edges stay in Edges Needing Review. If there are no Ready Edges, the dashboard shows the next blocker instead of a dead empty queue.
+
+Dashboard, Settings, and projection audit also expose a Board Blockers summary. The blocker summary is derived from the latest grouped board and includes counts plus next-action text for missing team, low-confidence identity, unknown or stale availability, missing logs, low sample size, missing spread/total, unavailable players, and no strong model edge.
+
+## Current-Board Team Repair
+
+Odds player props can arrive without player-team metadata. `POST /api/ops/repair-current-board-teams` fills safe current-board team assignments without guessing:
+
+- existing explicit player team wins
+- verified/manual/source-ID/logged match team can assign when it is in the current Odds game
+- exact single logged team-aware candidate can assign with lower confidence
+- ambiguous candidates, multiple current games, and off-game teams are skipped
+
+Team assignment provenance is included in grouped dashboard markets and prop evidence. If assigning `players.team_id` would collide with an existing normalized ESPN/stat player, the repair stores assignment provenance separately and still surfaces the team for readiness and availability review.
 
 ## Game Odds Context
 

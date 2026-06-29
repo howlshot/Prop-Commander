@@ -77,6 +77,12 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "source TEXT",
         "source_id TEXT",
         "updated_at TEXT",
+        "team_assignment_method TEXT",
+        "team_assignment_team_id INTEGER",
+        "team_assignment_team_name TEXT",
+        "team_assignment_confidence REAL",
+        "team_assignment_warnings_json TEXT NOT NULL DEFAULT '[]'",
+        "team_assignment_updated_at TEXT",
     ):
         _add_column(conn, "players", definition)
     for row in conn.execute("SELECT id, name FROM players WHERE normalized_name IS NULL OR normalized_name = ''").fetchall():

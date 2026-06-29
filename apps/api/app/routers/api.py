@@ -42,6 +42,7 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
 from ..services.team_context import team_context
+from ..services.team_repair import repair_current_board_teams
 from ..services.watchlist import (
     archive_watchlist_item,
     create_watchlist_item,
@@ -105,6 +106,7 @@ class DailyPrepRunIn(BaseModel):
     refresh_board: bool = False
     refresh_injuries: bool = False
     verify_safe_identities: bool = False
+    repair_teams: bool = False
     infer_availability: bool = False
     watch_ready_edges: bool = False
 
@@ -215,9 +217,15 @@ async def post_daily_prep_run(payload: DailyPrepRunIn) -> dict[str, Any]:
         refresh_board=payload.refresh_board,
         refresh_injury_report=payload.refresh_injuries,
         verify_safe_identities=payload.verify_safe_identities,
+        repair_teams=payload.repair_teams,
         infer_availability=payload.infer_availability,
         watch_ready=payload.watch_ready_edges,
     )
+
+
+@router.post("/ops/repair-current-board-teams")
+async def post_repair_current_board_teams() -> dict[str, Any]:
+    return repair_current_board_teams()
 
 
 @router.post("/refresh/today")

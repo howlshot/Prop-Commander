@@ -7,6 +7,7 @@ from .entity_matching import match_provenance
 from .injuries import UNAVAILABLE_STATUSES, UNRESOLVED_STATUSES, latest_availability
 from .stat_math import prop_type_to_stat_key
 from .team_context import game_context, opponent_context_for_prop
+from .team_repair import team_assignment_provenance
 
 
 def _stats_player_id(player_id: int) -> int:
@@ -164,13 +165,15 @@ def prop_context(detail: dict[str, Any]) -> dict[str, Any]:
     player_id = int(detail.get("player_id") or 0)
     stats_id = _stats_player_id(player_id)
     latest_team = _latest_player_team(stats_id)
+    assignment = team_assignment_provenance(player_id)
+    player_team_name = (latest_team or {}).get("team_name") or assignment.get("team_name")
     game_id = int(detail["game_id"]) if detail.get("game_id") else None
     availability = latest_availability(player_id, game_id)
     if availability.get("player_status") == "unknown" and stats_id != player_id:
         availability = latest_availability(stats_id, game_id)
     teammate_context = teammate_context_for_prop(detail, stats_id)
     opponent_context = opponent_context_for_prop(detail, stats_id)
-    game = game_context(int(detail["game_id"]), (latest_team or {}).get("team_name")) if detail.get("game_id") else {}
+    game = game_context(int(detail["game_id"]), player_team_name) if detail.get("game_id") else {}
     context = {
         "availability": availability,
         "teammate_context": teammate_context,

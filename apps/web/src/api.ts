@@ -36,6 +36,7 @@ export const api = {
   dashboardGrouped: (includeSecondary = false) =>
     request<GroupedDashboardData>(`/dashboard/grouped?include_secondary=${includeSecondary ? "true" : "false"}`),
   refreshCurrentBoard: () => request<Record<string, unknown>>("/ops/refresh-current-board", { method: "POST" }),
+  repairCurrentBoardTeams: () => request<Record<string, unknown>>("/ops/repair-current-board-teams", { method: "POST" }),
   dailyPrep: () => request<Record<string, unknown>>("/ops/daily-prep"),
   runDailyPrep: (payload: Record<string, boolean>) =>
     request<Record<string, unknown>>("/ops/daily-prep/run", { method: "POST", body: JSON.stringify(payload) }),

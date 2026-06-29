@@ -357,7 +357,7 @@ def _latest_prop_player_rows() -> list[dict[str, Any]]:
                   p.id AS prop_player_id,
                   p.name AS prop_player_name,
                   p.normalized_name,
-                  t.name AS prop_team_name,
+                  COALESCE(t.name, p.team_assignment_team_name) AS prop_team_name,
                   MIN(pps.game_id) AS game_id,
                   COUNT(pps.id) AS prop_offer_count,
                   COUNT(DISTINCT pps.prop_type) AS markets_affected,

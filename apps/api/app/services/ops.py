@@ -12,6 +12,7 @@ from .injuries import availability_review_queue, injuries_status, refresh_injuri
 from .odds_api import refresh_today
 from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, projection_audit
 from .repair_summary import readiness_impact, readiness_snapshot
+from .team_repair import repair_current_board_teams
 from .watchlist import list_watchlist_items, watch_ready_edges
 
 
@@ -142,12 +143,17 @@ def daily_prep_status() -> dict[str, Any]:
             "statusSummary": injury_status.get("statusSummary"),
         },
         "game_context": coverage.get("gameEnvironment") or {},
+        "team_repair": {
+            "missing_team_markets": ((coverage.get("blockers") or {}).get("counts") or {}).get("missing_team", 0),
+            "next_action": ((coverage.get("blockers") or {}).get("next_action")),
+        },
         "readiness": {
             **(coverage.get("readiness") or {}),
             "ready_edge_count": len(grouped.get("ready_edges") or grouped.get("top_edges") or []),
             "edges_needing_review_count": len(grouped.get("edges_needing_review") or []),
         },
         "watchlist": watchlist.get("summary") or {},
+        "blockers": coverage.get("blockers") or {},
         "audit": audit,
         "recommended_next_action": _next_repair_action(coverage),
     }
@@ -158,6 +164,7 @@ async def run_daily_prep(
     refresh_board: bool = False,
     refresh_injury_report: bool = False,
     verify_safe_identities: bool = False,
+    repair_teams: bool = False,
     infer_availability: bool = False,
     watch_ready: bool = False,
 ) -> dict[str, Any]:
@@ -188,6 +195,14 @@ async def run_daily_prep(
         except Exception as exc:
             steps["verify_safe_identities"] = {"status": "warning", "error": str(exc)}
             warnings.append(f"Safe identity verification failed: {exc}")
+
+    if repair_teams:
+        try:
+            steps["repair_teams"] = repair_current_board_teams()
+            warnings.extend(steps["repair_teams"].get("warnings") or [])
+        except Exception as exc:
+            steps["repair_teams"] = {"status": "warning", "error": str(exc)}
+            warnings.append(f"Current-board team repair failed: {exc}")
 
     if infer_availability:
         try:

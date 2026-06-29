@@ -115,6 +115,23 @@ export type GameContextBlock = {
   notes?: string[];
 };
 
+export type BlockerSummary = {
+  total_blocked_markets: number;
+  reasons: Array<{ reason: string; label: string; markets: number; players: number; next_action: string }>;
+  counts: Record<string, number>;
+  next_action: string;
+};
+
+export type TeamAssignmentBlock = {
+  team_id?: number | null;
+  team_name?: string | null;
+  assignment_method?: string | null;
+  assignment_confidence?: number | null;
+  assignment_updated_at?: string | null;
+  warnings?: string[];
+  assigned?: boolean;
+};
+
 export type ReadinessBlock = {
   status: "ready" | "limited" | "needs_review" | "unavailable" | string;
   score: number;
@@ -149,6 +166,7 @@ export type GroupedMarket = {
     stats_source_player_id: string | null;
     logs_sample_size: number;
   };
+  team_assignment?: TeamAssignmentBlock;
   availability?: AvailabilityBlock;
   context_chips?: ContextChip[];
   game_context?: GameContextBlock;
@@ -185,6 +203,7 @@ export type GroupedDashboardData = {
   top_edges: GroupedMarket[];
   edges_needing_review?: GroupedMarket[];
   top_passes: GroupedMarket[];
+  blockers?: BlockerSummary;
   summary: {
     games: number;
     markets: number;
@@ -266,6 +285,7 @@ export type EvidencePacket = {
     stats_source_player_id: string | null;
     logs_sample_size: number;
   };
+  team_assignment?: TeamAssignmentBlock;
   availability?: AvailabilityBlock;
   teammate_context?: Record<string, unknown>;
   opponent_context?: Record<string, unknown>;
@@ -391,6 +411,7 @@ export type ProjectionAudit = {
   low_confidence_matches: number;
   sample_size_buckets: Record<string, number>;
   coverage?: Record<string, Record<string, unknown>>;
+  blockers?: BlockerSummary;
   warnings: string[];
 };
 

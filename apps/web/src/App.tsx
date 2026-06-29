@@ -24,6 +24,7 @@ import {
 import { api } from "./api";
 import type {
   AvailabilityReviewQueue,
+  BlockerSummary,
   DashboardData,
   EvidenceLog,
   EvidencePacket,
@@ -378,6 +379,7 @@ function Dashboard() {
         <Metric title="Ready edges" value={String(readyEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
         <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
+      {groupedData?.blockers && <BlockerSummaryCard blockers={groupedData.blockers} />}
 
       {groupedData ? (
         <>
@@ -695,6 +697,7 @@ function GroupedMarketCard({
           <h3>{market.player_name}</h3>
           <p>
             {market.market_label} · {market.projection_summary.model_version ?? "No model"}
+            {market.team ? ` · ${market.team}` : ""}
           </p>
           <button className="tiny-button watch-button" onClick={() => onWatch(market, offer)}>
             <Bookmark size={13} />
@@ -712,6 +715,11 @@ function GroupedMarketCard({
             <span className="risk-badge">
               <AlertTriangle size={13} />
               Low-conf match
+            </span>
+          )}
+          {market.team_assignment?.assignment_method && (
+            <span className="context-chip context-info">
+              team {market.team_assignment.assignment_method.replace("matched_logged_team:", "")}
             </span>
           )}
           {market.availability && (
@@ -1035,6 +1043,8 @@ function PropPage() {
             <Stat label="Stat key" value={String(evidence?.rates?.stat_key ?? "-")} compact />
             <Stat label="Match" value={String(evidence?.match_provenance?.match_method ?? "-")} compact />
             <Stat label="Log sample" value={String(evidence?.match_provenance?.logs_sample_size ?? "-")} />
+            <Stat label="Team" value={String(evidence?.team_assignment?.team_name ?? "-")} compact />
+            <Stat label="Team source" value={String(evidence?.team_assignment?.assignment_method ?? "-")} compact />
           </div>
           <p className="note">{evidence?.formula ?? "Evidence packet unavailable."}</p>
         </Panel>
@@ -1547,6 +1557,7 @@ function SettingsPage() {
         busy={refreshingCurrent}
         onRefresh={() => runPrepAction({ refresh_board: true })}
         onVerify={() => runPrepAction({ verify_safe_identities: true })}
+        onRepairTeams={() => runPrepAction({ repair_teams: true })}
         onInfer={() => runPrepAction({ infer_availability: true })}
         onWatchReady={() => runPrepAction({ watch_ready_edges: true })}
       />
@@ -1554,6 +1565,7 @@ function SettingsPage() {
         coverage={coverage}
         nextRepairAction={asText(readiness.nextRepairAction, "Refresh current board and review readiness warnings.")}
         onRefresh={refreshCurrentBoard}
+        onRepairTeams={() => runPrepAction({ repair_teams: true })}
         refreshing={refreshingCurrent}
       />
       <section className="metric-grid">
@@ -1563,6 +1575,7 @@ function SettingsPage() {
         <Metric title="Injuries" value={String(injuries?.playersCovered ?? "-")} detail={`${injuries?.staleOrMissingCount ?? "-"} stale or missing`} icon={AlertTriangle} />
       </section>
       {coverage && <CoverageSection coverage={coverage} />}
+      <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
       {matching && <IdentityMatchingSection matching={matching} reviewQueue={matchingReview} onChanged={load} />}
       {injuries && (
         <AvailabilitySection
@@ -1616,11 +1629,13 @@ function CurrentBoardReadiness({
   coverage,
   nextRepairAction,
   onRefresh,
+  onRepairTeams,
   refreshing
 }: {
   coverage: Record<string, Record<string, unknown>> | undefined;
   nextRepairAction: string;
   onRefresh: () => Promise<void>;
+  onRepairTeams: () => Promise<void>;
   refreshing: boolean;
 }) {
   const sync = coverage?.sync ?? {};
@@ -1647,6 +1662,12 @@ function CurrentBoardReadiness({
         <Stat label="Game context gaps" value={String(asNumber(game.missing_spread_or_total_markets))} compact />
       </div>
       <div className="note">{nextRepairAction}</div>
+      <div className="button-row mt-3">
+        <button className="ghost-button" onClick={onRepairTeams} disabled={refreshing}>
+          <ShieldCheck size={16} />
+          <span>Repair current-board teams</span>
+        </button>
+      </div>
       {Boolean(sync.legacy_fallback_active) && <Alert tone="warning" text="Latest board is using legacy timestamp fallback because current rows are not sync-run tagged." />}
     </section>
   );
@@ -1657,6 +1678,7 @@ function DailyPrepCard({
   busy,
   onRefresh,
   onVerify,
+  onRepairTeams,
   onInfer,
   onWatchReady
 }: {
@@ -1664,6 +1686,7 @@ function DailyPrepCard({
   busy: boolean;
   onRefresh: () => Promise<void>;
   onVerify: () => Promise<void>;
+  onRepairTeams: () => Promise<void>;
   onInfer: () => Promise<void>;
   onWatchReady: () => Promise<void>;
 }) {
@@ -1695,6 +1718,10 @@ function DailyPrepCard({
         <button className="ghost-button" onClick={onVerify} disabled={busy || !asNumber(identity.safe_verify_count)}>
           <ShieldCheck size={16} />
           <span>Verify safe identities</span>
+        </button>
+        <button className="ghost-button" onClick={onRepairTeams} disabled={busy}>
+          <ShieldCheck size={16} />
+          <span>Repair teams</span>
         </button>
         <button className="ghost-button" onClick={onInfer} disabled={busy}>
           <AlertTriangle size={16} />
@@ -1762,6 +1789,31 @@ function ReadinessImpact({ impact }: { impact?: Record<string, unknown> }) {
   );
 }
 
+function BlockerSummaryCard({ blockers }: { blockers?: BlockerSummary | null }) {
+  const reasons = blockers?.reasons ?? [];
+  if (!blockers || !reasons.length) return null;
+  return (
+    <section className="panel blocker-panel">
+      <div className="panel-heading">
+        <AlertTriangle size={18} />
+        <h2>Why edges are blocked</h2>
+      </div>
+      <div className="blocker-grid">
+        {reasons.slice(0, 6).map((reason) => (
+          <div className="blocker-item" key={reason.reason}>
+            <div>
+              <strong>{reason.label}</strong>
+              <span>{reason.players} players</span>
+            </div>
+            <b>{reason.markets}</b>
+          </div>
+        ))}
+      </div>
+      <div className="note">{blockers.next_action}</div>
+    </section>
+  );
+}
+
 function IdentityMatchingSection({
   matching,
   reviewQueue,
@@ -1778,6 +1830,7 @@ function IdentityMatchingSection({
   const [candidates, setCandidates] = useState<MatchingCandidate[]>([]);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [impact, setImpact] = useState<Record<string, unknown> | undefined>();
   const rows: Array<Record<string, unknown>> = [
     ...((reviewQueue?.rows ?? []).map((row) => ({ ...row, status: row.status ?? "review" }))),
     ...((matching.manual_override_rows ?? []).map((row) => ({ ...row, status: "manual" })))
@@ -1852,10 +1905,14 @@ function IdentityMatchingSection({
   }
 
   async function verifySafeRows() {
+    const safeCount = asNumber(reviewQueue?.summary?.safe_to_verify);
+    if (!safeCount) return;
+    if (!window.confirm(`Verify all ${safeCount} safe identity matches? Unsafe rows will be skipped.`)) return;
     setBusy(true);
     setMessage(null);
     try {
       const result = await api.verifySafeMatchingReviews();
+      setImpact(result.readiness_impact as Record<string, unknown> | undefined);
       setMessage(`Verified ${asNumber(result.verified_count)} identities. ${asNumber(result.skipped_count)} skipped.`);
       await onChanged();
     } catch (err) {
@@ -1898,6 +1955,7 @@ function IdentityMatchingSection({
         <Stat label="Safe verify" value={String(reviewQueue?.summary?.safe_to_verify ?? 0)} compact />
         <Stat label="Manual" value={String(matching.manual_overrides ?? 0)} compact />
       </div>
+      <ReadinessImpact impact={impact} />
       <div className="settings-grid">
         <div className="mini-table-wrap">
           <table className="mini-table settings-table">
