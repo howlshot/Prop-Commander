@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from statistics import mean
+from statistics import mean, median
 from typing import Any
 
 from ..db import connect, row_to_dict, rows_to_dicts
@@ -192,7 +192,7 @@ def game_context(game_id: int, player_team_name: str | None = None) -> dict[str,
         rows = rows_to_dicts(
             conn.execute(
                 """
-                SELECT market_key, outcome_name, point, source_updated_at, ingested_at
+                SELECT market_key, outcome_name, point, price, bookmaker_id, source_updated_at, ingested_at
                 FROM game_odds_snapshots
                 WHERE game_id = ?
                 ORDER BY id DESC
@@ -200,13 +200,38 @@ def game_context(game_id: int, player_team_name: str | None = None) -> dict[str,
                 (game_id,),
             ).fetchall()
         )
-    spread = next((float(row["point"]) for row in rows if row["market_key"] == "spreads" and row["point"] is not None), None)
-    total = next((float(row["point"]) for row in rows if row["market_key"] == "totals" and row["point"] is not None), None)
     home_team = str((game or {}).get("home_team") or "")
     away_team = str((game or {}).get("away_team") or "")
+    home_spreads: list[float] = []
+    totals: list[float] = []
+    spread_bookmakers: set[Any] = set()
+    total_bookmakers: set[Any] = set()
+    for row in rows:
+        if row["market_key"] == "spreads" and row["point"] is not None:
+            outcome = normalize_name(row.get("outcome_name"))
+            point = float(row["point"])
+            if home_team and outcome == normalize_name(home_team):
+                home_spreads.append(point)
+                spread_bookmakers.add(row.get("bookmaker_id"))
+            elif away_team and outcome == normalize_name(away_team):
+                home_spreads.append(-point)
+                spread_bookmakers.add(row.get("bookmaker_id"))
+        elif row["market_key"] == "totals" and row["point"] is not None:
+            totals.append(float(row["point"]))
+            total_bookmakers.add(row.get("bookmaker_id"))
+    spread = round(float(median(home_spreads)), 3) if home_spreads else None
+    total = round(float(median(totals)), 3) if totals else None
     implied = implied_totals(total, spread, home_team, away_team)
     team_implied = None
     opponent_implied = None
+    spread_team = None
+    if spread is not None and home_team and away_team:
+        if spread < 0:
+            spread_team = home_team
+        elif spread > 0:
+            spread_team = away_team
+        else:
+            spread_team = "pick'em"
     if player_team_name and home_team and player_team_name.lower() == home_team.lower():
         team_implied = implied["home_team_implied_total"]
         opponent_implied = implied["away_team_implied_total"]
@@ -218,11 +243,24 @@ def game_context(game_id: int, player_team_name: str | None = None) -> dict[str,
     else:
         home_away = None
     latest_update = max((row.get("source_updated_at") or row.get("ingested_at") or "" for row in rows), default=None)
+    missing: list[str] = []
+    if spread is None:
+        missing.append("spread")
+    if total is None:
+        missing.append("total")
+    if team_implied is None:
+        missing.append("team_implied_total")
     return {
         "spread": spread,
+        "spread_team": spread_team,
         "total": total,
+        "home_implied_total": implied["home_team_implied_total"],
+        "away_implied_total": implied["away_team_implied_total"],
         "team_implied_total": team_implied,
         "opponent_implied_total": opponent_implied,
+        "book_count": len({book for book in [*spread_bookmakers, *total_bookmakers] if book is not None}),
+        "source_updated_at": latest_update,
+        "missing": missing,
         "home_away": home_away,
         "start_time": (game or {}).get("commence_time"),
         "market_freshness": latest_update,

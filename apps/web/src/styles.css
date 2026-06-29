@@ -454,6 +454,14 @@ tbody tr {
   @apply mt-4 rounded-md border border-command-mint/20 bg-command-mint/10 p-3 text-sm text-command-mint;
 }
 
+.readiness-callout {
+  @apply mb-4 rounded-md border border-command-amber/25 bg-command-amber/10 p-3 text-sm text-command-amber;
+}
+
+.readiness-callout > strong {
+  @apply mr-3 font-black capitalize;
+}
+
 .fact-list {
   @apply mb-4 last:mb-0;
 }

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import type {
+  AvailabilityReviewQueue,
   DashboardData,
   EvidenceLog,
   EvidencePacket,
@@ -27,6 +28,7 @@ import type {
   GroupedOffer,
   InjuryStatusData,
   MatchingCandidate,
+  MatchingReviewQueue,
   MatchupSummary,
   MatchingStatus,
   ProjectionAudit,
@@ -249,6 +251,11 @@ function Dashboard() {
     return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
   }, [groupedData?.top_passes, marketMatchesScope, scope]);
 
+  const edgesNeedingReview = useMemo(() => {
+    const base = groupedData?.edges_needing_review ?? [];
+    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+  }, [groupedData?.edges_needing_review, marketMatchesScope, scope]);
+
   const propTypes = useMemo(() => {
     const values = new Map<string, string>();
     for (const market of groupedData?.markets ?? []) values.set(market.prop_type, market.market_label);
@@ -304,7 +311,7 @@ function Dashboard() {
       <section className="metric-grid">
         <Metric title="Games" value={String(summary?.games ?? rawData?.games.length ?? 0)} detail="Current WNBA slate" icon={Trophy} />
         <Metric title="Markets" value={String(summary?.markets ?? rawData?.props.length ?? 0)} detail={`${summary?.offers ?? rawData?.props.length ?? 0} sportsbook offers`} icon={Database} />
-        <Metric title="Edges" value={String(topEdges.length || rawData?.topEdges.length || 0)} detail="Play and lean candidates" icon={Sparkles} />
+        <Metric title="Ready edges" value={String(topEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
         <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
 
@@ -313,6 +320,9 @@ function Dashboard() {
           <section className="layout-grid">
             <Panel title="Top model edges" icon={Star}>
               <GroupedSpotlight markets={topEdges} empty="No play or lean candidates yet." />
+            </Panel>
+            <Panel title="Edges needing review" icon={AlertTriangle}>
+              <GroupedSpotlight markets={edgesNeedingReview} empty="No blocked edges right now." reviewMode />
             </Panel>
             <Panel title="Top passes" icon={ShieldCheck}>
               <GroupedSpotlight markets={topPasses} empty="Pass candidates appear after projections run." passMode />
@@ -482,17 +492,32 @@ function BoardControls({
   );
 }
 
-function GroupedSpotlight({ markets, empty, passMode = false }: { markets: GroupedMarket[]; empty: string; passMode?: boolean }) {
+function GroupedSpotlight({
+  markets,
+  empty,
+  passMode = false,
+  reviewMode = false
+}: {
+  markets: GroupedMarket[];
+  empty: string;
+  passMode?: boolean;
+  reviewMode?: boolean;
+}) {
   if (!markets.length) return <div className="empty-state">{empty}</div>;
   return (
     <div className="spotlight-list">
       {markets.map((market) => {
         const offer = market.best_offer;
-        const drivers = passMode ? [...market.projection_summary.risks, ...market.projection_summary.missing_data] : market.projection_summary.drivers;
+        const drivers = reviewMode
+          ? market.readiness?.reasons ?? []
+          : passMode
+          ? [...market.projection_summary.risks, ...market.projection_summary.missing_data]
+          : market.projection_summary.drivers;
         return (
           <Link key={market.group_id} to={`/props/${offer.prop_snapshot_id}`} className="spotlight-card">
             <div className="spotlight-main">
               <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+              {reviewMode && <span className="risk-badge">{market.readiness?.status ?? "review"}</span>}
               <strong>{market.player_name}</strong>
               <span>{market.market_label}</span>
             </div>
@@ -542,6 +567,11 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
         </div>
         <div className="grouped-labels">
           <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+          {market.readiness && (
+            <span className={`context-chip context-${market.readiness.status === "ready" ? "info" : market.readiness.status === "unavailable" ? "danger" : "warning"}`}>
+              {market.readiness.status.replace("_", " ")}
+            </span>
+          )}
           {market.match.is_low_confidence && (
             <span className="risk-badge">
               <AlertTriangle size={13} />
@@ -551,6 +581,7 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
           {market.availability && (
             <span className={`context-chip context-${statusTone(market.availability.player_status)}`}>
               {market.availability.player_status}
+              {market.availability.freshness_status !== "fresh" ? ` · ${market.availability.freshness_status}` : ""}
             </span>
           )}
         </div>
@@ -579,6 +610,12 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
             {risk}
           </span>
         ))}
+        {market.readiness?.reasons.slice(0, 2).map((reason) => (
+          <span key={reason} className="reason-risk">
+            {reason}
+          </span>
+        ))}
+        {market.game_context?.spread !== null && market.game_context?.spread !== undefined && <span>Spread {fmtNum(market.game_context.spread)}</span>}
         {market.game_context?.total !== null && market.game_context?.total !== undefined && <span>Total {fmtNum(market.game_context.total)}</span>}
       </div>
       <div className="offer-grid">
@@ -826,6 +863,13 @@ function PropPage() {
           <p className="note">{evidence?.formula ?? "Evidence packet unavailable."}</p>
         </Panel>
         <Panel title="Missing data" icon={ShieldCheck}>
+          {evidence?.readiness && (
+            <div className="readiness-callout">
+              <strong>{evidence.readiness.status.replace("_", " ")}</strong>
+              <span>Score {evidence.readiness.score}</span>
+              <FactList title="Readiness reasons" items={evidence.readiness.reasons} />
+            </div>
+          )}
           <FactList title="Warnings" items={evidence?.missing_data?.length ? evidence.missing_data : detail.missing_data} />
         </Panel>
       </section>
@@ -843,8 +887,12 @@ function PropPage() {
         <Panel title="Game environment" icon={Trophy}>
           <div className="stat-grid">
             <Stat label="Spread" value={fmtNum(evidence?.game_context?.spread)} />
+            <Stat label="Spread team" value={String(evidence?.game_context?.spread_team ?? "-")} compact />
             <Stat label="Total" value={fmtNum(evidence?.game_context?.total)} />
+            <Stat label="Home total" value={fmtNum(evidence?.game_context?.home_implied_total)} />
+            <Stat label="Away total" value={fmtNum(evidence?.game_context?.away_implied_total)} />
             <Stat label="Team total" value={fmtNum(evidence?.game_context?.team_implied_total)} />
+            <Stat label="Books" value={String(evidence?.game_context?.book_count ?? "-")} compact />
             <Stat label="Home/Away" value={String(evidence?.game_context?.home_away ?? "-")} compact />
           </div>
           <FactList title="Game notes" items={evidence?.game_context?.notes ?? []} />
@@ -1024,23 +1072,30 @@ function ResultsPage() {
 function SettingsPage() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
   const [matching, setMatching] = useState<MatchingStatus | null>(null);
+  const [matchingReview, setMatchingReview] = useState<MatchingReviewQueue | null>(null);
   const [audit, setAudit] = useState<ProjectionAudit | null>(null);
   const [injuries, setInjuries] = useState<InjuryStatusData | null>(null);
+  const [availabilityReview, setAvailabilityReview] = useState<AvailabilityReviewQueue | null>(null);
+  const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, matchingStatus, projectionAudit, injuryStatus] = await Promise.all([
+    const [settings, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue] = await Promise.all([
       api.settings(),
       api.matchingStatus(),
+      api.matchingReviewQueue(),
       api.projectionAudit(),
-      api.injuriesStatus()
+      api.injuriesStatus(),
+      api.injuriesReviewQueue()
     ]);
     setData(settings);
     setMatching(matchingStatus);
+    setMatchingReview(matchingQueue);
     setAudit(projectionAudit);
     setInjuries(injuryStatus);
+    setAvailabilityReview(availabilityQueue);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1057,6 +1112,18 @@ function SettingsPage() {
       setRefreshingStats(false);
     }
   }
+  async function refreshCurrentBoard() {
+    setRefreshingCurrent(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.refreshCurrentBoard());
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Current-board refresh failed");
+    } finally {
+      setRefreshingCurrent(false);
+    }
+  }
   async function refreshInjuries() {
     setRefreshingInjuries(true);
     setError(null);
@@ -1071,9 +1138,16 @@ function SettingsPage() {
   }
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
+  const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
+      <CurrentBoardReadiness
+        coverage={coverage}
+        nextRepairAction={asText(readiness.nextRepairAction, "Refresh current board and review readiness warnings.")}
+        onRefresh={refreshCurrentBoard}
+        refreshing={refreshingCurrent}
+      />
       <section className="metric-grid">
         <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
         <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail={`${matching?.manual_overrides ?? 0} manual overrides`} icon={Activity} />
@@ -1081,13 +1155,25 @@ function SettingsPage() {
         <Metric title="Injuries" value={String(injuries?.playersCovered ?? "-")} detail={`${injuries?.staleOrMissingCount ?? "-"} stale or missing`} icon={AlertTriangle} />
       </section>
       {coverage && <CoverageSection coverage={coverage} />}
-      {matching && <IdentityMatchingSection matching={matching} onChanged={load} />}
-      {injuries && <AvailabilitySection injuries={injuries} onChanged={load} onRefresh={refreshInjuries} refreshing={refreshingInjuries} />}
+      {matching && <IdentityMatchingSection matching={matching} reviewQueue={matchingReview} onChanged={load} />}
+      {injuries && (
+        <AvailabilitySection
+          injuries={injuries}
+          reviewQueue={availabilityReview}
+          onChanged={load}
+          onRefresh={refreshInjuries}
+          refreshing={refreshingInjuries}
+        />
+      )}
       <section className="panel">
         <div className="panel-heading">
           <Settings size={18} />
           <h2>Operations</h2>
-          <button className="ghost-button ml-auto" onClick={refreshStats} disabled={refreshingStats}>
+          <button className="ghost-button ml-auto" onClick={refreshCurrentBoard} disabled={refreshingCurrent}>
+            {refreshingCurrent ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>{refreshingCurrent ? "Checking" : "Refresh board + readiness"}</span>
+          </button>
+          <button className="ghost-button" onClick={refreshStats} disabled={refreshingStats}>
             {refreshingStats ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
             <span>{refreshingStats ? "Refreshing" : "Refresh ESPN stats"}</span>
           </button>
@@ -1108,6 +1194,46 @@ function SettingsPage() {
         </section>
       )}
     </div>
+  );
+}
+
+function CurrentBoardReadiness({
+  coverage,
+  nextRepairAction,
+  onRefresh,
+  refreshing
+}: {
+  coverage: Record<string, Record<string, unknown>> | undefined;
+  nextRepairAction: string;
+  onRefresh: () => Promise<void>;
+  refreshing: boolean;
+}) {
+  const sync = coverage?.sync ?? {};
+  const readiness = coverage?.readiness ?? {};
+  const identity = coverage?.identity ?? {};
+  const availability = coverage?.availability ?? {};
+  const game = coverage?.gameEnvironment ?? {};
+  return (
+    <section className="panel readiness-panel">
+      <div className="panel-heading">
+        <Gauge size={18} />
+        <h2>Current board readiness</h2>
+        <button className="primary-button ml-auto" onClick={onRefresh} disabled={refreshing}>
+          {refreshing ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+          <span>{refreshing ? "Refreshing" : "Refresh current board + check readiness"}</span>
+        </button>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Actionable" value={`${asNumber(readiness.actionable_markets)}/${asNumber(identity.total_markets)}`} compact />
+        <Stat label="Needs review" value={String(asNumber(readiness.needs_review_markets))} compact />
+        <Stat label="Limited" value={String(asNumber(readiness.limited_markets))} compact />
+        <Stat label="Sync tagged" value={`${asNumber(sync.props_with_sync_run_id)}/${asNumber(sync.latest_props)}`} compact />
+        <Stat label="Availability gaps" value={String(asNumber(availability.unknown_or_missing_markets) + asNumber(availability.stale_markets))} compact />
+        <Stat label="Game context gaps" value={String(asNumber(game.missing_spread_or_total_markets))} compact />
+      </div>
+      <div className="note">{nextRepairAction}</div>
+      {Boolean(sync.legacy_fallback_active) && <Alert tone="warning" text="Latest board is using legacy timestamp fallback because current rows are not sync-run tagged." />}
+    </section>
   );
 }
 
@@ -1135,7 +1261,15 @@ function CoverageSection({ coverage }: { coverage: Record<string, Record<string,
   );
 }
 
-function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingStatus; onChanged: () => Promise<void> }) {
+function IdentityMatchingSection({
+  matching,
+  reviewQueue,
+  onChanged
+}: {
+  matching: MatchingStatus;
+  reviewQueue: MatchingReviewQueue | null;
+  onChanged: () => Promise<void>;
+}) {
   const [selected, setSelected] = useState<Record<string, unknown> | null>(null);
   const [query, setQuery] = useState("");
   const [team, setTeam] = useState("");
@@ -1144,9 +1278,7 @@ function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingSt
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const rows: Array<Record<string, unknown>> = [
-    ...((matching.low_confidence ?? []).map((row) => ({ ...row, status: "low" }))),
-    ...((matching.unmatched ?? []).map((row) => ({ ...row, status: "unmatched" }))),
-    ...((matching.ambiguous ?? []).map((row) => ({ ...row, status: "ambiguous" }))),
+    ...((reviewQueue?.rows ?? []).map((row) => ({ ...row, status: row.status ?? "review" }))),
     ...((matching.manual_override_rows ?? []).map((row) => ({ ...row, status: "manual" })))
   ].slice(0, 80);
 
@@ -1202,6 +1334,22 @@ function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingSt
     }
   }
 
+  async function verifyRow(row: Record<string, unknown>) {
+    const propPlayerId = Number(row.prop_player_id ?? row.player_id);
+    if (!propPlayerId) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.verifyMatchingReview(propPlayerId);
+      setMessage("Identity verified.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Verification failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeOverride(row: Record<string, unknown>) {
     if (!row.id) return;
     setBusy(true);
@@ -1228,6 +1376,7 @@ function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingSt
         <Stat label="Players" value={String(matching.total_prop_players ?? 0)} compact />
         <Stat label="High" value={String(matching.high_confidence_matches ?? 0)} compact />
         <Stat label="Low" value={String(matching.low_confidence_matches ?? 0)} compact />
+        <Stat label="Safe verify" value={String(reviewQueue?.summary?.safe_to_verify ?? 0)} compact />
         <Stat label="Manual" value={String(matching.manual_overrides ?? 0)} compact />
       </div>
       <div className="settings-grid">
@@ -1249,10 +1398,15 @@ function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingSt
                     <strong>{asText(row.prop_player_name ?? row.player_name ?? row.current_prop_player_name)}</strong>
                     <span>{asText(row.prop_team ?? row.prop_team_name ?? row.matchup_hint, "")}</span>
                   </td>
-                  <td>{asText(row.matched_player_name ?? row.matched_to ?? row.current_stats_player_name)}</td>
-                  <td>{asText(row.match_method ?? row.reason ?? row.status)}</td>
-                  <td>{row.match_confidence === undefined ? asText(row.confidence) : fmtNum(Number(row.match_confidence), 2)}</td>
+                  <td>{asText((row.current_match as Record<string, unknown> | undefined)?.stats_player_name ?? row.matched_player_name ?? row.matched_to ?? row.current_stats_player_name)}</td>
+                  <td>{asText((row.current_match as Record<string, unknown> | undefined)?.match_method ?? row.match_method ?? row.reason ?? row.status)}</td>
                   <td>
+                    {row.match_confidence === undefined
+                      ? fmtNum(asNumber((row.current_match as Record<string, unknown> | undefined)?.match_confidence ?? row.confidence), 2)
+                      : fmtNum(Number(row.match_confidence), 2)}
+                  </td>
+                  <td>
+                    {Boolean(row.can_verify) && <button className="tiny-button" onClick={() => verifyRow(row)} disabled={busy}>Verify</button>}
                     <button className="tiny-button" onClick={() => choose(row)}>{row.status === "manual" ? "Edit" : "Fix"}</button>
                     {row.status === "manual" && <button className="tiny-button" onClick={() => removeOverride(row)}>Remove</button>}
                   </td>
@@ -1288,11 +1442,13 @@ function IdentityMatchingSection({ matching, onChanged }: { matching: MatchingSt
 
 function AvailabilitySection({
   injuries,
+  reviewQueue,
   onChanged,
   onRefresh,
   refreshing
 }: {
   injuries: InjuryStatusData;
+  reviewQueue: AvailabilityReviewQueue | null;
   onChanged: () => Promise<void>;
   onRefresh: () => Promise<void>;
   refreshing: boolean;
@@ -1351,6 +1507,25 @@ function AvailabilitySection({
     }
   }
 
+  async function quickStatus(row: Record<string, unknown>, status: string) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await api.createManualInjury({
+        player_name: asText(row.player_name),
+        team_name: asText(row.team_name, "") || null,
+        status,
+        note: `Marked ${status} from current-board availability review`
+      });
+      setMessage("Manual status saved.");
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Status save failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <section className="panel">
       <div className="panel-heading">
@@ -1364,6 +1539,7 @@ function AvailabilitySection({
       <div className="stat-grid readiness-grid">
         <Stat label="Covered" value={String(injuries.playersCovered ?? 0)} compact />
         <Stat label="Manual" value={String(injuries.manualStatuses ?? 0)} compact />
+        <Stat label="Review queue" value={String(reviewQueue?.summary?.needs_review ?? 0)} compact />
         <Stat label="Fresh" value={String(injuries.freshnessSummary?.fresh ?? 0)} compact />
         <Stat label="Stale/missing" value={String(injuries.staleOrMissingCount ?? 0)} compact />
       </div>
@@ -1387,6 +1563,39 @@ function AvailabilitySection({
           {message && <div className="form-message">{message}</div>}
         </div>
         <div className="mini-table-wrap">
+          <h3>Current-board review</h3>
+          <table className="mini-table settings-table">
+            <thead>
+              <tr>
+                <th>Player</th>
+                <th>Status</th>
+                <th>Markets</th>
+                <th>Quick actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(reviewQueue?.rows ?? []).slice(0, 60).map((row, index) => {
+                const availability = (row.availability as Record<string, unknown> | undefined) ?? {};
+                return (
+                  <tr key={`${row.prop_player_id}-${index}`}>
+                    <td>
+                      <strong>{asText(row.player_name)}</strong>
+                      <span>{asText(row.team_name ?? row.matchup_hint, "")}</span>
+                    </td>
+                    <td>{asText(availability.player_status)} · {asText(availability.freshness_status)}</td>
+                    <td>{asText(row.markets_affected)}</td>
+                    <td>
+                      {["available", "questionable", "doubtful", "out"].map((status) => (
+                        <button key={status} className="tiny-button" onClick={() => quickStatus(row, status)} disabled={busy}>{status}</button>
+                      ))}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {!(reviewQueue?.rows ?? []).length && <div className="empty-state">No current-board availability rows need review.</div>}
+          <h3>Stored statuses</h3>
           <table className="mini-table settings-table">
             <thead>
               <tr>

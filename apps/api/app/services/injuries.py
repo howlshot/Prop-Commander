@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config import get_settings
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
-from .entity_matching import ensure_player, ensure_team, find_player_match, normalize_name
+from .entity_matching import _latest_prop_player_rows, ensure_player, ensure_team, find_player_match, normalize_name
 from .queries_common import parse_datetime
 
 
@@ -449,4 +449,37 @@ def injuries_status() -> dict[str, Any]:
         "freshnessSummary": freshness_counts,
         "manualStatuses": (manual or {}).get("manual_statuses", 0),
         "currentStatuses": current,
+    }
+
+
+def availability_review_queue() -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for player in _latest_prop_player_rows():
+        player_id = int(player["prop_player_id"])
+        availability = latest_availability(player_id)
+        needs_review = (
+            availability.get("player_status") in {None, "unknown"}
+            or availability.get("freshness_status") in {"missing", "stale"}
+        )
+        row = {
+            "prop_player_id": player_id,
+            "player_name": player.get("prop_player_name"),
+            "team_name": player.get("prop_team_name"),
+            "matchup_hint": player.get("matchup_hint"),
+            "markets_affected": player.get("markets_affected"),
+            "prop_offer_count": player.get("prop_offer_count"),
+            "availability": availability,
+            "needs_review": needs_review,
+        }
+        if needs_review:
+            rows.append(row)
+    return {
+        "summary": {
+            "needs_review": len(rows),
+            "unknown_or_missing": sum(
+                1 for row in rows if (row["availability"] or {}).get("player_status") in {None, "unknown"}
+            ),
+            "stale": sum(1 for row in rows if (row["availability"] or {}).get("freshness_status") == "stale"),
+        },
+        "rows": rows,
     }

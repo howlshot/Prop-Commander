@@ -1,11 +1,13 @@
 import type {
   DashboardData,
+  AvailabilityReviewQueue,
   EvidencePacket,
   GroupedDashboardData,
   InjuryStatusData,
   ManualInjuryPayload,
   MatchingCandidate,
   MatchingOverridePayload,
+  MatchingReviewQueue,
   MatchingStatus,
   ProjectionAudit,
   PropDetail,
@@ -29,6 +31,7 @@ export const api = {
     request<DashboardData>(`/dashboard?include_secondary=${includeSecondary ? "true" : "false"}`),
   dashboardGrouped: (includeSecondary = false) =>
     request<GroupedDashboardData>(`/dashboard/grouped?include_secondary=${includeSecondary ? "true" : "false"}`),
+  refreshCurrentBoard: () => request<Record<string, unknown>>("/ops/refresh-current-board", { method: "POST" }),
   refreshToday: () => request<{ events_inserted: number; props_inserted: number }>("/refresh/today", { method: "POST" }),
   refreshStats: (days = 45) =>
     request<Record<string, unknown>>(`/stats/refresh/recent?days=${days}`, { method: "POST" }),
@@ -48,7 +51,14 @@ export const api = {
     request<Record<string, unknown>>(`/injuries/statuses/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   expireInjuryStatus: (id: string | number) =>
     request<Record<string, unknown>>(`/injuries/statuses/${id}/expire`, { method: "POST" }),
+  injuriesReviewQueue: () => request<AvailabilityReviewQueue>("/injuries/review-queue"),
   matchingStatus: () => request<MatchingStatus>("/matching/status"),
+  matchingReviewQueue: () => request<MatchingReviewQueue>("/matching/review-queue"),
+  verifyMatchingReview: (propPlayerId: string | number) =>
+    request<Record<string, unknown>>(`/matching/review/${propPlayerId}/verify`, {
+      method: "POST",
+      body: JSON.stringify({ verified_by: "settings" })
+    }),
   matchingCandidates: (name: string, team = "") =>
     request<{ candidates: MatchingCandidate[] }>(
       `/matching/candidates?name=${encodeURIComponent(name)}&team=${encodeURIComponent(team)}`

@@ -100,13 +100,26 @@ export type ContextChip = {
 
 export type GameContextBlock = {
   spread?: number | null;
+  spread_team?: string | null;
   total?: number | null;
+  home_implied_total?: number | null;
+  away_implied_total?: number | null;
   team_implied_total?: number | null;
   opponent_implied_total?: number | null;
+  book_count?: number | null;
+  source_updated_at?: string | null;
+  missing?: string[];
   home_away?: string | null;
   start_time?: string | null;
   market_freshness?: string | null;
   notes?: string[];
+};
+
+export type ReadinessBlock = {
+  status: "ready" | "limited" | "needs_review" | "unavailable" | string;
+  score: number;
+  reasons: string[];
+  actionable: boolean;
 };
 
 export type GroupedMarket = {
@@ -139,6 +152,7 @@ export type GroupedMarket = {
   availability?: AvailabilityBlock;
   context_chips?: ContextChip[];
   game_context?: GameContextBlock;
+  readiness?: ReadinessBlock;
   offers: GroupedOffer[];
 };
 
@@ -168,6 +182,7 @@ export type GroupedDashboardData = {
   matchups: MatchupSummary[];
   markets: GroupedMarket[];
   top_edges: GroupedMarket[];
+  edges_needing_review?: GroupedMarket[];
   top_passes: GroupedMarket[];
   summary: {
     games: number;
@@ -178,6 +193,10 @@ export type GroupedDashboardData = {
     unmatched_players: number;
     low_confidence_matches: number;
     manual_override_matches?: number;
+    ready_markets?: number;
+    limited_markets?: number;
+    needs_review_markets?: number;
+    unavailable_markets?: number;
   };
   marketMode: "major" | "all";
   alerts: Array<{ level: string; message: string }>;
@@ -250,6 +269,7 @@ export type EvidencePacket = {
   teammate_context?: Record<string, unknown>;
   opponent_context?: Record<string, unknown>;
   game_context?: GameContextBlock;
+  readiness?: ReadinessBlock;
   context_adjustments?: Record<string, unknown>;
   drivers: string[];
   risks: string[];
@@ -282,6 +302,12 @@ export type MatchingStatus = {
   ambiguous?: Array<Record<string, unknown>>;
   low_confidence: Array<Record<string, unknown>>;
   manual_override_rows?: Array<Record<string, unknown>>;
+};
+
+export type MatchingReviewQueue = {
+  summary: Record<string, number>;
+  rows: Array<Record<string, unknown>>;
+  all_rows?: Array<Record<string, unknown>>;
 };
 
 export type MatchingCandidate = {
@@ -343,6 +369,11 @@ export type InjuryStatusData = {
   freshnessSummary?: Record<string, number>;
   manualStatuses?: number;
   currentStatuses?: InjuryStatusRow[];
+};
+
+export type AvailabilityReviewQueue = {
+  summary: Record<string, number>;
+  rows: Array<Record<string, unknown>>;
 };
 
 export type ProjectionAudit = {

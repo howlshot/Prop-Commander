@@ -1,6 +1,6 @@
 # Prop Commander
 
-Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed projections, identity matching, availability context, grouped prop review, and grading.
+Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed projections, identity matching, availability context, game-market context, grouped prop review, readiness checks, and grading.
 
 ## Architecture
 
@@ -45,33 +45,41 @@ pnpm dev:bridge
 
 ## Operating Workflow
 
-1. Refresh Odds data:
+1. Refresh the current board and readiness state:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board
+```
+
+This runs the current Odds refresh, checks ESPN stat freshness, reconciles games, attempts injury refresh, and returns current-board readiness metrics. Odds refresh is the critical step; ESPN and injury provider failures return warnings so the board remains usable.
+
+2. If you need separate manual steps, refresh Odds data:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/refresh/today
 ```
 
-2. Refresh ESPN stat history:
+3. Refresh ESPN stat history:
 
 ```bash
 curl -X POST 'http://127.0.0.1:8000/api/stats/refresh/recent?days=45'
 ```
 
-3. Reconcile Odds games to ESPN games:
+4. Reconcile Odds games to ESPN games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/games/reconcile
 ```
 
-4. Refresh injuries:
+5. Refresh injuries:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/refresh
 ```
 
-5. Open Settings, review identity matching, add manual overrides for low-confidence matches, review availability, and add manual player statuses when needed.
-6. Review the grouped dashboard.
-7. Grade final games:
+6. Open Settings, use Current Board Readiness, verify safe identity rows, add manual overrides for unsafe matches, review availability, and add manual player statuses when needed.
+7. Review the grouped dashboard. Top Edges are actionability-gated; blocked edges appear under Edges Needing Review.
+8. Grade final games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
@@ -82,6 +90,7 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/health`
 - `GET /api/dashboard`
 - `GET /api/dashboard/grouped`
+- `POST /api/ops/refresh-current-board`
 - `POST /api/refresh/today`
 - `POST /api/refresh/game/{game_id}`
 - `POST /api/stats/refresh/recent`
@@ -96,14 +105,19 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `POST /api/results/grade-final-games`
 - `GET /api/settings/status`
 - `GET /api/projections/audit`
+- `GET /api/matching/review-queue`
+- `POST /api/matching/review/{prop_player_id}/verify`
+- `GET /api/injuries/review-queue`
 
 ## Identity Matching
 
-Settings includes an Identity Matching section for low-confidence, unmatched, ambiguous, and manual rows.
+Settings includes an Identity Matching section for low-confidence, unmatched, ambiguous, and manual rows. v0.3.2 adds a current-board review queue with one row per affected prop player, plus a safe Verify action for exact unique ESPN/stat candidates with logs.
 
 Endpoints:
 
 - `GET /api/matching/status`
+- `GET /api/matching/review-queue`
+- `POST /api/matching/review/{prop_player_id}/verify`
 - `GET /api/matching/candidates?name={name}&team={team}`
 - `POST /api/matching/overrides`
 - `PUT /api/matching/overrides/{id}`
@@ -111,22 +125,38 @@ Endpoints:
 - `POST /api/matching/rebuild`
 - `POST /api/matching/override` compatibility alias
 
-Manual overrides set match method to `manual_override`, confidence to `1.0`, and verified to `true`.
+Manual overrides and safe verified rows set confidence to `1.0` and verified to `true`.
 
 ## Injury And Availability
 
-The official injury parser is conservative. Use manual status entry in Settings when the parser misses a player or when status needs immediate correction.
+The official injury parser is conservative. Use the Settings Availability Review queue when current-board players are unknown, missing, or stale. Manual status entry is the reliable fallback when the parser misses a player or when status needs immediate correction.
 
 Endpoints:
 
 - `POST /api/injuries/refresh`
 - `POST /api/injuries/manual`
 - `GET /api/injuries/status`
+- `GET /api/injuries/review-queue`
 - `GET /api/injuries/reports/{id}/raw`
 - `PUT /api/injuries/statuses/{id}`
 - `POST /api/injuries/statuses/{id}/expire`
 
 Manual statuses default to stale after 24 hours unless `expires_at` or `report_date` is provided.
+
+## Current-Board Readiness
+
+Grouped dashboard markets and prop evidence include a readiness block:
+
+- `ready`: high-confidence identity, player-history projection, known/fresh availability, and no major context gaps.
+- `limited`: projection is usable but has warnings such as stale/unknown availability, low sample size, or missing spread/total.
+- `needs_review`: identity is low-confidence/ambiguous/unmatched or matched logs are missing.
+- `unavailable`: player is out or inactive.
+
+The board keeps model labels visible but gates actionability. A `PLAY` can appear as “needs review” until identity, logs, availability, and game context are repaired.
+
+## Game Odds Context
+
+The Odds API refresh now requests player props separately from game markets (`h2h`, `spreads`, `totals`). Game odds rows are stored with sync tags when available. Game context normalizes spread as the home-team spread, computes representative spread/total from latest sportsbook rows, and exposes home/away/team/opponent implied totals when sign conventions are clear.
 
 ## Testing
 

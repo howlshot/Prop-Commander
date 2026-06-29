@@ -12,6 +12,7 @@ from .entity_matching import match_provenance
 from .injuries import injuries_status
 from .player_splits import player_logs
 from .prop_context import prop_context
+from .readiness import market_readiness
 from .stat_math import prop_type_to_stat_key
 
 
@@ -54,6 +55,25 @@ def _metadata(sync: dict[str, Any] | None) -> dict[str, Any]:
     if not sync:
         return {}
     return _loads(sync.get("metadata_json"), {})
+
+
+def _next_repair_action(coverage: dict[str, Any]) -> str:
+    sync = coverage.get("sync") or {}
+    identity = coverage.get("identity") or {}
+    availability = coverage.get("availability") or {}
+    game = coverage.get("gameEnvironment") or {}
+    readiness = coverage.get("readiness") or {}
+    if sync.get("legacy_fallback_active"):
+        return "Run a fresh odds refresh to sync-tag the current board."
+    if int(identity.get("low_confidence_markets") or 0) or int(identity.get("unmatched_markets") or 0):
+        return "Review identity matches for current-board players."
+    if int(availability.get("unknown_or_missing_markets") or 0) or int(availability.get("stale_markets") or 0):
+        return "Add or refresh current-board availability statuses."
+    if int(game.get("missing_spread_or_total_markets") or 0):
+        return "Refresh game odds context or confirm spread/total coverage is unavailable."
+    if int(readiness.get("actionable_markets") or 0):
+        return "Current board is ready for watchlist and line-movement work."
+    return "Refresh current board and review readiness warnings."
 
 
 def _app_timezone() -> ZoneInfo:
@@ -117,6 +137,10 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "coverageNote": "Context is team-level and only uses stored ESPN/odds data.",
         },
         "coverage": coverage,
+        "currentBoardReadiness": {
+            "coverage": coverage,
+            "nextRepairAction": _next_repair_action(coverage),
+        },
         "database": {"connected": True},
         "bridge": bridge_status,
     }
@@ -357,6 +381,12 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
     best_offer = offers[0]
     projection_summary = best_offer["projection"]
     context = prop_context(first)
+    readiness = market_readiness(
+        match=match,
+        availability=context.get("availability"),
+        projection=projection_summary,
+        game_context=context.get("game_context"),
+    )
     return {
         "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
         "game_id": first.get("game_id"),
@@ -392,6 +422,7 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         "opponent_context": context.get("opponent_context"),
         "context_chips": context.get("context_chips", []),
         "game_context": context.get("game_context"),
+        "readiness": readiness,
         "offers": offers,
     }
 
@@ -449,6 +480,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         matchup["top_edge_count"] += 1 if label in {"PLAY", "LEAN"} else 0
         matchup["pass_count"] += 1 if label == "PASS" else 0
         matchup["model_ready_count"] += 1 if market["projection_summary"].get("model_version") else 0
+        matchup["actionable_count"] = matchup.get("actionable_count", 0) + (1 if market["readiness"].get("actionable") else 0)
         matchup["low_confidence_match_count"] += 1 if market["match"].get("is_low_confidence") else 0
 
     model_counts: dict[str, int] = {}
@@ -456,7 +488,9 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         model = market["projection_summary"].get("model_version") or "unknown"
         model_counts[model] = model_counts.get(model, 0) + 1
 
-    top_edges = [market for market in markets if market["best_offer"].get("recommendation") in {"PLAY", "LEAN"}][:8]
+    edge_markets = [market for market in markets if market["best_offer"].get("recommendation") in {"PLAY", "LEAN"}]
+    top_edges = [market for market in edge_markets if market.get("readiness", {}).get("actionable")][:8]
+    edges_needing_review = [market for market in edge_markets if not market.get("readiness", {}).get("actionable")][:8]
     top_passes = [market for market in markets if market["best_offer"].get("recommendation") == "PASS"][:8]
     unmatched_players = {
         int(market["player_id"])
@@ -471,6 +505,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "matchups": list(matchup_map.values()),
         "markets": markets,
         "top_edges": top_edges,
+        "edges_needing_review": edges_needing_review,
         "top_passes": top_passes,
         "summary": {
             "games": len(board["games"]),
@@ -481,6 +516,10 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "unmatched_players": len(unmatched_players),
             "low_confidence_matches": low_confidence,
             "manual_override_matches": sum(1 for market in markets if market["match"].get("match_method") == "manual_override"),
+            "ready_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "ready"),
+            "limited_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "limited"),
+            "needs_review_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "needs_review"),
+            "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
         },
         "marketMode": board["marketMode"],
         "alerts": board["alerts"],
@@ -543,6 +582,13 @@ def model_readiness_coverage() -> dict[str, Any]:
         "opponentContext": opponent,
         "gameEnvironment": game_context,
         "sync": sync_tagging,
+        "readiness": {
+            "ready_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "ready"),
+            "limited_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "limited"),
+            "needs_review_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "needs_review"),
+            "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
+            "actionable_markets": sum(1 for market in markets if market.get("readiness", {}).get("actionable")),
+        },
     }
 
 
@@ -746,6 +792,19 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
     stat_key = (evidence.get("rates") or {}).get("stat_key") or prop_type_to_stat_key(str(detail.get("prop_type")))
     logs = evidence.get("recent_logs") or player_logs(int(detail["player_id"]), limit=10)
     provenance = match_provenance(int(detail["player_id"]))
+    availability = evidence.get("availability") or context.get("availability")
+    game_context_block = evidence.get("game_context") or context.get("game_context")
+    readiness = market_readiness(
+        match={
+            "matched": provenance.get("matched"),
+            "is_low_confidence": bool(provenance.get("matched")) and float(provenance.get("match_confidence") or 0) < 0.85,
+            "match_confidence": provenance.get("match_confidence"),
+            "logs_sample_size": provenance.get("logs_sample_size"),
+        },
+        availability=availability,
+        projection=projection,
+        game_context=game_context_block,
+    )
     return {
         "player": {
             "id": detail.get("player_id"),
@@ -785,11 +844,12 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         },
         "recent_logs": logs,
         "match_provenance": provenance,
-        "availability": evidence.get("availability") or context.get("availability"),
+        "availability": availability,
         "teammate_context": evidence.get("teammate_context") or context.get("teammate_context"),
         "opponent_context": evidence.get("opponent_context") or context.get("opponent_context"),
-        "game_context": evidence.get("game_context") or context.get("game_context"),
+        "game_context": game_context_block,
         "context_adjustments": evidence.get("context_adjustments") or context.get("context_adjustments"),
+        "readiness": readiness,
         "drivers": detail.get("drivers") or [],
         "risks": detail.get("risks") or [],
         "missing_data": detail.get("missing_data") or [],

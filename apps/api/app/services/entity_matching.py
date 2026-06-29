@@ -331,6 +331,179 @@ def matching_candidates(name: str | None = None, team: str | None = None, limit:
     return rows
 
 
+def _latest_prop_player_rows() -> list[dict[str, Any]]:
+    with connect() as conn:
+        sync = conn.execute(
+            "SELECT * FROM source_sync_runs WHERE source = 'the_odds_api' AND status = 'success' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        clauses: list[str] = []
+        params: list[Any] = []
+        if sync:
+            has_sync_rows = conn.execute(
+                "SELECT 1 FROM player_prop_snapshots WHERE sync_run_id = ? LIMIT 1",
+                (sync["id"],),
+            ).fetchone()
+            if has_sync_rows:
+                clauses.append("pps.sync_run_id = ?")
+                params.append(sync["id"])
+            else:
+                clauses.append("pps.ingested_at >= ?")
+                params.append(sync["started_at"])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT
+                  p.id AS prop_player_id,
+                  p.name AS prop_player_name,
+                  p.normalized_name,
+                  t.name AS prop_team_name,
+                  COUNT(pps.id) AS prop_offer_count,
+                  COUNT(DISTINCT pps.prop_type) AS markets_affected,
+                  MAX(g.home_team || ' vs ' || g.away_team) AS matchup_hint
+                FROM player_prop_snapshots pps
+                JOIN players p ON p.id = pps.player_id
+                LEFT JOIN teams t ON t.id = p.team_id
+                LEFT JOIN games g ON g.id = pps.game_id
+                {where}
+                GROUP BY p.id, p.name, p.normalized_name, t.name
+                ORDER BY p.name
+                """,
+                params,
+            ).fetchall()
+        )
+
+
+def _exact_logged_candidates(prop_player_name: str, prop_team_name: str | None = None) -> list[dict[str, Any]]:
+    normalized = normalize_name(prop_player_name)
+    team_normalized = normalize_name(prop_team_name)
+    filters = ["p.normalized_name = ?", "pgl.id IS NOT NULL"]
+    params: list[Any] = [normalized]
+    if team_normalized:
+        filters.append("COALESCE(t.normalized_name, '') = ?")
+        params.append(team_normalized)
+    with connect() as conn:
+        return rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT
+                  p.id AS stats_player_id,
+                  p.name AS stats_player_name,
+                  p.source_id AS stats_source_id,
+                  t.name AS team_name,
+                  COUNT(pgl.id) AS logs_sample_size,
+                  MAX(pgl.source_player_id) AS latest_source_player_id,
+                  MAX(pgl.game_date) AS latest_game_date
+                FROM players p
+                JOIN player_game_logs pgl ON pgl.player_id = p.id
+                LEFT JOIN teams t ON t.id = p.team_id
+                WHERE {' AND '.join(filters)}
+                GROUP BY p.id, p.name, p.source_id, t.name
+                ORDER BY logs_sample_size DESC, p.name
+                """,
+                params,
+            ).fetchall()
+        )
+
+
+def _stats_player_override_collision(prop_player_id: int, stats_player_id: int | None) -> bool:
+    if stats_player_id is None:
+        return False
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT 1
+            FROM identity_overrides
+            WHERE active = 1
+              AND stats_player_id = ?
+              AND COALESCE(prop_player_id, -1) != ?
+            LIMIT 1
+            """,
+            (stats_player_id, prop_player_id),
+        ).fetchone()
+    return row is not None
+
+
+def identity_review_queue() -> dict[str, Any]:
+    rows: list[dict[str, Any]] = []
+    for player in _latest_prop_player_rows():
+        prop_player_id = int(player["prop_player_id"])
+        provenance = match_provenance(prop_player_id)
+        exact_candidates = _exact_logged_candidates(str(player["prop_player_name"]), player.get("prop_team_name"))
+        if not exact_candidates and not player.get("prop_team_name"):
+            exact_candidates = _exact_logged_candidates(str(player["prop_player_name"]))
+        best_candidate = exact_candidates[0] if exact_candidates else None
+        collision = _stats_player_override_collision(prop_player_id, (best_candidate or {}).get("stats_player_id"))
+        can_verify = bool(best_candidate) and len(exact_candidates) == 1 and not collision and int(best_candidate["logs_sample_size"] or 0) > 0
+        if provenance.get("match_method") in {"source_id", "manual_override"} and float(provenance.get("match_confidence") or 0) >= 1:
+            status = "verified"
+        elif provenance.get("match_method") == "ambiguous":
+            status = "ambiguous"
+        elif not provenance.get("matched"):
+            status = "unmatched"
+        elif float(provenance.get("match_confidence") or 0) < 0.85:
+            status = "low_confidence"
+        else:
+            status = "reviewed"
+        rows.append(
+            {
+                **player,
+                "status": status,
+                "current_match": {
+                    "matched": provenance.get("matched"),
+                    "match_method": provenance.get("match_method"),
+                    "match_confidence": provenance.get("match_confidence"),
+                    "stats_player_id": provenance.get("stats_player_id"),
+                    "stats_player_name": provenance.get("stats_player_name"),
+                    "stats_source_player_id": provenance.get("stats_source_player_id"),
+                    "logs_sample_size": provenance.get("logs_sample_size") or 0,
+                },
+                "best_candidate": best_candidate,
+                "candidate_count": len(exact_candidates),
+                "can_verify": can_verify,
+                "verification_reason": "safe_unique_logged_candidate"
+                if can_verify
+                else "collision"
+                if collision
+                else "requires_manual_review",
+            }
+        )
+    actionable = [row for row in rows if row["status"] in {"low_confidence", "unmatched", "ambiguous"}]
+    return {
+        "summary": {
+            "total_current_board_players": len(rows),
+            "needs_review": len(actionable),
+            "safe_to_verify": sum(1 for row in actionable if row.get("can_verify")),
+            "verified": sum(1 for row in rows if row.get("status") == "verified"),
+        },
+        "rows": actionable,
+        "all_rows": rows,
+    }
+
+
+def verify_identity_review(prop_player_id: int, verified_by: str | None = "settings") -> dict[str, Any]:
+    queue = identity_review_queue()
+    row = next((item for item in queue["all_rows"] if int(item["prop_player_id"]) == prop_player_id), None)
+    if row is None:
+        raise ValueError("Prop player is not on the current board.")
+    if not row.get("can_verify"):
+        raise ValueError(f"Identity row is not safe to verify: {row.get('verification_reason')}.")
+    candidate = row.get("best_candidate") or {}
+    stats_source_id = candidate.get("stats_source_id") or candidate.get("latest_source_player_id")
+    if not stats_source_id:
+        raise ValueError("Candidate is missing a source player ID.")
+    return create_identity_override(
+        prop_player_id=prop_player_id,
+        prop_player_name=str(row.get("prop_player_name") or ""),
+        prop_team_name=row.get("prop_team_name"),
+        stats_source_id=str(stats_source_id),
+        stats_player_id=int(candidate["stats_player_id"]),
+        stats_player_name=candidate.get("stats_player_name"),
+        verified_by=verified_by,
+        notes="manual_verified_unique_name",
+    )
+
+
 def list_identity_overrides(active_only: bool = True) -> list[dict[str, Any]]:
     clause = "WHERE io.active = 1" if active_only else ""
     with connect() as conn:

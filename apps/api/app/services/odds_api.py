@@ -16,6 +16,7 @@ from .projections import distribution_stub, project_prop
 
 
 SOURCE = "the_odds_api"
+GAME_MARKETS = ("h2h", "spreads", "totals")
 
 
 def _now() -> str:
@@ -330,6 +331,50 @@ def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int, sync_ru
     return inserted
 
 
+def _normalize_game_odds(payload: dict[str, Any], raw_response_id: int, sync_run_id: int | None = None) -> int:
+    event = {
+        "id": payload["id"],
+        "commence_time": payload.get("commence_time"),
+        "home_team": payload.get("home_team"),
+        "away_team": payload.get("away_team"),
+    }
+    game_id = _upsert_game(event)
+    inserted = 0
+    for bookmaker in payload.get("bookmakers", []):
+        bookmaker_id = _upsert_bookmaker(bookmaker)
+        for market in bookmaker.get("markets", []):
+            market_key = market.get("key")
+            if market_key not in GAME_MARKETS:
+                continue
+            for outcome in market.get("outcomes", []):
+                outcome_name = outcome.get("name")
+                if not outcome_name:
+                    continue
+                with connect() as conn:
+                    conn.execute(
+                        """
+                        INSERT INTO game_odds_snapshots(
+                          game_id, bookmaker_id, market_key, outcome_name, price, point,
+                          source_updated_at, raw_response_id, sync_run_id
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            game_id,
+                            bookmaker_id,
+                            market_key,
+                            outcome_name,
+                            outcome.get("price"),
+                            outcome.get("point"),
+                            market.get("last_update"),
+                            raw_response_id,
+                            sync_run_id,
+                        ),
+                    )
+                inserted += 1
+    return inserted
+
+
 async def refresh_today() -> dict[str, Any]:
     settings = get_settings()
     if not settings.has_odds_key:
@@ -339,6 +384,7 @@ async def refresh_today() -> dict[str, Any]:
     sync_run_id = _insert_sync_run("today")
     events_inserted = 0
     props_inserted = 0
+    game_odds_inserted = 0
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             events_params = {"apiKey": settings.odds_api_key, "dateFormat": "iso"}
@@ -368,17 +414,37 @@ async def refresh_today() -> dict[str, Any]:
                 response.raise_for_status()
                 props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
 
+                game_odds_params = {
+                    "apiKey": settings.odds_api_key,
+                    "regions": "us",
+                    "markets": ",".join(GAME_MARKETS),
+                    "oddsFormat": "american",
+                    "dateFormat": "iso",
+                }
+                game_odds_response = await client.get(odds_url, params=game_odds_params)
+                game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
+                if game_odds_response.status_code == 422:
+                    continue
+                game_odds_response.raise_for_status()
+                game_odds_inserted += _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
+
         reconciliation = reconcile_games()
         _finish_sync_run(
             sync_run_id,
             "success",
-            f"Pulled {events_inserted} events and {props_inserted} prop snapshots.",
-            {"events_inserted": events_inserted, "props_inserted": props_inserted, "reconciliation": reconciliation},
+            f"Pulled {events_inserted} events, {props_inserted} prop snapshots, and {game_odds_inserted} game odds rows.",
+            {
+                "events_inserted": events_inserted,
+                "props_inserted": props_inserted,
+                "game_odds_inserted": game_odds_inserted,
+                "reconciliation": reconciliation,
+            },
         )
         return {
             "sync_run_id": sync_run_id,
             "events_inserted": events_inserted,
             "props_inserted": props_inserted,
+            "game_odds_inserted": game_odds_inserted,
             "reconciliation": reconciliation,
         }
     except Exception as exc:
@@ -412,14 +478,34 @@ async def refresh_game(game_id: int) -> dict[str, Any]:
             raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
             response.raise_for_status()
             props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
+            game_odds_response = await client.get(
+                odds_url,
+                params={
+                    "apiKey": settings.odds_api_key,
+                    "regions": "us",
+                    "markets": ",".join(GAME_MARKETS),
+                    "oddsFormat": "american",
+                    "dateFormat": "iso",
+                },
+            )
+            game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
+            game_odds_inserted = 0
+            if game_odds_response.status_code != 422:
+                game_odds_response.raise_for_status()
+                game_odds_inserted = _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
         reconciliation = reconcile_games()
         _finish_sync_run(
             sync_run_id,
             "success",
-            f"Pulled {props_inserted} prop snapshots.",
-            {"props_inserted": props_inserted, "reconciliation": reconciliation},
+            f"Pulled {props_inserted} prop snapshots and {game_odds_inserted} game odds rows.",
+            {"props_inserted": props_inserted, "game_odds_inserted": game_odds_inserted, "reconciliation": reconciliation},
         )
-        return {"sync_run_id": sync_run_id, "props_inserted": props_inserted, "reconciliation": reconciliation}
+        return {
+            "sync_run_id": sync_run_id,
+            "props_inserted": props_inserted,
+            "game_odds_inserted": game_odds_inserted,
+            "reconciliation": reconciliation,
+        }
     except Exception as exc:
         _finish_sync_run(sync_run_id, "failed", str(exc))
         raise

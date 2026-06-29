@@ -12,15 +12,18 @@ from ..services.ai_bridge import analyze_prop, bridge_status
 from ..services.entity_matching import (
     create_identity_override,
     delete_identity_override,
+    identity_review_queue,
     matching_candidates,
     matching_status,
     unmatched_prop_players,
     update_identity_override,
+    verify_identity_review,
 )
 from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
 from ..services.injuries import (
+    availability_review_queue,
     expire_status_snapshot,
     injuries_status,
     injury_report_raw,
@@ -29,6 +32,7 @@ from ..services.injuries import (
     update_status_snapshot,
 )
 from ..services.odds_api import refresh_game, refresh_today
+from ..services.ops import refresh_current_board
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
@@ -116,6 +120,10 @@ class ManualInjuryUpdateIn(BaseModel):
     expired_at: str | None = None
 
 
+class VerifyIdentityIn(BaseModel):
+    verified_by: str | None = "settings"
+
+
 @router.get("/health")
 async def health() -> dict[str, Any]:
     return {"ok": True, "service": "prop-commander-api"}
@@ -129,6 +137,11 @@ async def get_dashboard(include_secondary: bool = Query(False)) -> dict[str, Any
 @router.get("/dashboard/grouped")
 async def get_dashboard_grouped(include_secondary: bool = Query(False)) -> dict[str, Any]:
     return dashboard_grouped(include_secondary=include_secondary)
+
+
+@router.post("/ops/refresh-current-board")
+async def post_refresh_current_board() -> dict[str, Any]:
+    return await refresh_current_board()
 
 
 @router.post("/refresh/today")
@@ -370,6 +383,19 @@ async def get_matching_candidates(
     return {"candidates": matching_candidates(name=name, team=team, limit=limit)}
 
 
+@router.get("/matching/review-queue")
+async def get_matching_review_queue() -> dict[str, Any]:
+    return identity_review_queue()
+
+
+@router.post("/matching/review/{prop_player_id}/verify")
+async def post_matching_review_verify(prop_player_id: int, payload: VerifyIdentityIn | None = None) -> dict[str, Any]:
+    try:
+        return verify_identity_review(prop_player_id, verified_by=(payload.verified_by if payload else "settings"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.post("/matching/overrides")
 async def post_matching_overrides(payload: MatchingOverrideIn) -> dict[str, Any]:
     return await post_matching_override(payload)
@@ -409,6 +435,11 @@ async def post_injuries_manual(payload: ManualInjuryIn) -> dict[str, Any]:
 @router.get("/injuries/status")
 async def get_injuries_status() -> dict[str, Any]:
     return injuries_status()
+
+
+@router.get("/injuries/review-queue")
+async def get_injuries_review_queue() -> dict[str, Any]:
+    return availability_review_queue()
 
 
 @router.get("/injuries/reports/{report_id}/raw")

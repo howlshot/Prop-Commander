@@ -160,6 +160,12 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         _add_column(conn, "player_prop_snapshots", definition)
 
     for definition in (
+        "raw_response_id INTEGER",
+        "sync_run_id INTEGER",
+    ):
+        _add_column(conn, "game_odds_snapshots", definition)
+
+    for definition in (
         "projected_median REAL",
         "fair_line REAL",
         "created_at TEXT",
@@ -307,6 +313,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_players_normalized_name ON players(normalized_name);
         CREATE INDEX IF NOT EXISTS idx_teams_source ON teams(source, source_id);
         CREATE INDEX IF NOT EXISTS idx_player_prop_snapshots_sync_run ON player_prop_snapshots(sync_run_id);
+        CREATE INDEX IF NOT EXISTS idx_game_odds_snapshots_game_market ON game_odds_snapshots(game_id, market_key);
+        CREATE INDEX IF NOT EXISTS idx_game_odds_snapshots_sync_run ON game_odds_snapshots(sync_run_id);
         CREATE INDEX IF NOT EXISTS idx_game_source_links_odds ON game_source_links(odds_game_id);
         CREATE INDEX IF NOT EXISTS idx_game_source_links_espn ON game_source_links(espn_game_id);
         CREATE INDEX IF NOT EXISTS idx_identity_overrides_prop_player ON identity_overrides(prop_player_id);
@@ -434,9 +442,13 @@ CREATE TABLE IF NOT EXISTS game_odds_snapshots (
   price INTEGER,
   point REAL,
   source_updated_at TEXT,
+  raw_response_id INTEGER,
+  sync_run_id INTEGER,
   ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(game_id) REFERENCES games(id),
-  FOREIGN KEY(bookmaker_id) REFERENCES bookmakers(id)
+  FOREIGN KEY(bookmaker_id) REFERENCES bookmakers(id),
+  FOREIGN KEY(raw_response_id) REFERENCES raw_api_responses(id),
+  FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id)
 );
 
 CREATE TABLE IF NOT EXISTS player_prop_markets (
