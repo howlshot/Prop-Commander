@@ -92,12 +92,12 @@ input {
 
 .layout-grid,
 .detail-grid {
-  @apply grid gap-4 lg:grid-cols-2;
+  @apply grid min-w-0 gap-4 lg:grid-cols-2;
 }
 
 .panel,
 .board-shell {
-  @apply rounded-lg border border-white/10 bg-command-panel p-4;
+  @apply min-w-0 rounded-lg border border-white/10 bg-command-panel p-4;
 }
 
 .panel-heading,
@@ -267,6 +267,22 @@ input {
 
 .reason-row .reason-risk {
   @apply border-command-amber/30 bg-command-amber/10 text-command-amber;
+}
+
+.context-chip {
+  @apply inline-flex items-center rounded-md border px-2 py-1 text-xs font-black;
+}
+
+.context-info {
+  @apply border-command-cyan/30 bg-command-cyan/10 text-command-cyan;
+}
+
+.context-warning {
+  @apply border-command-amber/30 bg-command-amber/10 text-command-amber;
+}
+
+.context-danger {
+  @apply border-command-pink/30 bg-command-pink/10 text-command-pink;
 }
 
 .offer-grid {
@@ -443,7 +459,7 @@ tbody tr {
 }
 
 .fact-list p {
-  @apply mb-2 rounded-md border border-white/10 bg-white/[0.035] p-3 text-sm text-white/70 last:mb-0;
+  @apply mb-2 break-words rounded-md border border-white/10 bg-white/[0.035] p-3 text-sm text-white/70 last:mb-0;
 }
 
 .ai-block {
@@ -487,7 +503,11 @@ tbody tr {
 }
 
 .status-json {
-  @apply max-h-[70vh] overflow-auto rounded-md border border-white/10 bg-black/30 p-4 text-xs text-command-cyan;
+  @apply max-h-[70vh] max-w-full overflow-auto whitespace-pre-wrap break-words rounded-md border border-white/10 bg-black/30 p-4 text-xs text-command-cyan;
+}
+
+.compact-json {
+  @apply mt-3 max-h-72;
 }
 
 @media (max-width: 640px) {

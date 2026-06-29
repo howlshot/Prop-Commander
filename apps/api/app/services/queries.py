@@ -9,7 +9,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
 from .entity_matching import match_provenance
+from .injuries import injuries_status
 from .player_splits import player_logs
+from .prop_context import prop_context
 from .stat_math import prop_type_to_stat_key
 
 
@@ -85,6 +87,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
     odds_sync = latest_sync("the_odds_api")
     stats_sync = latest_sync("espn")
     stats_metadata = _metadata(stats_sync)
+    injury_status = injuries_status()
     return {
         "oddsApi": {
             "configured": has_odds_key,
@@ -100,6 +103,17 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "lastStatus": stats_sync.get("status") if stats_sync else None,
             "gamesUpdated": stats_metadata.get("games_upserted"),
             "playerLogsUpdated": stats_metadata.get("logs_upserted"),
+        },
+        "injuries": {
+            "source": injury_status["source"],
+            "latestReport": injury_status["latestReport"],
+            "playersCovered": injury_status["playersCovered"],
+            "staleOrMissingCount": injury_status["staleOrMissingCount"],
+        },
+        "context": {
+            "opponentContext": "espn_player_logs",
+            "gameContext": "game_odds_snapshots",
+            "coverageNote": "Context is team-level and only uses stored ESPN/odds data.",
         },
         "database": {"connected": True},
         "bridge": bridge_status,
@@ -315,6 +329,7 @@ def _match_block(player_id: int) -> dict[str, Any]:
         "match_method": provenance.get("match_method"),
         "match_confidence": confidence,
         "is_low_confidence": bool(provenance.get("matched")) and confidence < 0.85,
+        "verified": provenance.get("verified", False),
         "stats_player_id": provenance.get("stats_player_id"),
         "stats_source_player_id": provenance.get("stats_source_player_id"),
         "logs_sample_size": provenance.get("logs_sample_size") or 0,
@@ -326,6 +341,7 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
     offers = sorted((_offer_from_prop(prop) for prop in props), key=_offer_sort_key, reverse=True)
     best_offer = offers[0]
     projection_summary = best_offer["projection"]
+    context = prop_context(first)
     return {
         "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
         "game_id": first.get("game_id"),
@@ -357,6 +373,9 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         },
         "projection_summary": projection_summary,
         "match": match,
+        "availability": context.get("availability"),
+        "context_chips": context.get("context_chips", []),
+        "game_context": context.get("game_context"),
         "offers": offers,
     }
 
@@ -635,6 +654,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         return None
 
     evidence = detail.get("evidence") or {}
+    context = prop_context(detail)
     projection = {
         "model_version": detail.get("model_version"),
         "projected_mean": detail.get("projected_mean"),
@@ -689,6 +709,11 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         },
         "recent_logs": logs,
         "match_provenance": provenance,
+        "availability": evidence.get("availability") or context.get("availability"),
+        "teammate_context": evidence.get("teammate_context") or context.get("teammate_context"),
+        "opponent_context": evidence.get("opponent_context") or context.get("opponent_context"),
+        "game_context": evidence.get("game_context") or context.get("game_context"),
+        "context_adjustments": evidence.get("context_adjustments") or context.get("context_adjustments"),
         "drivers": detail.get("drivers") or [],
         "risks": detail.get("risks") or [],
         "missing_data": detail.get("missing_data") or [],

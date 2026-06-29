@@ -11,6 +11,7 @@ from ..db import connect, json_dumps
 from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS
 from .entity_matching import normalize_name
 from .game_reconciliation import reconcile_games
+from .prop_context import prop_context
 from .projections import distribution_stub, project_prop
 
 
@@ -205,7 +206,9 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         snapshot = conn.execute("SELECT * FROM player_prop_snapshots WHERE id = ?", (prop_snapshot_id,)).fetchone()
         if snapshot is None:
             return
-        projection = project_prop(dict(snapshot))
+        snapshot_dict = dict(snapshot)
+        context = prop_context(snapshot_dict)
+        projection = project_prop(snapshot_dict, context=context)
         cur = conn.execute(
             """
             INSERT INTO prop_projections(

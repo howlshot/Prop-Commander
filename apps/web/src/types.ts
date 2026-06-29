@@ -80,6 +80,32 @@ export type GroupedOffer = {
   projection: GroupedOfferProjection;
 };
 
+export type AvailabilityBlock = {
+  player_status: string;
+  injury_description: string | null;
+  source: string | null;
+  fetched_at: string | null;
+  freshness_status: string;
+  confidence: number | null;
+  warnings: string[];
+};
+
+export type ContextChip = {
+  tone: "info" | "warning" | "danger" | string;
+  text: string;
+};
+
+export type GameContextBlock = {
+  spread?: number | null;
+  total?: number | null;
+  team_implied_total?: number | null;
+  opponent_implied_total?: number | null;
+  home_away?: string | null;
+  start_time?: string | null;
+  market_freshness?: string | null;
+  notes?: string[];
+};
+
 export type GroupedMarket = {
   group_id: string;
   game_id: number;
@@ -102,10 +128,14 @@ export type GroupedMarket = {
     match_method: string | null;
     match_confidence: number;
     is_low_confidence: boolean;
+    verified?: boolean;
     stats_player_id: number | null;
     stats_source_player_id: string | null;
     logs_sample_size: number;
   };
+  availability?: AvailabilityBlock;
+  context_chips?: ContextChip[];
+  game_context?: GameContextBlock;
   offers: GroupedOffer[];
 };
 
@@ -207,10 +237,16 @@ export type EvidencePacket = {
     matched: boolean;
     match_method: string;
     match_confidence: number;
+    verified?: boolean;
     stats_player_id: number | null;
     stats_source_player_id: string | null;
     logs_sample_size: number;
   };
+  availability?: AvailabilityBlock;
+  teammate_context?: Record<string, unknown>;
+  opponent_context?: Record<string, unknown>;
+  game_context?: GameContextBlock;
+  context_adjustments?: Record<string, unknown>;
   drivers: string[];
   risks: string[];
   missing_data: string[];

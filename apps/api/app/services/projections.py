@@ -122,11 +122,55 @@ def _recommendation(
     return "PASS", "NONE", "Projection is close to the line or confidence is too low."
 
 
+def _apply_context(
+    confidence: int,
+    label: str,
+    side: str,
+    quick_reason: str,
+    drivers: list[str],
+    risks: list[str],
+    missing_data: list[str],
+    evidence: dict[str, Any],
+    context: dict[str, Any] | None,
+) -> tuple[int, str, str, str, list[str], list[str], list[str], dict[str, Any]]:
+    if not context:
+        return confidence, label, side, quick_reason, drivers, risks, missing_data, evidence
+    adjustments = context.get("context_adjustments") or {}
+    availability = context.get("availability") or {}
+    status = availability.get("player_status")
+    adjusted_confidence = max(5, min(95, confidence + int(adjustments.get("confidence") or 0)))
+    next_drivers = [*drivers]
+    next_risks = [*risks]
+    next_missing = [*missing_data]
+    for note in adjustments.get("notes") or []:
+        if note not in next_drivers:
+            next_drivers.append(note)
+    for risk in adjustments.get("risks") or []:
+        if risk not in next_risks:
+            next_risks.append(risk)
+    if availability.get("freshness_status") in {"stale", "missing"}:
+        warning = f"Availability data is {availability.get('freshness_status')}."
+        if warning not in next_missing:
+            next_missing.append(warning)
+    next_label = label
+    next_side = side
+    next_reason = quick_reason
+    if status in {"out", "inactive"}:
+        next_label = "AVOID"
+        next_side = "NONE"
+        next_reason = "Player is unavailable; projection is not actionable."
+    elif status in {"questionable", "doubtful"} and label == "PLAY":
+        next_label = "LEAN"
+        next_reason = "Player-history edge is downgraded by unresolved availability."
+    evidence = {**evidence, **context, "context_adjustments": adjustments}
+    return adjusted_confidence, next_label, next_side, next_reason, next_drivers, next_risks, next_missing, evidence
+
+
 def _recent_logs_for_player(player_id: int) -> list[dict[str, Any]]:
     return player_logs(player_id, limit=20)
 
 
-def _project_with_history(snapshot: dict) -> ProjectionResult | None:
+def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
     if not snapshot.get("player_id"):
         return None
     player_id = int(snapshot["player_id"])
@@ -231,6 +275,17 @@ def _project_with_history(snapshot: dict) -> ProjectionResult | None:
         "recent_logs": logs[:10],
         "fantasy_scoring": FANTASY_SCORING_NOTE if stat_key == "fantasy_points" else None,
     }
+    confidence, label, side, quick_reason, drivers, risks, missing_data, evidence = _apply_context(
+        confidence,
+        label,
+        side,
+        quick_reason,
+        drivers,
+        risks,
+        missing_data,
+        evidence,
+        context,
+    )
     inputs_hash = hashlib.sha256(
         json.dumps(
             {
@@ -240,6 +295,7 @@ def _project_with_history(snapshot: dict) -> ProjectionResult | None:
                 "prop_type": prop_type,
                 "line": line,
                 "logs": [(log.get("source_game_id"), log.get("updated_at")) for log in logs[:10]],
+                "context": evidence.get("context_adjustments"),
             },
             sort_keys=True,
             default=str,
@@ -270,7 +326,7 @@ def _project_with_history(snapshot: dict) -> ProjectionResult | None:
     )
 
 
-def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None) -> ProjectionResult:
+def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None, context: dict[str, Any] | None = None) -> ProjectionResult:
     line = float(snapshot["line_value"])
     prop_type = snapshot["prop_type"]
     over_price = snapshot.get("over_price")
@@ -320,6 +376,17 @@ def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None) 
         "rates": {"season_per_min": None, "last_5_per_min": None, "last_10_per_min": None, "stat_key": stat_key},
         "recent_logs": [],
     }
+    confidence, label, side, quick_reason, drivers, risks, missing, evidence = _apply_context(
+        confidence,
+        label,
+        side,
+        quick_reason,
+        drivers,
+        risks,
+        missing,
+        evidence,
+        context,
+    )
     return ProjectionResult(
         projected_mean=round(projected_mean, 3),
         projected_median=round(projected_mean, 3),
@@ -341,11 +408,11 @@ def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None) 
     )
 
 
-def project_prop(snapshot: dict) -> ProjectionResult:
-    history = _project_with_history(snapshot)
+def project_prop(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult:
+    history = _project_with_history(snapshot, context=context)
     if history is not None:
         return history
-    return _fallback_projection(snapshot)
+    return _fallback_projection(snapshot, context=context)
 
 
 def distribution_stub(mean: float, line: float, prop_type: str) -> dict:

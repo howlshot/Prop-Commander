@@ -40,6 +40,7 @@ class Settings:
     odds_api_sport_key: str
     db_path: Path
     codex_bridge_url: str
+    injury_report_url: str
 
     @property
     def has_odds_key(self) -> bool:
@@ -58,5 +59,5 @@ def get_settings() -> Settings:
         odds_api_sport_key=os.getenv("ODDS_API_SPORT_KEY", "basketball_wnba"),
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
+        injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),
     )
-

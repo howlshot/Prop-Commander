@@ -1,0 +1,230 @@
+from __future__ import annotations
+
+from statistics import mean
+from typing import Any
+
+from ..db import connect, row_to_dict, rows_to_dicts
+from .entity_matching import normalize_name
+from .stat_math import prop_type_to_stat_key
+
+
+def pace_proxy(row: dict[str, Any]) -> float:
+    return float(row.get("field_goals_attempted") or 0) + float(row.get("turnovers") or 0) + 0.44 * float(
+        row.get("free_throws_attempted") or 0
+    ) - float(row.get("offensive_rebounds") or 0)
+
+
+def _average(values: list[float]) -> float | None:
+    return round(mean(values), 3) if values else None
+
+
+def _team_game_totals(team_id: int, allowed: bool = False) -> list[dict[str, Any]]:
+    team_column = "opponent_team_id" if allowed else "team_id"
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT
+                  game_id,
+                  SUM(points) AS points,
+                  SUM(rebounds) AS rebounds,
+                  SUM(assists) AS assists,
+                  SUM(turnovers) AS turnovers,
+                  SUM(steals) AS steals,
+                  SUM(blocks) AS blocks,
+                  SUM(personal_fouls) AS personal_fouls,
+                  SUM(field_goals_attempted) AS field_goals_attempted,
+                  SUM(three_pointers_attempted) AS three_pointers_attempted,
+                  SUM(free_throws_attempted) AS free_throws_attempted,
+                  SUM(offensive_rebounds) AS offensive_rebounds
+                FROM player_game_logs
+                WHERE {team_column} = ?
+                GROUP BY game_id
+                ORDER BY MAX(game_date) DESC, game_id DESC
+                LIMIT 20
+                """,
+                (team_id,),
+            ).fetchall()
+        )
+    for row in rows:
+        row["pace_proxy"] = pace_proxy(row)
+    return rows
+
+
+def team_context(team_id: int) -> dict[str, Any]:
+    own = _team_game_totals(team_id, allowed=False)
+    allowed = _team_game_totals(team_id, allowed=True)
+    with connect() as conn:
+        team = row_to_dict(conn.execute("SELECT * FROM teams WHERE id = ?", (team_id,)).fetchone())
+    return {
+        "team": team,
+        "games": len(own),
+        "points_scored": _average([float(row["points"] or 0) for row in own]),
+        "points_allowed": _average([float(row["points"] or 0) for row in allowed]),
+        "rebounds_allowed": _average([float(row["rebounds"] or 0) for row in allowed]),
+        "assists_allowed": _average([float(row["assists"] or 0) for row in allowed]),
+        "turnovers_forced": _average([float(row["turnovers"] or 0) for row in allowed]),
+        "steals_forced": _average([float(row["steals"] or 0) for row in own]),
+        "blocks_forced": _average([float(row["blocks"] or 0) for row in own]),
+        "field_goal_attempts_allowed": _average([float(row["field_goals_attempted"] or 0) for row in allowed]),
+        "three_point_attempts_allowed": _average([float(row["three_pointers_attempted"] or 0) for row in allowed]),
+        "free_throw_attempts_allowed": _average([float(row["free_throws_attempted"] or 0) for row in allowed]),
+        "fouls_committed": _average([float(row["personal_fouls"] or 0) for row in own]),
+        "pace_proxy": _average([float(row["pace_proxy"] or 0) for row in own]),
+        "sample_size": min(len(own), len(allowed)),
+    }
+
+
+def _latest_player_team(player_id: int) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT pgl.team_id, pgl.opponent_team_id, t.name AS team_name, opp.name AS opponent_name
+            FROM player_game_logs pgl
+            LEFT JOIN teams t ON t.id = pgl.team_id
+            LEFT JOIN teams opp ON opp.id = pgl.opponent_team_id
+            WHERE pgl.player_id = ?
+            ORDER BY pgl.game_date DESC, pgl.id DESC
+            LIMIT 1
+            """,
+            (player_id,),
+        ).fetchone()
+    return row_to_dict(row)
+
+
+def _team_by_name(name: str | None) -> dict[str, Any] | None:
+    if not name:
+        return None
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM teams WHERE normalized_name = ? OR name = ? ORDER BY id LIMIT 1",
+            (normalize_name(name), name),
+        ).fetchone()
+    return row_to_dict(row)
+
+
+def opponent_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None) -> dict[str, Any]:
+    player_id = int(stats_player_id or detail.get("player_id") or 0)
+    latest = _latest_player_team(player_id) if player_id else None
+    home = detail.get("home_team")
+    away = detail.get("away_team")
+    opponent_name = None
+    opponent_team_id = None
+    if latest and latest.get("team_name"):
+        team_name = latest["team_name"]
+        if home and team_name.lower() == str(home).lower():
+            opponent_name = away
+        elif away and team_name.lower() == str(away).lower():
+            opponent_name = home
+        else:
+            opponent_name = latest.get("opponent_name")
+    if opponent_name:
+        team = _team_by_name(str(opponent_name))
+        opponent_team_id = team.get("id") if team else None
+    if opponent_team_id is None and latest:
+        opponent_team_id = latest.get("opponent_team_id")
+        opponent_name = opponent_name or latest.get("opponent_name")
+    if opponent_team_id is None:
+        return {
+            "opponent": opponent_name or "Unknown",
+            "pace_proxy": None,
+            "stat_allowed_rank_or_value": None,
+            "rebounds_allowed": None,
+            "assists_allowed": None,
+            "turnovers_forced": None,
+            "fouls_committed": None,
+            "free_throw_attempts_allowed": None,
+            "notes": ["Opponent context is unavailable because the opponent team could not be matched."],
+            "confidence_adjustment": -2,
+        }
+    context = team_context(int(opponent_team_id))
+    stat_key = prop_type_to_stat_key(str(detail.get("prop_type")))
+    notes: list[str] = []
+    if context["sample_size"] < 3:
+        notes.append("Opponent context sample is limited.")
+    if stat_key in {"points", "pra", "pr", "pa", "fantasy_points"} and context.get("points_allowed") is not None:
+        notes.append(f"Opponent allows {context['points_allowed']} points per game in stored logs.")
+    if stat_key in {"rebounds", "pra", "pr", "ra", "fantasy_points"} and context.get("rebounds_allowed") is not None:
+        notes.append(f"Opponent allows {context['rebounds_allowed']} rebounds per game in stored logs.")
+    if stat_key in {"assists", "pra", "pa", "ra", "fantasy_points"} and context.get("assists_allowed") is not None:
+        notes.append(f"Opponent allows {context['assists_allowed']} assists per game in stored logs.")
+    if stat_key in {"three_pointers_made"} and context.get("three_point_attempts_allowed") is not None:
+        notes.append(f"Opponent allows {context['three_point_attempts_allowed']} three-point attempts per game in stored logs.")
+    if stat_key in {"turnovers", "steals", "stocks"} and context.get("turnovers_forced") is not None:
+        notes.append(f"Opponent games show {context['turnovers_forced']} turnovers by opponents in stored logs.")
+    if stat_key in {"free_throws_made", "free_throws_attempted"} and context.get("free_throw_attempts_allowed") is not None:
+        notes.append(f"Opponent allows {context['free_throw_attempts_allowed']} free throw attempts per game in stored logs.")
+    confidence_adjustment = -2 if context["sample_size"] < 3 else 0
+    return {
+        "opponent": opponent_name or (context.get("team") or {}).get("name") or "Unknown",
+        "pace_proxy": context.get("pace_proxy"),
+        "stat_allowed_rank_or_value": notes[0] if notes else None,
+        "rebounds_allowed": context.get("rebounds_allowed"),
+        "assists_allowed": context.get("assists_allowed"),
+        "turnovers_forced": context.get("turnovers_forced"),
+        "fouls_committed": context.get("fouls_committed"),
+        "free_throw_attempts_allowed": context.get("free_throw_attempts_allowed"),
+        "field_goal_attempts_allowed": context.get("field_goal_attempts_allowed"),
+        "three_point_attempts_allowed": context.get("three_point_attempts_allowed"),
+        "sample_size": context.get("sample_size"),
+        "notes": notes,
+        "confidence_adjustment": confidence_adjustment,
+    }
+
+
+def implied_totals(total: float | None, spread: float | None, home_team: str, away_team: str) -> dict[str, Any]:
+    if total is None or spread is None:
+        return {
+            "home_team_implied_total": None,
+            "away_team_implied_total": None,
+            "notes": ["Spread/total are unavailable; implied totals were not calculated."],
+        }
+    favorite = total / 2 + abs(spread) / 2
+    underdog = total / 2 - abs(spread) / 2
+    if spread < 0:
+        return {"home_team_implied_total": round(favorite, 3), "away_team_implied_total": round(underdog, 3), "notes": []}
+    return {"home_team_implied_total": round(underdog, 3), "away_team_implied_total": round(favorite, 3), "notes": []}
+
+
+def game_context(game_id: int, player_team_name: str | None = None) -> dict[str, Any]:
+    with connect() as conn:
+        game = row_to_dict(conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone())
+        rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT market_key, outcome_name, point, source_updated_at, ingested_at
+                FROM game_odds_snapshots
+                WHERE game_id = ?
+                ORDER BY id DESC
+                """,
+                (game_id,),
+            ).fetchall()
+        )
+    spread = next((float(row["point"]) for row in rows if row["market_key"] == "spreads" and row["point"] is not None), None)
+    total = next((float(row["point"]) for row in rows if row["market_key"] == "totals" and row["point"] is not None), None)
+    home_team = str((game or {}).get("home_team") or "")
+    away_team = str((game or {}).get("away_team") or "")
+    implied = implied_totals(total, spread, home_team, away_team)
+    team_implied = None
+    opponent_implied = None
+    if player_team_name and home_team and player_team_name.lower() == home_team.lower():
+        team_implied = implied["home_team_implied_total"]
+        opponent_implied = implied["away_team_implied_total"]
+        home_away = "home"
+    elif player_team_name and away_team and player_team_name.lower() == away_team.lower():
+        team_implied = implied["away_team_implied_total"]
+        opponent_implied = implied["home_team_implied_total"]
+        home_away = "away"
+    else:
+        home_away = None
+    latest_update = max((row.get("source_updated_at") or row.get("ingested_at") or "" for row in rows), default=None)
+    return {
+        "spread": spread,
+        "total": total,
+        "team_implied_total": team_implied,
+        "opponent_implied_total": opponent_implied,
+        "home_away": home_away,
+        "start_time": (game or {}).get("commence_time"),
+        "market_freshness": latest_update,
+        "notes": implied["notes"],
+    }

@@ -60,6 +60,12 @@ function sideText(value: string | null | undefined) {
   return value === "MORE" ? "More" : value === "LESS" ? "Less" : value;
 }
 
+function statusTone(status: string | null | undefined) {
+  if (status === "out" || status === "inactive") return "danger";
+  if (status === "questionable" || status === "doubtful" || status === "unknown") return "warning";
+  return "info";
+}
+
 function fmtTime(value: string | null | undefined) {
   if (!value) return "Time TBD";
   return new Intl.DateTimeFormat(undefined, {
@@ -530,6 +536,11 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
               Low-conf match
             </span>
           )}
+          {market.availability && (
+            <span className={`context-chip context-${statusTone(market.availability.player_status)}`}>
+              {market.availability.player_status}
+            </span>
+          )}
         </div>
       </div>
       <div className="grouped-stats">
@@ -540,6 +551,11 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
         <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
       </div>
       <div className="reason-row">
+        {(market.context_chips ?? []).map((chip) => (
+          <span key={chip.text} className={`context-chip context-${chip.tone}`}>
+            {chip.text}
+          </span>
+        ))}
         {(market.projection_summary.drivers.length ? market.projection_summary.drivers : [market.projection_summary.quick_reason])
           .filter(Boolean)
           .slice(0, 2)
@@ -551,6 +567,7 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
             {risk}
           </span>
         ))}
+        {market.game_context?.total !== null && market.game_context?.total !== undefined && <span>Total {fmtNum(market.game_context.total)}</span>}
       </div>
       <div className="offer-grid">
         {visibleOffers.map((slot) => (
@@ -801,6 +818,46 @@ function PropPage() {
         </Panel>
       </section>
 
+      <section className="detail-grid">
+        <Panel title="Availability" icon={AlertTriangle}>
+          <div className="stat-grid">
+            <Stat label="Status" value={String(evidence?.availability?.player_status ?? "unknown")} compact />
+            <Stat label="Freshness" value={String(evidence?.availability?.freshness_status ?? "missing")} compact />
+            <Stat label="Source" value={String(evidence?.availability?.source ?? "-")} compact />
+            <Stat label="Fetched" value={fmtDate(evidence?.availability?.fetched_at)} compact />
+          </div>
+          <FactList title="Availability notes" items={evidence?.availability?.warnings ?? []} />
+        </Panel>
+        <Panel title="Game environment" icon={Trophy}>
+          <div className="stat-grid">
+            <Stat label="Spread" value={fmtNum(evidence?.game_context?.spread)} />
+            <Stat label="Total" value={fmtNum(evidence?.game_context?.total)} />
+            <Stat label="Team total" value={fmtNum(evidence?.game_context?.team_implied_total)} />
+            <Stat label="Home/Away" value={String(evidence?.game_context?.home_away ?? "-")} compact />
+          </div>
+          <FactList title="Game notes" items={evidence?.game_context?.notes ?? []} />
+        </Panel>
+      </section>
+
+      <section className="detail-grid">
+        <Panel title="Teammate context" icon={Activity}>
+          <FactList title="Notes" items={((evidence?.teammate_context?.notes as string[] | undefined) ?? [])} />
+          <pre className="status-json compact-json">{JSON.stringify(evidence?.teammate_context ?? {}, null, 2)}</pre>
+        </Panel>
+        <Panel title="Opponent context" icon={ShieldCheck}>
+          <FactList title="Notes" items={((evidence?.opponent_context?.notes as string[] | undefined) ?? [])} />
+          <pre className="status-json compact-json">{JSON.stringify(evidence?.opponent_context ?? {}, null, 2)}</pre>
+        </Panel>
+      </section>
+
+      <section className="panel">
+        <div className="panel-heading">
+          <Gauge size={18} />
+          <h2>Context adjustments</h2>
+        </div>
+        <pre className="status-json compact-json">{JSON.stringify(evidence?.context_adjustments ?? {}, null, 2)}</pre>
+      </section>
+
       <section className="panel">
         <div className="panel-heading">
           <BarChart3 size={18} />
@@ -957,6 +1014,7 @@ function SettingsPage() {
   const [matching, setMatching] = useState<MatchingStatus | null>(null);
   const [audit, setAudit] = useState<ProjectionAudit | null>(null);
   const [refreshingStats, setRefreshingStats] = useState(false);
+  const [refreshingInjuries, setRefreshingInjuries] = useState(false);
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -980,6 +1038,18 @@ function SettingsPage() {
       setRefreshingStats(false);
     }
   }
+  async function refreshInjuries() {
+    setRefreshingInjuries(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.refreshInjuries());
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Injury refresh failed");
+    } finally {
+      setRefreshingInjuries(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Checking settings" />;
   return (
     <div className="space-y-5">
@@ -988,7 +1058,7 @@ function SettingsPage() {
         <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
         <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail="Name-only or weak matches" icon={Activity} />
         <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${audit?.player_history_v1 ?? "-"} player-history`} icon={Gauge} />
-        <Metric title="Missing logs" value={String(audit?.missing_logs ?? "-")} detail="Latest props audit" icon={Database} />
+        <Metric title="Injuries" value={String((data.injuries as Record<string, unknown> | undefined)?.playersCovered ?? "-")} detail="Players with status" icon={AlertTriangle} />
       </section>
       <section className="panel">
         <div className="panel-heading">
@@ -997,6 +1067,10 @@ function SettingsPage() {
           <button className="ghost-button ml-auto" onClick={refreshStats} disabled={refreshingStats}>
             {refreshingStats ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
             <span>{refreshingStats ? "Refreshing" : "Refresh ESPN stats"}</span>
+          </button>
+          <button className="ghost-button" onClick={refreshInjuries} disabled={refreshingInjuries}>
+            {refreshingInjuries ? <Loader2 className="animate-spin" size={16} /> : <AlertTriangle size={16} />}
+            <span>{refreshingInjuries ? "Refreshing" : "Refresh injuries"}</span>
           </button>
         </div>
         <pre className="status-json">{JSON.stringify(data, null, 2)}</pre>

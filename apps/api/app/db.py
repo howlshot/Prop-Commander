@@ -113,6 +113,11 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "canonical_id INTEGER",
         "source_name TEXT",
         "confidence REAL",
+        "match_method TEXT",
+        "verified INTEGER NOT NULL DEFAULT 0",
+        "verified_by TEXT",
+        "verified_at TEXT",
+        "notes TEXT",
         "updated_at TEXT",
     ):
         _add_column(conn, "entity_id_map", definition)
@@ -209,6 +214,73 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(odds_game_id) REFERENCES games(id),
           FOREIGN KEY(espn_game_id) REFERENCES games(id)
         );
+
+        CREATE TABLE IF NOT EXISTS identity_overrides (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          entity_type TEXT NOT NULL DEFAULT 'player',
+          prop_player_id INTEGER,
+          prop_source TEXT,
+          prop_source_id TEXT,
+          prop_player_name TEXT,
+          prop_team_name TEXT,
+          stats_source TEXT NOT NULL DEFAULT 'espn',
+          stats_source_id TEXT NOT NULL,
+          stats_player_id INTEGER,
+          stats_player_name TEXT,
+          confidence REAL NOT NULL DEFAULT 1.0,
+          verified_by TEXT,
+          notes TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_player_id) REFERENCES players(id),
+          FOREIGN KEY(stats_player_id) REFERENCES players(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS injury_reports (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL,
+          source_report_id TEXT,
+          report_date TEXT,
+          fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          raw_text TEXT,
+          raw_payload_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS player_status_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          player_id INTEGER,
+          source TEXT NOT NULL,
+          source_player_name TEXT NOT NULL,
+          team_id INTEGER,
+          team_name TEXT,
+          status TEXT NOT NULL,
+          injury_description TEXT,
+          report_date TEXT,
+          game_id INTEGER,
+          source_game_id TEXT,
+          fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          freshness_status TEXT NOT NULL DEFAULT 'missing',
+          confidence REAL NOT NULL DEFAULT 0.0,
+          raw_payload_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(player_id) REFERENCES players(id),
+          FOREIGN KEY(team_id) REFERENCES teams(id),
+          FOREIGN KEY(game_id) REFERENCES games(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS availability_notes (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          player_id INTEGER,
+          game_id INTEGER,
+          note_type TEXT NOT NULL,
+          note TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(player_id) REFERENCES players(id),
+          FOREIGN KEY(game_id) REFERENCES games(id)
+        );
         """
     )
 
@@ -224,6 +296,11 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_player_prop_snapshots_sync_run ON player_prop_snapshots(sync_run_id);
         CREATE INDEX IF NOT EXISTS idx_game_source_links_odds ON game_source_links(odds_game_id);
         CREATE INDEX IF NOT EXISTS idx_game_source_links_espn ON game_source_links(espn_game_id);
+        CREATE INDEX IF NOT EXISTS idx_identity_overrides_prop_player ON identity_overrides(prop_player_id);
+        CREATE INDEX IF NOT EXISTS idx_identity_overrides_stats_source ON identity_overrides(stats_source, stats_source_id);
+        CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_player ON player_status_snapshots(player_id, report_date);
+        CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_game ON player_status_snapshots(game_id);
+        CREATE INDEX IF NOT EXISTS idx_injury_reports_source_date ON injury_reports(source, report_date);
         """
     )
     conn.execute(
@@ -274,6 +351,15 @@ CREATE TABLE IF NOT EXISTS entity_id_map (
   internal_id INTEGER NOT NULL,
   source TEXT NOT NULL,
   source_id TEXT NOT NULL,
+  canonical_id INTEGER,
+  source_name TEXT,
+  confidence REAL,
+  match_method TEXT,
+  verified INTEGER NOT NULL DEFAULT 0,
+  verified_by TEXT,
+  verified_at TEXT,
+  notes TEXT,
+  updated_at TEXT,
   UNIQUE(entity_type, source, source_id)
 );
 
@@ -538,6 +624,73 @@ CREATE TABLE IF NOT EXISTS grading_skips (
   FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
   FOREIGN KEY(odds_game_id) REFERENCES games(id),
   FOREIGN KEY(espn_game_id) REFERENCES games(id)
+);
+
+CREATE TABLE IF NOT EXISTS identity_overrides (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_type TEXT NOT NULL DEFAULT 'player',
+  prop_player_id INTEGER,
+  prop_source TEXT,
+  prop_source_id TEXT,
+  prop_player_name TEXT,
+  prop_team_name TEXT,
+  stats_source TEXT NOT NULL DEFAULT 'espn',
+  stats_source_id TEXT NOT NULL,
+  stats_player_id INTEGER,
+  stats_player_name TEXT,
+  confidence REAL NOT NULL DEFAULT 1.0,
+  verified_by TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(prop_player_id) REFERENCES players(id),
+  FOREIGN KEY(stats_player_id) REFERENCES players(id)
+);
+
+CREATE TABLE IF NOT EXISTS injury_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  source_report_id TEXT,
+  report_date TEXT,
+  fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  raw_text TEXT,
+  raw_payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS player_status_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  player_id INTEGER,
+  source TEXT NOT NULL,
+  source_player_name TEXT NOT NULL,
+  team_id INTEGER,
+  team_name TEXT,
+  status TEXT NOT NULL,
+  injury_description TEXT,
+  report_date TEXT,
+  game_id INTEGER,
+  source_game_id TEXT,
+  fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  freshness_status TEXT NOT NULL DEFAULT 'missing',
+  confidence REAL NOT NULL DEFAULT 0.0,
+  raw_payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(team_id) REFERENCES teams(id),
+  FOREIGN KEY(game_id) REFERENCES games(id)
+);
+
+CREATE TABLE IF NOT EXISTS availability_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  player_id INTEGER,
+  game_id INTEGER,
+  note_type TEXT NOT NULL,
+  note TEXT NOT NULL,
+  severity TEXT NOT NULL DEFAULT 'info',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(game_id) REFERENCES games(id)
 );
 
 CREATE TABLE IF NOT EXISTS backtest_runs (

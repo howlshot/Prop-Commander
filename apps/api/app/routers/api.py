@@ -9,13 +9,16 @@ from ..config import get_settings
 from ..db import connect, json_dumps
 from ..markets import MARKET_LABELS
 from ..services.ai_bridge import analyze_prop, bridge_status
-from ..services.entity_matching import matching_status, unmatched_prop_players
+from ..services.entity_matching import create_identity_override, matching_status, unmatched_prop_players
 from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
+from ..services.injuries import injuries_status, manual_status, refresh_injuries
 from ..services.odds_api import refresh_game, refresh_today
 from ..services.player_splits import player_logs, player_splits
+from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
+from ..services.team_context import team_context
 from ..services.queries import (
     dashboard,
     dashboard_grouped,
@@ -52,6 +55,28 @@ class GradeIn(BaseModel):
     actual_value: float
     closing_line: float | None = None
     closing_price: int | None = None
+
+
+class MatchingOverrideIn(BaseModel):
+    prop_player_id: int | None = None
+    prop_player_name: str | None = None
+    prop_team_name: str | None = None
+    stats_source_id: str
+    stats_player_id: int | None = None
+    stats_player_name: str | None = None
+    verified_by: str | None = None
+    notes: str | None = None
+
+
+class ManualInjuryIn(BaseModel):
+    player_name: str
+    team: str | None = None
+    team_name: str | None = None
+    status: str
+    injury_description: str | None = None
+    note: str | None = None
+    report_date: str | None = None
+    game_id: int | None = None
 
 
 @router.get("/health")
@@ -170,7 +195,8 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
         )
         prop_snapshot_id = int(cur.lastrowid)
         snapshot = dict(conn.execute("SELECT * FROM player_prop_snapshots WHERE id = ?", (prop_snapshot_id,)).fetchone())
-        projection = project_prop(snapshot)
+        context = prop_context(snapshot)
+        projection = project_prop(snapshot, context=context)
         pcur = conn.execute(
             """
             INSERT INTO prop_projections(
@@ -288,6 +314,31 @@ async def post_grade_final_games() -> dict[str, Any]:
 @router.get("/matching/status")
 async def get_matching_status() -> dict[str, Any]:
     return matching_status()
+
+
+@router.post("/matching/override")
+async def post_matching_override(payload: MatchingOverrideIn) -> dict[str, Any]:
+    return create_identity_override(**payload.model_dump())
+
+
+@router.post("/injuries/refresh")
+async def post_injuries_refresh() -> dict[str, Any]:
+    return await refresh_injuries()
+
+
+@router.post("/injuries/manual")
+async def post_injuries_manual(payload: ManualInjuryIn) -> dict[str, Any]:
+    return manual_status(payload.model_dump())
+
+
+@router.get("/injuries/status")
+async def get_injuries_status() -> dict[str, Any]:
+    return injuries_status()
+
+
+@router.get("/context/teams/{team_id}")
+async def get_team_context(team_id: int) -> dict[str, Any]:
+    return team_context(team_id)
 
 
 @router.get("/projections/audit")
