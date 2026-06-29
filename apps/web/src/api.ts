@@ -11,7 +11,11 @@ import type {
   MatchingStatus,
   ProjectionAudit,
   PropDetail,
-  ResultsData
+  ResultsData,
+  WatchlistCreatePayload,
+  WatchlistData,
+  WatchlistHistory,
+  WatchlistItem
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -43,6 +47,16 @@ export const api = {
   playerSplits: (id: string | number) => request<Record<string, unknown>>(`/players/${id}/splits`),
   reconcileGames: () => request<Record<string, unknown>>("/games/reconcile", { method: "POST" }),
   gradeFinalGames: () => request<Record<string, unknown>>("/results/grade-final-games", { method: "POST" }),
+  watchlist: () => request<WatchlistData>("/watchlist"),
+  createWatchlist: (payload: WatchlistCreatePayload) =>
+    request<{ duplicate: boolean; item: WatchlistItem }>("/watchlist", { method: "POST", body: JSON.stringify(payload) }),
+  updateWatchlist: (id: string | number, payload: Record<string, unknown>) =>
+    request<WatchlistItem>(`/watchlist/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  archiveWatchlist: (id: string | number) =>
+    request<{ archived: boolean; item: WatchlistItem }>(`/watchlist/${id}`, { method: "DELETE" }),
+  refreshWatchlistItem: (id: string | number) => request<WatchlistItem>(`/watchlist/${id}/refresh`, { method: "POST" }),
+  refreshWatchlist: () => request<Record<string, unknown>>("/watchlist/refresh", { method: "POST" }),
+  watchlistHistory: (id: string | number) => request<WatchlistHistory>(`/watchlist/${id}/history`),
   refreshInjuries: () => request<Record<string, unknown>>("/injuries/refresh", { method: "POST" }),
   injuriesStatus: () => request<InjuryStatusData>("/injuries/status"),
   createManualInjury: (payload: ManualInjuryPayload) =>

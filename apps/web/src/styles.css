@@ -293,11 +293,15 @@ input {
   @apply rounded-md border border-white/10 bg-command-panel p-3 transition hover:border-command-mint/50;
 }
 
+.offer-slot-link {
+  @apply block;
+}
+
 .offer-slot-best {
   @apply border-command-mint/50 bg-command-mint/10;
 }
 
-.offer-slot > div:first-child {
+.offer-slot-link > div:first-child {
   @apply flex items-center justify-between gap-2;
 }
 
@@ -305,7 +309,7 @@ input {
   @apply truncate text-sm font-black text-white;
 }
 
-.offer-slot > div:first-child span {
+.offer-slot-link > div:first-child span {
   @apply rounded-md bg-command-mint px-2 py-0.5 text-xs font-black text-black;
 }
 
@@ -543,6 +547,90 @@ tbody tr {
 
 .tiny-button {
   @apply mr-2 mt-1 inline-flex h-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.055] px-3 text-xs font-black text-white hover:border-command-mint/50 hover:text-command-mint;
+}
+
+.watch-button {
+  @apply gap-1;
+}
+
+.watch-note-input {
+  @apply h-10 w-full rounded-md border border-white/10 bg-black/35 px-3 text-sm text-white outline-none placeholder:text-white/30;
+}
+
+.watchlist-grid {
+  @apply grid gap-4 xl:grid-cols-2;
+}
+
+.watch-card {
+  @apply rounded-lg border border-white/10 bg-command-panel p-4;
+}
+
+.watch-card-top {
+  @apply flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between;
+}
+
+.watch-card h3 {
+  @apply mt-1 text-xl font-black text-white;
+}
+
+.watch-card p {
+  @apply mt-1 text-xs text-white/55;
+}
+
+.watch-stats {
+  @apply mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3;
+}
+
+.movement-chips {
+  @apply mt-4 flex flex-wrap gap-2;
+}
+
+.movement-chips span {
+  @apply rounded-md border border-command-cyan/25 bg-command-cyan/10 px-2 py-1 text-xs font-black text-command-cyan;
+}
+
+.watch-summary {
+  @apply mt-4 rounded-md border border-white/10 bg-black/25 p-3 text-sm text-white/70;
+}
+
+.watch-note {
+  @apply mt-3 rounded-md border border-command-amber/20 bg-command-amber/10 p-3 text-sm text-command-amber;
+}
+
+.watch-actions {
+  @apply mt-4 flex flex-wrap gap-2;
+}
+
+.mini-heading {
+  @apply mb-3 text-xs font-black uppercase text-white/50;
+}
+
+.event-list {
+  @apply space-y-2;
+}
+
+.event-row {
+  @apply rounded-md border border-white/10 bg-black/25 p-3;
+}
+
+.event-row strong {
+  @apply block text-sm font-black capitalize text-white;
+}
+
+.event-row span {
+  @apply text-xs text-white/45;
+}
+
+.event-row p {
+  @apply mt-2 text-sm text-white/65;
+}
+
+.event-important {
+  @apply border-command-mint/25 bg-command-mint/10;
+}
+
+.event-warning {
+  @apply border-command-amber/25 bg-command-amber/10;
 }
 
 .form-message {

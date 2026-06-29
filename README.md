@@ -79,7 +79,9 @@ curl -X POST http://127.0.0.1:8000/api/injuries/refresh
 
 6. Open Settings, use Current Board Readiness, verify safe identity rows, add manual overrides for unsafe matches, review availability, and add manual player statuses when needed.
 7. Review the grouped dashboard. Top Edges are actionability-gated; blocked edges appear under Edges Needing Review.
-8. Grade final games:
+8. Add watched props from a grouped card, sportsbook offer slot, or prop detail page.
+9. Open Watchlist and use Refresh Board + Watchlist to update line movement.
+10. Grade final games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
@@ -103,6 +105,13 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/players/{player_id}/splits`
 - `GET /api/results`
 - `POST /api/results/grade-final-games`
+- `GET /api/watchlist`
+- `POST /api/watchlist`
+- `PATCH /api/watchlist/{id}`
+- `DELETE /api/watchlist/{id}`
+- `POST /api/watchlist/{id}/refresh`
+- `POST /api/watchlist/refresh`
+- `GET /api/watchlist/{id}/history`
 - `GET /api/settings/status`
 - `GET /api/projections/audit`
 - `GET /api/matching/review-queue`
@@ -158,6 +167,20 @@ The board keeps model labels visible but gates actionability. A `PLAY` can appea
 
 The Odds API refresh now requests player props separately from game markets (`h2h`, `spreads`, `totals`). Game odds rows are stored with sync tags when available. Game context normalizes spread as the home-team spread, computes representative spread/total from latest sportsbook rows, and exposes home/away/team/opponent implied totals when sign conventions are clear.
 
+## Watchlist And Line Movement
+
+The Watchlist tracks saved grouped markets or exact sportsbook offers over future Odds syncs. Use Watch on a grouped card to save the current best offer for that player/market, or Watch on an offer slot / prop detail page to preserve the exact `prop_snapshot_id`, book, line, and side.
+
+Watchlist movement compares the original watched state to the current latest board:
+
+- Over/MORE watches: lower lines are better and higher lines are worse.
+- Under/LESS watches: higher lines are better and lower lines are worse.
+- No side: line movement is reported as neutral.
+- Same-book movement is tracked separately from best-market movement.
+- Recommendation, confidence, readiness, availability, book changes, disappeared offers, and grading results are stored as watchlist events.
+
+There is no scheduler or push notification system yet. Use Watchlist's Refresh Board + Watchlist button to run the current-board refresh and then recompute watchlist movement summaries.
+
 ## Testing
 
 ```bash
@@ -171,5 +194,6 @@ pnpm build
 - WNBA injury parsing is best effort; manual availability entry is the reliable fallback.
 - Opponent context is team-level from ESPN logs only.
 - Game spread/total context only appears when stored game odds snapshots include those markets.
+- Watchlist movement uses stored Odds sync snapshots; no paid historical odds feed or background scheduler is included yet.
 - No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, or real Codex-login analyst bridge replacement yet.
 - The app is private tooling and does not place bets.

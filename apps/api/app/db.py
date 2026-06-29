@@ -189,6 +189,39 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
     ):
         _add_column(conn, "graded_results", definition)
 
+    for definition in (
+        "sport TEXT NOT NULL DEFAULT 'basketball'",
+        "league TEXT NOT NULL DEFAULT 'WNBA'",
+        "game_id INTEGER",
+        "player_id INTEGER",
+        "player_name TEXT",
+        "team TEXT",
+        "opponent TEXT",
+        "prop_type TEXT",
+        "market_label TEXT",
+        "group_key TEXT",
+        "watched_side TEXT",
+        "watched_bookmaker TEXT",
+        "watched_line_value REAL",
+        "watched_prop_snapshot_id INTEGER",
+        "created_from_sync_run_id INTEGER",
+        "created_from_projection_id INTEGER",
+        "created_from_recommendation_id INTEGER",
+        "created_from_readiness_status TEXT",
+        "created_from_availability_status TEXT",
+        "created_from_recommendation_label TEXT",
+        "created_from_probability REAL",
+        "created_from_confidence INTEGER",
+        "created_from_projected_mean REAL",
+        "created_from_over_price INTEGER",
+        "created_from_under_price INTEGER",
+        "notes TEXT",
+        "status TEXT NOT NULL DEFAULT 'active'",
+        "updated_at TEXT",
+        "archived_at TEXT",
+    ):
+        _add_column(conn, "watchlist_items", definition)
+
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS game_source_links (
@@ -287,6 +320,48 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(player_id) REFERENCES players(id),
           FOREIGN KEY(game_id) REFERENCES games(id)
         );
+
+        CREATE TABLE IF NOT EXISTS watchlist_events (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          watchlist_item_id INTEGER NOT NULL,
+          event_type TEXT NOT NULL,
+          event_time TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          sync_run_id INTEGER,
+          prop_snapshot_id INTEGER,
+          message TEXT NOT NULL,
+          old_value TEXT,
+          new_value TEXT,
+          severity TEXT NOT NULL DEFAULT 'info',
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(watchlist_item_id) REFERENCES watchlist_items(id),
+          FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id),
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          UNIQUE(watchlist_item_id, event_type, sync_run_id, old_value, new_value)
+        );
+
+        CREATE TABLE IF NOT EXISTS watchlist_offer_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          watchlist_item_id INTEGER NOT NULL,
+          prop_snapshot_id INTEGER,
+          sync_run_id INTEGER,
+          bookmaker TEXT,
+          line_value REAL,
+          over_price INTEGER,
+          under_price INTEGER,
+          recommendation TEXT,
+          recommended_side TEXT,
+          probability REAL,
+          confidence INTEGER,
+          readiness_status TEXT,
+          actionable INTEGER NOT NULL DEFAULT 0,
+          source_updated_at TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(watchlist_item_id) REFERENCES watchlist_items(id),
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id),
+          UNIQUE(watchlist_item_id, prop_snapshot_id, sync_run_id)
+        );
         """
     )
 
@@ -324,6 +399,9 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_game ON player_status_snapshots(game_id);
         CREATE INDEX IF NOT EXISTS idx_player_status_snapshots_expiry ON player_status_snapshots(expires_at, expired_at);
         CREATE INDEX IF NOT EXISTS idx_injury_reports_source_date ON injury_reports(source, report_date);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_items_status ON watchlist_items(status, group_key, watched_side, watched_bookmaker);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_events_item_time ON watchlist_events(watchlist_item_id, event_time);
+        CREATE INDEX IF NOT EXISTS idx_watchlist_offer_snapshots_item ON watchlist_offer_snapshots(watchlist_item_id, created_at);
         """
     )
     conn.execute(
@@ -597,8 +675,85 @@ CREATE TABLE IF NOT EXISTS saved_props (
 CREATE TABLE IF NOT EXISTS watchlist_items (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   prop_snapshot_id INTEGER NOT NULL,
+  sport TEXT NOT NULL DEFAULT 'basketball',
+  league TEXT NOT NULL DEFAULT 'WNBA',
+  game_id INTEGER,
+  player_id INTEGER,
+  player_name TEXT,
+  team TEXT,
+  opponent TEXT,
+  prop_type TEXT,
+  market_label TEXT,
+  group_key TEXT,
+  watched_side TEXT,
+  watched_bookmaker TEXT,
+  watched_line_value REAL,
+  watched_prop_snapshot_id INTEGER,
+  created_from_sync_run_id INTEGER,
+  created_from_projection_id INTEGER,
+  created_from_recommendation_id INTEGER,
+  created_from_readiness_status TEXT,
+  created_from_availability_status TEXT,
+  created_from_recommendation_label TEXT,
+  created_from_probability REAL,
+  created_from_confidence INTEGER,
+  created_from_projected_mean REAL,
+  created_from_over_price INTEGER,
+  created_from_under_price INTEGER,
+  notes TEXT,
+  status TEXT NOT NULL DEFAULT 'active',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+  updated_at TEXT,
+  archived_at TEXT,
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(watched_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(game_id) REFERENCES games(id),
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(created_from_sync_run_id) REFERENCES source_sync_runs(id),
+  FOREIGN KEY(created_from_projection_id) REFERENCES prop_projections(id),
+  FOREIGN KEY(created_from_recommendation_id) REFERENCES recommendations(id)
+);
+
+CREATE TABLE IF NOT EXISTS watchlist_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  watchlist_item_id INTEGER NOT NULL,
+  event_type TEXT NOT NULL,
+  event_time TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  sync_run_id INTEGER,
+  prop_snapshot_id INTEGER,
+  message TEXT NOT NULL,
+  old_value TEXT,
+  new_value TEXT,
+  severity TEXT NOT NULL DEFAULT 'info',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(watchlist_item_id) REFERENCES watchlist_items(id),
+  FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id),
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  UNIQUE(watchlist_item_id, event_type, sync_run_id, old_value, new_value)
+);
+
+CREATE TABLE IF NOT EXISTS watchlist_offer_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  watchlist_item_id INTEGER NOT NULL,
+  prop_snapshot_id INTEGER,
+  sync_run_id INTEGER,
+  bookmaker TEXT,
+  line_value REAL,
+  over_price INTEGER,
+  under_price INTEGER,
+  recommendation TEXT,
+  recommended_side TEXT,
+  probability REAL,
+  confidence INTEGER,
+  readiness_status TEXT,
+  actionable INTEGER NOT NULL DEFAULT 0,
+  source_updated_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(watchlist_item_id) REFERENCES watchlist_items(id),
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id),
+  UNIQUE(watchlist_item_id, prop_snapshot_id, sync_run_id)
 );
 
 CREATE TABLE IF NOT EXISTS outcomes (

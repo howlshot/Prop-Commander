@@ -37,6 +37,16 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
 from ..services.team_context import team_context
+from ..services.watchlist import (
+    archive_watchlist_item,
+    create_watchlist_item,
+    get_watchlist_item,
+    list_watchlist_items,
+    refresh_watchlist_item,
+    refresh_watchlist_items,
+    update_watchlist_item,
+    watchlist_history,
+)
 from ..services.queries import (
     dashboard,
     dashboard_grouped,
@@ -65,7 +75,19 @@ class ManualPropIn(BaseModel):
 
 class WatchlistIn(BaseModel):
     prop_snapshot_id: int
+    group_id: str | None = None
+    watched_side: str | None = None
+    watched_bookmaker: str | None = None
+    notes: str | None = None
     note: str | None = None
+
+
+class WatchlistUpdateIn(BaseModel):
+    notes: str | None = None
+    watched_side: str | None = None
+    watched_bookmaker: str | None = None
+    watched_line_value: float | None = None
+    status: str | None = None
 
 
 class GradeIn(BaseModel):
@@ -298,17 +320,60 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
     return {"prop_snapshot_id": prop_snapshot_id}
 
 
+@router.get("/watchlist")
+async def get_watchlist(include_archived: bool = Query(False)) -> dict[str, Any]:
+    return list_watchlist_items(include_archived=include_archived)
+
+
 @router.post("/watchlist")
 async def post_watchlist(payload: WatchlistIn) -> dict[str, Any]:
-    if prop_detail(payload.prop_snapshot_id) is None:
-        raise HTTPException(status_code=404, detail="Prop not found.")
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO saved_props(prop_snapshot_id, note) VALUES (?, ?)",
-            (payload.prop_snapshot_id, payload.note),
+    try:
+        return create_watchlist_item(
+            prop_snapshot_id=payload.prop_snapshot_id,
+            group_id=payload.group_id,
+            watched_side=payload.watched_side,
+            watched_bookmaker=payload.watched_bookmaker,
+            notes=payload.notes if payload.notes is not None else payload.note,
         )
-        conn.execute("INSERT INTO watchlist_items(prop_snapshot_id) VALUES (?)", (payload.prop_snapshot_id,))
-    return {"saved_prop_id": int(cur.lastrowid)}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.patch("/watchlist/{item_id}")
+async def patch_watchlist_item(item_id: int, payload: WatchlistUpdateIn) -> dict[str, Any]:
+    updated = update_watchlist_item(item_id, payload.model_dump(exclude_unset=True))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Watchlist item not found.")
+    return updated
+
+
+@router.delete("/watchlist/{item_id}")
+async def delete_watchlist_item(item_id: int) -> dict[str, Any]:
+    archived = archive_watchlist_item(item_id)
+    if archived is None:
+        raise HTTPException(status_code=404, detail="Watchlist item not found.")
+    return {"archived": True, "item": archived}
+
+
+@router.post("/watchlist/{item_id}/refresh")
+async def post_watchlist_item_refresh(item_id: int) -> dict[str, Any]:
+    refreshed = refresh_watchlist_item(item_id)
+    if refreshed is None:
+        raise HTTPException(status_code=404, detail="Watchlist item not found.")
+    return refreshed
+
+
+@router.post("/watchlist/refresh")
+async def post_watchlist_refresh() -> dict[str, Any]:
+    return refresh_watchlist_items()
+
+
+@router.get("/watchlist/{item_id}/history")
+async def get_watchlist_history(item_id: int) -> dict[str, Any]:
+    history = watchlist_history(item_id)
+    if history is None:
+        raise HTTPException(status_code=404, detail="Watchlist item not found.")
+    return history
 
 
 @router.post("/grade")

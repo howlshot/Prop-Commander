@@ -388,3 +388,115 @@ export type ProjectionAudit = {
   coverage?: Record<string, Record<string, unknown>>;
   warnings: string[];
 };
+
+export type WatchlistMovement = {
+  line_moved: boolean;
+  line_delta: number | null;
+  line_direction: "better" | "worse" | "neutral" | string;
+  same_book_line?: number | null;
+  same_book_line_delta?: number | null;
+  same_book_line_direction?: "better" | "worse" | "neutral" | string;
+  price_moved: boolean;
+  over_price_delta: number | null;
+  under_price_delta: number | null;
+  best_book_changed: boolean;
+  same_book_available?: boolean | null;
+  recommendation_changed: boolean;
+  old_recommendation: string | null;
+  new_recommendation: string | null;
+  confidence_delta: number | null;
+  probability_delta: number | null;
+  readiness_changed: boolean;
+  old_readiness: string | null;
+  new_readiness: string | null;
+  availability_changed: boolean;
+  old_availability: string | null;
+  new_availability: string | null;
+  summary: string;
+};
+
+export type WatchlistOffer = {
+  prop_snapshot_id: number;
+  sync_run_id: number | null;
+  bookmaker: string;
+  line_value: number;
+  over_price: number | null;
+  under_price: number | null;
+  recommendation: string | null;
+  recommended_side: string | null;
+  probability: number | null;
+  confidence: number | null;
+  projected_mean: number | null;
+  readiness_status: string | null;
+  actionable: boolean;
+  availability_status?: string | null;
+  source_updated_at?: string | null;
+};
+
+export type WatchlistEvent = {
+  id: number;
+  event_type: string;
+  event_time: string;
+  message: string;
+  severity: string;
+  old_value?: string | null;
+  new_value?: string | null;
+  payload?: Record<string, unknown>;
+};
+
+export type WatchlistItem = {
+  id: number;
+  prop_snapshot_id: number;
+  game_id: number;
+  player_id: number;
+  player_name: string;
+  prop_type: string;
+  market_label: string;
+  group_key: string;
+  watched_side: string | null;
+  watched_bookmaker: string | null;
+  watched_line_value: number | null;
+  created_from_readiness_status: string | null;
+  created_from_recommendation_label: string | null;
+  created_from_probability: number | null;
+  created_from_confidence: number | null;
+  created_from_projected_mean: number | null;
+  notes: string | null;
+  status: string;
+  created_at: string;
+  archived_at?: string | null;
+  current_best_offer: WatchlistOffer | null;
+  same_book_offer: WatchlistOffer | null;
+  latest_offers: WatchlistOffer[];
+  movement: WatchlistMovement;
+  result: Record<string, unknown> | null;
+  recent_events: WatchlistEvent[];
+  event_count: number;
+};
+
+export type WatchlistData = {
+  summary: {
+    active: number;
+    actionable: number;
+    needs_review: number;
+    line_moved: number;
+    recommendation_changed: number;
+    availability_changed: number;
+    graded: number;
+  };
+  items: WatchlistItem[];
+};
+
+export type WatchlistHistory = {
+  item: WatchlistItem;
+  events: WatchlistEvent[];
+  snapshots: Array<Record<string, unknown>>;
+};
+
+export type WatchlistCreatePayload = {
+  prop_snapshot_id: number;
+  group_id?: string | null;
+  watched_side?: string | null;
+  watched_bookmaker?: string | null;
+  notes?: string | null;
+};

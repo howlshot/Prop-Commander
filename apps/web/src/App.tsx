@@ -3,11 +3,15 @@ import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-rout
 import {
   Activity,
   AlertTriangle,
+  Archive,
   BarChart3,
+  Bookmark,
   Database,
   Gauge,
+  History,
   ListFilter,
   Loader2,
+  Pencil,
   RefreshCcw,
   Search,
   Settings,
@@ -34,7 +38,10 @@ import type {
   ProjectionAudit,
   PropDetail,
   PropRow,
-  ResultsData
+  ResultsData,
+  WatchlistData,
+  WatchlistHistory,
+  WatchlistItem
 } from "./types";
 
 const labelClass: Record<string, string> = {
@@ -95,9 +102,14 @@ function asNumber(value: unknown, fallback = 0) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function watchKey(groupKey: string | null | undefined, side: string | null | undefined, book: string | null | undefined) {
+  return `${groupKey ?? ""}|${side ?? ""}|${book ?? ""}`;
+}
+
 function Shell() {
   const nav = [
     { to: "/dashboard", label: "Board", icon: Gauge },
+    { to: "/watchlist", label: "Watchlist", icon: Bookmark },
     { to: "/results", label: "Results", icon: BarChart3 },
     { to: "/settings", label: "Settings", icon: Settings }
   ];
@@ -132,6 +144,7 @@ function Shell() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/watchlist" element={<WatchlistPage />} />
           <Route path="/games/:gameId" element={<GamePage />} />
           <Route path="/props/:propId" element={<PropPage />} />
           <Route path="/players/:playerName" element={<PlayerPage />} />
@@ -161,14 +174,22 @@ function Dashboard() {
   const [propType, setPropType] = useState("all");
   const [book, setBook] = useState("all");
   const [showAllOffers, setShowAllOffers] = useState(true);
+  const [watchedKeys, setWatchedKeys] = useState<Set<string>>(new Set());
+  const [watchMessage, setWatchMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     setFallbackMessage(null);
     try {
-      const grouped = await api.dashboardGrouped(includeSecondary);
+      const [grouped, watchlist] = await Promise.all([
+        api.dashboardGrouped(includeSecondary),
+        api.watchlist().catch(() => null)
+      ]);
       setGroupedData(grouped);
       setRawData(null);
+      if (watchlist) {
+        setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : "Grouped dashboard failed";
       setFallbackMessage(`Grouped board unavailable. Showing raw board fallback. ${message}`);
@@ -283,6 +304,23 @@ function Dashboard() {
     }
   }
 
+  async function watchOffer(market: GroupedMarket, offer: GroupedOffer) {
+    setWatchMessage(null);
+    try {
+      const result = await api.createWatchlist({
+        prop_snapshot_id: offer.prop_snapshot_id,
+        group_id: market.group_id,
+        watched_side: offer.recommended_side,
+        watched_bookmaker: offer.bookmaker
+      });
+      setWatchMessage(result.duplicate ? "Already watched." : "Added to watchlist.");
+      const watchlist = await api.watchlist();
+      setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
+    } catch (err) {
+      setWatchMessage(err instanceof Error ? err.message : "Watch failed");
+    }
+  }
+
   if (loading) return <LoadingBlock label="Loading command board" />;
 
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
@@ -305,6 +343,7 @@ function Dashboard() {
       </section>
 
       {error && <Alert tone="danger" text={error} />}
+      {watchMessage && <Alert tone={watchMessage.includes("failed") || watchMessage.includes("not") ? "danger" : "warning"} text={watchMessage} />}
       {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
       {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
@@ -360,7 +399,7 @@ function Dashboard() {
               showAllOffers={showAllOffers}
               onShowAllOffersChange={setShowAllOffers}
             />
-            <GroupedMarketBoard markets={filteredMarkets} showAllOffers={showAllOffers} />
+            <GroupedMarketBoard markets={filteredMarkets} showAllOffers={showAllOffers} watchedKeys={watchedKeys} onWatch={watchOffer} />
           </section>
         </>
       ) : (
@@ -541,20 +580,41 @@ function GroupedSpotlight({
   );
 }
 
-function GroupedMarketBoard({ markets, showAllOffers }: { markets: GroupedMarket[]; showAllOffers: boolean }) {
+function GroupedMarketBoard({
+  markets,
+  showAllOffers,
+  watchedKeys,
+  onWatch
+}: {
+  markets: GroupedMarket[];
+  showAllOffers: boolean;
+  watchedKeys: Set<string>;
+  onWatch: (market: GroupedMarket, offer: GroupedOffer) => Promise<void>;
+}) {
   if (!markets.length) return <div className="empty-state large">No grouped markets match the current filters.</div>;
   return (
     <div className="grouped-board">
       {markets.map((market) => (
-        <GroupedMarketCard key={market.group_id} market={market} showAllOffers={showAllOffers} />
+        <GroupedMarketCard key={market.group_id} market={market} showAllOffers={showAllOffers} watchedKeys={watchedKeys} onWatch={onWatch} />
       ))}
     </div>
   );
 }
 
-function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; showAllOffers: boolean }) {
+function GroupedMarketCard({
+  market,
+  showAllOffers,
+  watchedKeys,
+  onWatch
+}: {
+  market: GroupedMarket;
+  showAllOffers: boolean;
+  watchedKeys: Set<string>;
+  onWatch: (market: GroupedMarket, offer: GroupedOffer) => Promise<void>;
+}) {
   const offer = market.best_offer;
   const visibleOffers = showAllOffers ? market.offers : [offer];
+  const bestWatched = watchedKeys.has(watchKey(market.group_id, offer.recommended_side, offer.bookmaker));
   return (
     <article className="grouped-card">
       <div className="grouped-card-top">
@@ -564,6 +624,10 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
           <p>
             {market.market_label} · {market.projection_summary.model_version ?? "No model"}
           </p>
+          <button className="tiny-button watch-button" onClick={() => onWatch(market, offer)}>
+            <Bookmark size={13} />
+            <span>{bestWatched ? "Watched" : "Watch best"}</span>
+          </button>
         </div>
         <div className="grouped-labels">
           <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
@@ -620,33 +684,45 @@ function GroupedMarketCard({ market, showAllOffers }: { market: GroupedMarket; s
       </div>
       <div className="offer-grid">
         {visibleOffers.map((slot) => (
-          <OfferSlot key={slot.prop_snapshot_id} offer={slot} best={slot.prop_snapshot_id === offer.prop_snapshot_id} />
+          <OfferSlot
+            key={slot.prop_snapshot_id}
+            offer={slot}
+            best={slot.prop_snapshot_id === offer.prop_snapshot_id}
+            watched={watchedKeys.has(watchKey(market.group_id, slot.recommended_side, slot.bookmaker))}
+            onWatch={() => onWatch(market, slot)}
+          />
         ))}
       </div>
     </article>
   );
 }
 
-function OfferSlot({ offer, best }: { offer: GroupedOffer; best: boolean }) {
+function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; best: boolean; watched: boolean; onWatch: () => void }) {
   return (
-    <Link to={`/props/${offer.prop_snapshot_id}`} className={`offer-slot ${best ? "offer-slot-best" : ""}`}>
-      <div>
-        <strong>{offer.bookmaker}</strong>
-        {best && <span>Best</span>}
-      </div>
-      <div className="offer-line">
-        <span>Line {offer.line_value}</span>
-        <span>{sideText(offer.recommended_side)}</span>
-      </div>
-      <div className="offer-prices">
-        <span>O {fmtMoney(offer.over_price)}</span>
-        <span>U {fmtMoney(offer.under_price)}</span>
-      </div>
-      <div className="offer-foot">
-        <span>{offer.recommendation}</span>
-        <span>{fmtPct(offer.probability)} · C{offer.confidence ?? "-"}</span>
-      </div>
-    </Link>
+    <div className={`offer-slot ${best ? "offer-slot-best" : ""}`}>
+      <Link to={`/props/${offer.prop_snapshot_id}`} className="offer-slot-link">
+        <div>
+          <strong>{offer.bookmaker}</strong>
+          {best && <span>Best</span>}
+        </div>
+        <div className="offer-line">
+          <span>Line {offer.line_value}</span>
+          <span>{sideText(offer.recommended_side)}</span>
+        </div>
+        <div className="offer-prices">
+          <span>O {fmtMoney(offer.over_price)}</span>
+          <span>U {fmtMoney(offer.under_price)}</span>
+        </div>
+        <div className="offer-foot">
+          <span>{offer.recommendation}</span>
+          <span>{fmtPct(offer.probability)} · C{offer.confidence ?? "-"}</span>
+        </div>
+      </Link>
+      <button className="tiny-button watch-button" onClick={onWatch}>
+        <Bookmark size={13} />
+        <span>{watched ? "Watched" : "Watch"}</span>
+      </button>
+    </div>
   );
 }
 
@@ -781,7 +857,10 @@ function PropPage() {
   const [evidence, setEvidence] = useState<EvidencePacket | null>(null);
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
+  const [watching, setWatching] = useState(false);
+  const [watchNote, setWatchNote] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [watchMessage, setWatchMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     if (!propId) return;
@@ -811,12 +890,32 @@ function PropPage() {
     }
   }
 
+  async function watchThisProp() {
+    if (!detail) return;
+    setWatching(true);
+    setWatchMessage(null);
+    try {
+      const result = await api.createWatchlist({
+        prop_snapshot_id: detail.id,
+        watched_side: detail.side,
+        watched_bookmaker: detail.bookmaker,
+        notes: watchNote || null
+      });
+      setWatchMessage(result.duplicate ? "Already watched." : "Added to watchlist.");
+    } catch (err) {
+      setWatchMessage(err instanceof Error ? err.message : "Watch failed");
+    } finally {
+      setWatching(false);
+    }
+  }
+
   if (loading) return <LoadingBlock label="Loading prop card" />;
   if (!detail) return <Alert tone="danger" text={error ?? "Prop not found."} />;
 
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
+      {watchMessage && <Alert tone="warning" text={watchMessage} />}
       <section className="detail-hero">
         <div>
           <div className="eyebrow">{detail.bookmaker}</div>
@@ -829,6 +928,11 @@ function PropPage() {
           <span className={labelClass[detail.label] ?? "label"}>{detail.label}</span>
           <strong>{detail.side}</strong>
           <span>Confidence {detail.confidence}</span>
+          <input className="watch-note-input" value={watchNote} onChange={(event) => setWatchNote(event.target.value)} placeholder="Watch note" />
+          <button className="primary-button" onClick={watchThisProp} disabled={watching}>
+            {watching ? <Loader2 className="animate-spin" size={16} /> : <Bookmark size={16} />}
+            <span>{watching ? "Watching" : "Watch this prop"}</span>
+          </button>
         </div>
       </section>
 
@@ -1012,6 +1116,215 @@ function PlayerPage() {
       <button className="primary-button mt-4" onClick={() => navigate("/dashboard")}>
         <span>Back to board</span>
       </button>
+    </section>
+  );
+}
+
+function WatchlistPage() {
+  const [data, setData] = useState<WatchlistData | null>(null);
+  const [history, setHistory] = useState<WatchlistHistory | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setData(await api.watchlist());
+  }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    load()
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, [load]);
+
+  async function refreshAll() {
+    setRefreshing(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const board = await api.refreshCurrentBoard();
+      await api.refreshWatchlist();
+      await load();
+      const warnings = ((board.warnings as unknown[]) ?? []).length;
+      setMessage(warnings ? `Updated watchlist with ${warnings} board warnings.` : "Board and watchlist updated.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Watchlist refresh failed");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function refreshItem(item: WatchlistItem) {
+    setError(null);
+    await api.refreshWatchlistItem(item.id);
+    await load();
+  }
+
+  async function editNotes(item: WatchlistItem) {
+    const next = window.prompt("Watchlist notes", item.notes ?? "");
+    if (next === null) return;
+    await api.updateWatchlist(item.id, { notes: next });
+    await load();
+  }
+
+  async function archiveItem(item: WatchlistItem) {
+    await api.archiveWatchlist(item.id);
+    if (history?.item.id === item.id) setHistory(null);
+    await load();
+  }
+
+  async function viewHistory(item: WatchlistItem) {
+    setHistory(await api.watchlistHistory(item.id));
+  }
+
+  if (loading) return <LoadingBlock label="Loading watchlist" />;
+  const summary = data?.summary;
+  return (
+    <div className="space-y-5">
+      <section className="hero-band">
+        <div>
+          <div className="eyebrow">Watchlist</div>
+          <h1>Line movement tracker</h1>
+          <p>Save props from the board or detail page, then track line, price, model, readiness, availability, and result changes.</p>
+        </div>
+        <button className="primary-button" onClick={refreshAll} disabled={refreshing}>
+          {refreshing ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
+          <span>{refreshing ? "Refreshing" : "Refresh board + watchlist"}</span>
+        </button>
+      </section>
+      {error && <Alert tone="danger" text={error} />}
+      {message && <Alert tone="warning" text={message} />}
+      <section className="metric-grid">
+        <Metric title="Active" value={String(summary?.active ?? 0)} detail="Watched items" icon={Bookmark} />
+        <Metric title="Actionable" value={String(summary?.actionable ?? 0)} detail="Ready right now" icon={Sparkles} />
+        <Metric title="Moved" value={String(summary?.line_moved ?? 0)} detail="Best line changed" icon={Activity} />
+        <Metric title="Graded" value={String(summary?.graded ?? 0)} detail="Has result data" icon={Trophy} />
+      </section>
+      <section className="metric-grid">
+        <Metric title="Needs review" value={String(summary?.needs_review ?? 0)} detail="Identity/readiness blocked" icon={ShieldCheck} />
+        <Metric title="Rec changed" value={String(summary?.recommendation_changed ?? 0)} detail="Model label shifted" icon={Gauge} />
+        <Metric title="Availability" value={String(summary?.availability_changed ?? 0)} detail="Status changed" icon={AlertTriangle} />
+        <Metric title="History" value={String(data?.items.reduce((sum, item) => sum + item.event_count, 0) ?? 0)} detail="Stored events" icon={History} />
+      </section>
+      {data?.items.length ? (
+        <div className="watchlist-grid">
+          {data.items.map((item) => (
+            <WatchlistCard
+              key={item.id}
+              item={item}
+              onRefresh={() => refreshItem(item)}
+              onHistory={() => viewHistory(item)}
+              onEdit={() => editNotes(item)}
+              onArchive={() => archiveItem(item)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="empty-state large">No active watched props yet. Use Watch on a dashboard card, sportsbook offer slot, or prop detail page.</div>
+      )}
+      {history && <WatchlistHistoryPanel history={history} onClose={() => setHistory(null)} />}
+    </div>
+  );
+}
+
+function WatchlistCard({
+  item,
+  onRefresh,
+  onHistory,
+  onEdit,
+  onArchive
+}: {
+  item: WatchlistItem;
+  onRefresh: () => void;
+  onHistory: () => void;
+  onEdit: () => void;
+  onArchive: () => void;
+}) {
+  const best = item.current_best_offer;
+  const sameBook = item.same_book_offer;
+  const movement = item.movement;
+  const chips = [
+    movement.line_moved ? `${movement.line_direction} line` : null,
+    movement.price_moved ? "price moved" : null,
+    movement.best_book_changed ? "book changed" : null,
+    movement.recommendation_changed ? "rec changed" : null,
+    movement.readiness_changed ? "readiness changed" : null,
+    movement.availability_changed ? "availability changed" : null
+  ].filter(Boolean) as string[];
+  return (
+    <article className="watch-card">
+      <div className="watch-card-top">
+        <div>
+          <div className="grouped-kicker">{item.market_label}</div>
+          <h3>{item.player_name}</h3>
+          <p>{sideText(item.watched_side)} · watched {item.watched_bookmaker ?? "any book"} at {item.watched_line_value ?? "-"}</p>
+        </div>
+        <span className={`context-chip context-${best?.actionable ? "info" : best?.readiness_status === "unavailable" ? "danger" : "warning"}`}>
+          {best?.readiness_status ?? "no offer"}
+        </span>
+      </div>
+      <div className="watch-stats">
+        <Stat label="Current best" value={best ? `${best.bookmaker} ${best.line_value}` : "-"} compact />
+        <Stat label="Same book" value={sameBook ? `${sameBook.bookmaker} ${sameBook.line_value}` : "-"} compact />
+        <Stat label="Projection" value={fmtNum(best?.projected_mean)} compact />
+        <Stat label="Prob" value={fmtPct(best?.probability)} compact />
+        <Stat label="Conf" value={String(best?.confidence ?? "-")} compact />
+        <Stat label="Result" value={asText(item.result?.result)} compact />
+      </div>
+      <div className="movement-chips">
+        {chips.length ? chips.map((chip) => <span key={chip}>{chip}</span>) : <span>No major movement</span>}
+      </div>
+      <p className="watch-summary">{movement.summary}</p>
+      {item.notes && <p className="watch-note">{item.notes}</p>}
+      <div className="watch-actions">
+        <Link className="tiny-button" to={`/props/${best?.prop_snapshot_id ?? item.prop_snapshot_id}`}>View prop</Link>
+        <button className="tiny-button" onClick={onHistory}><History size={13} /> History</button>
+        <button className="tiny-button" onClick={onRefresh}><RefreshCcw size={13} /> Refresh</button>
+        <button className="tiny-button" onClick={onEdit}><Pencil size={13} /> Notes</button>
+        <button className="tiny-button" onClick={onArchive}><Archive size={13} /> Archive</button>
+      </div>
+    </article>
+  );
+}
+
+function WatchlistHistoryPanel({ history, onClose }: { history: WatchlistHistory; onClose: () => void }) {
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <History size={18} />
+        <h2>Watch history: {history.item.player_name}</h2>
+        <button className="ghost-button ml-auto" onClick={onClose}>Close</button>
+      </div>
+      <div className="detail-grid">
+        <div>
+          <h3 className="mini-heading">Events</h3>
+          <div className="event-list">
+            {history.events.map((event) => (
+              <div key={event.id} className={`event-row event-${event.severity}`}>
+                <strong>{event.event_type.replace(/_/g, " ")}</strong>
+                <span>{fmtTime(event.event_time)}</span>
+                <p>{event.message}</p>
+              </div>
+            ))}
+            {!history.events.length && <div className="empty-state">No events yet.</div>}
+          </div>
+        </div>
+        <div>
+          <h3 className="mini-heading">Offer snapshots</h3>
+          <div className="event-list">
+            {history.snapshots.map((snapshot, index) => (
+              <div key={`${snapshot.id ?? index}`} className="event-row">
+                <strong>{asText(snapshot.bookmaker)} {asText(snapshot.line_value)}</strong>
+                <span>{fmtTime(asText(snapshot.created_at, ""))}</span>
+                <p>{asText(snapshot.recommendation)} · {sideText(asText(snapshot.recommended_side, ""))} · C{asText(snapshot.confidence)}</p>
+              </div>
+            ))}
+            {!history.snapshots.length && <div className="empty-state">No snapshots yet.</div>}
+          </div>
+        </div>
+      </div>
     </section>
   );
 }
