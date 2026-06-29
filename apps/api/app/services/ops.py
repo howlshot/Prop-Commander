@@ -4,11 +4,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import get_settings
+from .availability_inference import infer_current_board_availability
 from .espn import refresh_recent
+from .entity_matching import identity_review_queue, verify_safe_identity_reviews
 from .game_reconciliation import reconcile_games
-from .injuries import refresh_injuries
+from .injuries import availability_review_queue, injuries_status, refresh_injuries
 from .odds_api import refresh_today
-from .queries import latest_sync, model_readiness_coverage, projection_audit
+from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, projection_audit
+from .watchlist import list_watchlist_items, watch_ready_edges
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -97,4 +100,111 @@ async def refresh_current_board() -> dict[str, Any]:
         "coverage": coverage,
         "audit": audit,
         "next_repair_action": _next_repair_action(coverage),
+    }
+
+
+def daily_prep_status() -> dict[str, Any]:
+    coverage = model_readiness_coverage()
+    audit = projection_audit()
+    grouped = dashboard_grouped(include_secondary=False)
+    matching_queue = identity_review_queue()
+    availability_queue = availability_review_queue()
+    injury_status = injuries_status()
+    watchlist = list_watchlist_items()
+    latest_odds = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "odds": {
+            "last_sync": latest_odds,
+            "latest_sync_run_id": (latest_odds or {}).get("id"),
+            "latest_prop_count": (coverage.get("sync") or {}).get("latest_props", 0),
+        },
+        "sync": coverage.get("sync") or {},
+        "identity": {
+            **(coverage.get("identity") or {}),
+            "review_count": (matching_queue.get("summary") or {}).get("needs_review", 0),
+            "safe_verify_count": (matching_queue.get("summary") or {}).get("safe_to_verify", 0),
+        },
+        "availability": {
+            **(coverage.get("availability") or {}),
+            "review_count": (availability_queue.get("summary") or {}).get("needs_review", 0),
+            "unknown_review_count": (availability_queue.get("summary") or {}).get("unknown_or_missing", 0),
+            "stale_review_count": (availability_queue.get("summary") or {}).get("stale", 0),
+        },
+        "injuries": {
+            "latestReport": injury_status.get("latestReport"),
+            "playersCovered": injury_status.get("playersCovered"),
+            "freshnessSummary": injury_status.get("freshnessSummary"),
+            "statusSummary": injury_status.get("statusSummary"),
+        },
+        "game_context": coverage.get("gameEnvironment") or {},
+        "readiness": {
+            **(coverage.get("readiness") or {}),
+            "ready_edge_count": len(grouped.get("ready_edges") or grouped.get("top_edges") or []),
+            "edges_needing_review_count": len(grouped.get("edges_needing_review") or []),
+        },
+        "watchlist": watchlist.get("summary") or {},
+        "audit": audit,
+        "recommended_next_action": _next_repair_action(coverage),
+    }
+
+
+async def run_daily_prep(
+    *,
+    refresh_board: bool = False,
+    refresh_injury_report: bool = False,
+    verify_safe_identities: bool = False,
+    infer_availability: bool = False,
+    watch_ready: bool = False,
+) -> dict[str, Any]:
+    steps: dict[str, Any] = {}
+    warnings: list[str] = []
+    ok = True
+
+    if refresh_board:
+        board_result = await refresh_current_board()
+        steps["refresh_board"] = board_result
+        warnings.extend(board_result.get("warnings") or [])
+        if not board_result.get("ok", True):
+            ok = False
+
+    if refresh_injury_report:
+        try:
+            steps["refresh_injuries"] = await refresh_injuries()
+            warnings.extend(steps["refresh_injuries"].get("warnings") or [])
+        except Exception as exc:
+            steps["refresh_injuries"] = {"status": "warning", "error": str(exc)}
+            warnings.append(f"Injury refresh failed: {exc}")
+
+    if verify_safe_identities:
+        try:
+            steps["verify_safe_identities"] = verify_safe_identity_reviews(verified_by="daily_prep")
+            warnings.extend(steps["verify_safe_identities"].get("warnings") or [])
+        except Exception as exc:
+            steps["verify_safe_identities"] = {"status": "warning", "error": str(exc)}
+            warnings.append(f"Safe identity verification failed: {exc}")
+
+    if infer_availability:
+        try:
+            steps["infer_availability"] = infer_current_board_availability()
+            warnings.extend(steps["infer_availability"].get("warnings") or [])
+        except Exception as exc:
+            steps["infer_availability"] = {"status": "warning", "error": str(exc)}
+            warnings.append(f"Availability inference failed: {exc}")
+
+    if watch_ready:
+        try:
+            steps["watch_ready_edges"] = watch_ready_edges(all_ready=True)
+            warnings.extend(steps["watch_ready_edges"].get("warnings") or [])
+        except Exception as exc:
+            steps["watch_ready_edges"] = {"status": "warning", "error": str(exc)}
+            warnings.append(f"Watch ready edges failed: {exc}")
+
+    return {
+        "ok": ok,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "steps": steps,
+        "warnings": warnings,
+        "daily_prep": daily_prep_status(),
     }

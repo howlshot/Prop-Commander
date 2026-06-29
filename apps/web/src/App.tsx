@@ -176,6 +176,7 @@ function Dashboard() {
   const [showAllOffers, setShowAllOffers] = useState(true);
   const [watchedKeys, setWatchedKeys] = useState<Set<string>>(new Set());
   const [watchMessage, setWatchMessage] = useState<string | null>(null);
+  const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     setError(null);
@@ -262,6 +263,11 @@ function Dashboard() {
     );
   }, [rawData?.props, query]);
 
+  const readyEdges = useMemo(() => {
+    const base = groupedData?.ready_edges ?? groupedData?.top_edges ?? [];
+    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+  }, [groupedData?.ready_edges, groupedData?.top_edges, marketMatchesScope, scope]);
+
   const topEdges = useMemo(() => {
     const base = groupedData?.top_edges ?? [];
     return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
@@ -321,6 +327,24 @@ function Dashboard() {
     }
   }
 
+  async function watchReadyEdges(all = false) {
+    setWatchMessage(null);
+    try {
+      const result = await api.watchReadyEdges({
+        all,
+        group_ids: all ? null : [...selectedReadyEdges]
+      });
+      setWatchMessage(
+        `Ready edges watched: ${asNumber(result.created_count)} added, ${asNumber(result.duplicate_count)} already watched, ${asNumber(result.skipped_count)} skipped.`
+      );
+      setSelectedReadyEdges(new Set());
+      const watchlist = await api.watchlist();
+      setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
+    } catch (err) {
+      setWatchMessage(err instanceof Error ? err.message : "Watch ready edges failed");
+    }
+  }
+
   if (loading) return <LoadingBlock label="Loading command board" />;
 
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
@@ -350,15 +374,38 @@ function Dashboard() {
       <section className="metric-grid">
         <Metric title="Games" value={String(summary?.games ?? rawData?.games.length ?? 0)} detail="Current WNBA slate" icon={Trophy} />
         <Metric title="Markets" value={String(summary?.markets ?? rawData?.props.length ?? 0)} detail={`${summary?.offers ?? rawData?.props.length ?? 0} sportsbook offers`} icon={Database} />
-        <Metric title="Ready edges" value={String(topEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
+        <Metric title="Ready edges" value={String(readyEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
         <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
 
       {groupedData ? (
         <>
           <section className="layout-grid">
-            <Panel title="Top model edges" icon={Star}>
-              <GroupedSpotlight markets={topEdges} empty="No play or lean candidates yet." />
+            <Panel title="Ready edges" icon={Sparkles}>
+              <div className="button-row mb-3">
+                <button className="ghost-button" onClick={() => watchReadyEdges(false)} disabled={!selectedReadyEdges.size}>
+                  <Bookmark size={16} />
+                  <span>Watch selected</span>
+                </button>
+                <button className="ghost-button" onClick={() => watchReadyEdges(true)} disabled={!readyEdges.length}>
+                  <Zap size={16} />
+                  <span>Watch all ready</span>
+                </button>
+              </div>
+              <GroupedSpotlight
+                markets={readyEdges}
+                empty="No ready edges yet. Clear identity and availability blockers first."
+                selectable
+                selectedIds={selectedReadyEdges}
+                onToggleSelected={(groupId) => {
+                  setSelectedReadyEdges((current) => {
+                    const next = new Set(current);
+                    if (next.has(groupId)) next.delete(groupId);
+                    else next.add(groupId);
+                    return next;
+                  });
+                }}
+              />
             </Panel>
             <Panel title="Edges needing review" icon={AlertTriangle}>
               <GroupedSpotlight markets={edgesNeedingReview} empty="No blocked edges right now." reviewMode />
@@ -535,12 +582,18 @@ function GroupedSpotlight({
   markets,
   empty,
   passMode = false,
-  reviewMode = false
+  reviewMode = false,
+  selectable = false,
+  selectedIds,
+  onToggleSelected
 }: {
   markets: GroupedMarket[];
   empty: string;
   passMode?: boolean;
   reviewMode?: boolean;
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onToggleSelected?: (groupId: string) => void;
 }) {
   if (!markets.length) return <div className="empty-state">{empty}</div>;
   return (
@@ -553,7 +606,18 @@ function GroupedSpotlight({
           ? [...market.projection_summary.risks, ...market.projection_summary.missing_data]
           : market.projection_summary.drivers;
         return (
-          <Link key={market.group_id} to={`/props/${offer.prop_snapshot_id}`} className="spotlight-card">
+          <div key={market.group_id} className="spotlight-card">
+            {selectable && (
+              <label className="select-row">
+                <input
+                  type="checkbox"
+                  checked={selectedIds?.has(market.group_id) ?? false}
+                  onChange={() => onToggleSelected?.(market.group_id)}
+                />
+                <span>Select for watchlist</span>
+              </label>
+            )}
+            <Link to={`/props/${offer.prop_snapshot_id}`} className="spotlight-link">
             <div className="spotlight-main">
               <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
               {reviewMode && <span className="risk-badge">{market.readiness?.status ?? "review"}</span>}
@@ -573,7 +637,8 @@ function GroupedSpotlight({
               <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
             </div>
             <p>{drivers[0] ?? market.projection_summary.quick_reason ?? "Projection tracked for calibration."}</p>
-          </Link>
+            </Link>
+          </div>
         );
       })}
     </div>
@@ -1384,6 +1449,7 @@ function ResultsPage() {
 
 function SettingsPage() {
   const [data, setData] = useState<Record<string, unknown> | null>(null);
+  const [dailyPrep, setDailyPrep] = useState<Record<string, unknown> | null>(null);
   const [matching, setMatching] = useState<MatchingStatus | null>(null);
   const [matchingReview, setMatchingReview] = useState<MatchingReviewQueue | null>(null);
   const [audit, setAudit] = useState<ProjectionAudit | null>(null);
@@ -1395,8 +1461,9 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue] = await Promise.all([
       api.settings(),
+      api.dailyPrep(),
       api.matchingStatus(),
       api.matchingReviewQueue(),
       api.projectionAudit(),
@@ -1404,6 +1471,7 @@ function SettingsPage() {
       api.injuriesReviewQueue()
     ]);
     setData(settings);
+    setDailyPrep(prepStatus);
     setMatching(matchingStatus);
     setMatchingReview(matchingQueue);
     setAudit(projectionAudit);
@@ -1449,12 +1517,32 @@ function SettingsPage() {
       setRefreshingInjuries(false);
     }
   }
+  async function runPrepAction(payload: Record<string, boolean>) {
+    setRefreshingCurrent(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.runDailyPrep(payload));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Daily prep action failed");
+    } finally {
+      setRefreshingCurrent(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
+      <DailyPrepCard
+        data={dailyPrep}
+        busy={refreshingCurrent}
+        onRefresh={() => runPrepAction({ refresh_board: true })}
+        onVerify={() => runPrepAction({ verify_safe_identities: true })}
+        onInfer={() => runPrepAction({ infer_availability: true })}
+        onWatchReady={() => runPrepAction({ watch_ready_edges: true })}
+      />
       <CurrentBoardReadiness
         coverage={coverage}
         nextRepairAction={asText(readiness.nextRepairAction, "Refresh current board and review readiness warnings.")}
@@ -1546,6 +1634,68 @@ function CurrentBoardReadiness({
       </div>
       <div className="note">{nextRepairAction}</div>
       {Boolean(sync.legacy_fallback_active) && <Alert tone="warning" text="Latest board is using legacy timestamp fallback because current rows are not sync-run tagged." />}
+    </section>
+  );
+}
+
+function DailyPrepCard({
+  data,
+  busy,
+  onRefresh,
+  onVerify,
+  onInfer,
+  onWatchReady
+}: {
+  data: Record<string, unknown> | null;
+  busy: boolean;
+  onRefresh: () => Promise<void>;
+  onVerify: () => Promise<void>;
+  onInfer: () => Promise<void>;
+  onWatchReady: () => Promise<void>;
+}) {
+  const identity = (data?.identity as Record<string, unknown> | undefined) ?? {};
+  const availability = (data?.availability as Record<string, unknown> | undefined) ?? {};
+  const readiness = (data?.readiness as Record<string, unknown> | undefined) ?? {};
+  const sync = (data?.sync as Record<string, unknown> | undefined) ?? {};
+  const game = (data?.game_context as Record<string, unknown> | undefined) ?? {};
+  const watchlist = (data?.watchlist as Record<string, unknown> | undefined) ?? {};
+  return (
+    <section className="panel readiness-panel">
+      <div className="panel-heading">
+        <Sparkles size={18} />
+        <h2>Today's board prep</h2>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Sync tagged" value={`${asNumber(sync.props_with_sync_run_id)}/${asNumber(sync.latest_props)}`} compact />
+        <Stat label="Safe IDs" value={String(asNumber(identity.safe_verify_count))} compact />
+        <Stat label="Availability review" value={String(asNumber(availability.review_count))} compact />
+        <Stat label="Game gaps" value={String(asNumber(game.missing_spread_or_total_markets))} compact />
+        <Stat label="Ready edges" value={String(asNumber(readiness.ready_edge_count))} compact />
+        <Stat label="Watchlist" value={String(asNumber(watchlist.active))} compact />
+      </div>
+      <div className="button-row">
+        <button className="primary-button" onClick={onRefresh} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+          <span>Refresh + check readiness</span>
+        </button>
+        <button className="ghost-button" onClick={onVerify} disabled={busy || !asNumber(identity.safe_verify_count)}>
+          <ShieldCheck size={16} />
+          <span>Verify safe identities</span>
+        </button>
+        <button className="ghost-button" onClick={onInfer} disabled={busy}>
+          <AlertTriangle size={16} />
+          <span>Infer availability</span>
+        </button>
+        <a className="ghost-button" href="#availability-review">
+          <ListFilter size={16} />
+          <span>Open availability review</span>
+        </a>
+        <button className="ghost-button" onClick={onWatchReady} disabled={busy || !asNumber(readiness.ready_edge_count)}>
+          <Bookmark size={16} />
+          <span>Watch ready edges</span>
+        </button>
+      </div>
+      <div className="note">{asText(data?.recommended_next_action, "Refresh current board and review readiness warnings.")}</div>
     </section>
   );
 }
@@ -1663,6 +1813,20 @@ function IdentityMatchingSection({
     }
   }
 
+  async function verifySafeRows() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await api.verifySafeMatchingReviews();
+      setMessage(`Verified ${asNumber(result.verified_count)} identities. ${asNumber(result.skipped_count)} skipped.`);
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Bulk verification failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function removeOverride(row: Record<string, unknown>) {
     if (!row.id) return;
     setBusy(true);
@@ -1684,6 +1848,10 @@ function IdentityMatchingSection({
       <div className="panel-heading">
         <ShieldCheck size={18} />
         <h2>Identity matching</h2>
+        <button className="ghost-button ml-auto" onClick={verifySafeRows} disabled={busy || !asNumber(reviewQueue?.summary?.safe_to_verify)}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <ShieldCheck size={16} />}
+          <span>Verify safe identities</span>
+        </button>
       </div>
       <div className="stat-grid readiness-grid">
         <Stat label="Players" value={String(matching.total_prop_players ?? 0)} compact />
@@ -1767,6 +1935,7 @@ function AvailabilitySection({
   refreshing: boolean;
 }) {
   const [form, setForm] = useState({ player_name: "", team_name: "", status: "questionable", injury_description: "", note: "", expires_at: "" });
+  const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -1839,8 +2008,42 @@ function AvailabilitySection({
     }
   }
 
+  async function bulkStatus(status: string) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await api.markAvailabilitySelected({
+        prop_player_ids: [...selectedRows],
+        status,
+        note: `Marked ${status} from bulk availability review`
+      });
+      setSelectedRows(new Set());
+      setMessage(`Updated ${asNumber(result.updated_count)} statuses. ${asNumber(result.skipped_count)} skipped.`);
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Bulk status update failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function clearSelected() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await api.clearAvailabilitySelected({ prop_player_ids: [...selectedRows] });
+      setSelectedRows(new Set());
+      setMessage(`Cleared ${asNumber(result.cleared_count)} statuses. ${asNumber(result.skipped_count)} skipped.`);
+      await onChanged();
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Bulk clear failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
-    <section className="panel">
+    <section className="panel" id="availability-review">
       <div className="panel-heading">
         <AlertTriangle size={18} />
         <h2>Availability / injury status</h2>
@@ -1877,9 +2080,16 @@ function AvailabilitySection({
         </div>
         <div className="mini-table-wrap">
           <h3>Current-board review</h3>
+          <div className="button-row mb-3">
+            <button className="tiny-button" onClick={() => bulkStatus("available")} disabled={busy || !selectedRows.size}>Mark selected available today</button>
+            <button className="tiny-button" onClick={() => bulkStatus("questionable")} disabled={busy || !selectedRows.size}>Questionable</button>
+            <button className="tiny-button" onClick={() => bulkStatus("out")} disabled={busy || !selectedRows.size}>Out</button>
+            <button className="tiny-button" onClick={clearSelected} disabled={busy || !selectedRows.size}>Clear selected</button>
+          </div>
           <table className="mini-table settings-table">
             <thead>
               <tr>
+                <th>Select</th>
                 <th>Player</th>
                 <th>Status</th>
                 <th>Markets</th>
@@ -1891,6 +2101,21 @@ function AvailabilitySection({
                 const availability = (row.availability as Record<string, unknown> | undefined) ?? {};
                 return (
                   <tr key={`${row.prop_player_id}-${index}`}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={selectedRows.has(Number(row.prop_player_id))}
+                        onChange={() => {
+                          setSelectedRows((current) => {
+                            const next = new Set(current);
+                            const id = Number(row.prop_player_id);
+                            if (next.has(id)) next.delete(id);
+                            else next.add(id);
+                            return next;
+                          });
+                        }}
+                      />
+                    </td>
                     <td>
                       <strong>{asText(row.player_name)}</strong>
                       <span>{asText(row.team_name ?? row.matchup_hint, "")}</span>

@@ -489,8 +489,20 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         model_counts[model] = model_counts.get(model, 0) + 1
 
     edge_markets = [market for market in markets if market["best_offer"].get("recommendation") in {"PLAY", "LEAN"}]
-    top_edges = [market for market in edge_markets if market.get("readiness", {}).get("actionable")][:8]
-    edges_needing_review = [market for market in edge_markets if not market.get("readiness", {}).get("actionable")][:8]
+    ready_edges = [
+        market
+        for market in edge_markets
+        if market.get("readiness", {}).get("actionable")
+        and (market.get("match") or {}).get("matched")
+        and not (market.get("match") or {}).get("is_low_confidence")
+        and ((market.get("availability") or {}).get("player_status") not in {None, "unknown"})
+        and (market.get("availability") or {}).get("freshness_status") == "fresh"
+        and (market.get("projection_summary") or {}).get("model_version") == "player_history_v1"
+        and (market.get("game_context") or {}).get("spread") is not None
+        and (market.get("game_context") or {}).get("total") is not None
+    ]
+    top_edges = ready_edges[:8]
+    edges_needing_review = [market for market in edge_markets if market not in ready_edges]
     top_passes = [market for market in markets if market["best_offer"].get("recommendation") == "PASS"][:8]
     unmatched_players = {
         int(market["player_id"])
@@ -504,6 +516,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "games": board["games"],
         "matchups": list(matchup_map.values()),
         "markets": markets,
+        "ready_edges": ready_edges,
         "top_edges": top_edges,
         "edges_needing_review": edges_needing_review,
         "top_passes": top_passes,

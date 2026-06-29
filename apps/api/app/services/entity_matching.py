@@ -504,6 +504,78 @@ def verify_identity_review(prop_player_id: int, verified_by: str | None = "setti
     )
 
 
+def verify_safe_identity_reviews(verified_by: str | None = "daily_prep") -> dict[str, Any]:
+    queue = identity_review_queue()
+    verified: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for row in queue["rows"]:
+        prop_player_id = int(row["prop_player_id"])
+        if not row.get("can_verify"):
+            skipped.append(
+                {
+                    "prop_player_id": prop_player_id,
+                    "player_name": row.get("prop_player_name"),
+                    "reason": row.get("verification_reason") or "requires_manual_review",
+                }
+            )
+            continue
+        try:
+            verified.append(verify_identity_review(prop_player_id, verified_by=verified_by))
+        except ValueError as exc:
+            skipped.append(
+                {
+                    "prop_player_id": prop_player_id,
+                    "player_name": row.get("prop_player_name"),
+                    "reason": str(exc),
+                }
+            )
+    return {
+        "verified_count": len(verified),
+        "skipped_count": len(skipped),
+        "verified": verified,
+        "skipped": skipped,
+        "warnings": [f"{len(skipped)} identity rows still require manual review."] if skipped else [],
+    }
+
+
+def verify_selected_identity_reviews(prop_player_ids: list[int], verified_by: str | None = "settings") -> dict[str, Any]:
+    queue = identity_review_queue()
+    rows = {int(row["prop_player_id"]): row for row in queue["all_rows"]}
+    verified: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for prop_player_id in prop_player_ids:
+        row = rows.get(int(prop_player_id))
+        if row is None:
+            skipped.append({"prop_player_id": prop_player_id, "reason": "Prop player is not on the current board."})
+            continue
+        if not row.get("can_verify"):
+            skipped.append(
+                {
+                    "prop_player_id": prop_player_id,
+                    "player_name": row.get("prop_player_name"),
+                    "reason": row.get("verification_reason") or "requires_manual_review",
+                }
+            )
+            continue
+        try:
+            verified.append(verify_identity_review(int(prop_player_id), verified_by=verified_by))
+        except ValueError as exc:
+            skipped.append(
+                {
+                    "prop_player_id": prop_player_id,
+                    "player_name": row.get("prop_player_name"),
+                    "reason": str(exc),
+                }
+            )
+    return {
+        "verified_count": len(verified),
+        "skipped_count": len(skipped),
+        "verified": verified,
+        "skipped": skipped,
+        "warnings": [f"{len(skipped)} selected identity rows were not verified."] if skipped else [],
+    }
+
+
 def list_identity_overrides(active_only: bool = True) -> list[dict[str, Any]]:
     clause = "WHERE io.active = 1" if active_only else ""
     with connect() as conn:

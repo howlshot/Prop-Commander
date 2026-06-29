@@ -45,7 +45,18 @@ pnpm dev:bridge
 
 ## Operating Workflow
 
-1. Refresh the current board and readiness state:
+1. Run Daily Prep from Settings or call the endpoint:
+
+```bash
+curl http://127.0.0.1:8000/api/ops/daily-prep
+curl -X POST http://127.0.0.1:8000/api/ops/daily-prep/run \
+  -H 'Content-Type: application/json' \
+  -d '{"refresh_board":true,"verify_safe_identities":true,"infer_availability":true}'
+```
+
+Daily Prep reports current-board freshness, sync tagging, identity blockers, availability gaps, game-context coverage, ready edges, edges needing review, active watchlist count, and the next recommended repair action.
+
+2. Refresh the current board and readiness state:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board
@@ -53,35 +64,63 @@ curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board
 
 This runs the current Odds refresh, checks ESPN stat freshness, reconciles games, attempts injury refresh, and returns current-board readiness metrics. Odds refresh is the critical step; ESPN and injury provider failures return warnings so the board remains usable.
 
-2. If you need separate manual steps, refresh Odds data:
+3. Verify safe identity matches:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/matching/review/verify-safe
+```
+
+4. Infer availability from fresh official injury report absence when safe:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/injuries/infer-current-board-availability
+```
+
+Inference only marks a current-board player available when the official report is fresh, parser coverage confirms the relevant team/game, the player is not listed with an injury status, and no manual status overrides it. Unknown availability remains a blocker when these checks are not satisfied.
+
+5. Manually review remaining unknown or stale statuses in Settings, or bulk mark selected rows:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
+  -H 'Content-Type: application/json' \
+  -d '{"prop_player_ids":[123],"status":"available","note":"cleared before tip"}'
+```
+
+6. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
+7. Watch selected ready edges:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/watchlist/watch-ready-edges \
+  -H 'Content-Type: application/json' \
+  -d '{"all":true}'
+```
+
+8. Track movement on Watchlist and refresh as needed.
+9. If you need separate manual steps, refresh Odds data:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/refresh/today
 ```
 
-3. Refresh ESPN stat history:
+10. Refresh ESPN stat history:
 
 ```bash
 curl -X POST 'http://127.0.0.1:8000/api/stats/refresh/recent?days=45'
 ```
 
-4. Reconcile Odds games to ESPN games:
+11. Reconcile Odds games to ESPN games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/games/reconcile
 ```
 
-5. Refresh injuries:
+12. Refresh injuries:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/refresh
 ```
 
-6. Open Settings, use Current Board Readiness, verify safe identity rows, add manual overrides for unsafe matches, review availability, and add manual player statuses when needed.
-7. Review the grouped dashboard. Top Edges are actionability-gated; blocked edges appear under Edges Needing Review.
-8. Add watched props from a grouped card, sportsbook offer slot, or prop detail page.
-9. Open Watchlist and use Refresh Board + Watchlist to update line movement.
-10. Grade final games:
+13. Grade final games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
@@ -93,6 +132,8 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/dashboard`
 - `GET /api/dashboard/grouped`
 - `POST /api/ops/refresh-current-board`
+- `GET /api/ops/daily-prep`
+- `POST /api/ops/daily-prep/run`
 - `POST /api/refresh/today`
 - `POST /api/refresh/game/{game_id}`
 - `POST /api/stats/refresh/recent`
@@ -111,22 +152,30 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `DELETE /api/watchlist/{id}`
 - `POST /api/watchlist/{id}/refresh`
 - `POST /api/watchlist/refresh`
+- `POST /api/watchlist/watch-ready-edges`
 - `GET /api/watchlist/{id}/history`
 - `GET /api/settings/status`
 - `GET /api/projections/audit`
 - `GET /api/matching/review-queue`
 - `POST /api/matching/review/{prop_player_id}/verify`
+- `POST /api/matching/review/verify-safe`
+- `POST /api/matching/review/verify-selected`
 - `GET /api/injuries/review-queue`
+- `POST /api/injuries/infer-current-board-availability`
+- `POST /api/injuries/review/mark-selected`
+- `POST /api/injuries/review/clear-selected`
 
 ## Identity Matching
 
-Settings includes an Identity Matching section for low-confidence, unmatched, ambiguous, and manual rows. v0.3.2 adds a current-board review queue with one row per affected prop player, plus a safe Verify action for exact unique ESPN/stat candidates with logs.
+Settings includes an Identity Matching section for low-confidence, unmatched, ambiguous, and manual rows. The current-board review queue has one row per affected prop player, plus single-row and bulk safe Verify actions for exact unique ESPN/stat candidates with logs.
 
 Endpoints:
 
 - `GET /api/matching/status`
 - `GET /api/matching/review-queue`
 - `POST /api/matching/review/{prop_player_id}/verify`
+- `POST /api/matching/review/verify-safe`
+- `POST /api/matching/review/verify-selected`
 - `GET /api/matching/candidates?name={name}&team={team}`
 - `POST /api/matching/overrides`
 - `PUT /api/matching/overrides/{id}`
@@ -138,19 +187,22 @@ Manual overrides and safe verified rows set confidence to `1.0` and verified to 
 
 ## Injury And Availability
 
-The official injury parser is conservative. Use the Settings Availability Review queue when current-board players are unknown, missing, or stale. Manual status entry is the reliable fallback when the parser misses a player or when status needs immediate correction.
+The official injury parser is conservative. Use the Settings Availability Review queue when current-board players are unknown, missing, or stale. Availability inference can mark a player available only when a fresh official report confirms team/game coverage and the player is not listed. Manual status entry remains the reliable fallback when parser coverage is missing or status needs immediate correction.
 
 Endpoints:
 
 - `POST /api/injuries/refresh`
 - `POST /api/injuries/manual`
+- `POST /api/injuries/infer-current-board-availability`
 - `GET /api/injuries/status`
 - `GET /api/injuries/review-queue`
+- `POST /api/injuries/review/mark-selected`
+- `POST /api/injuries/review/clear-selected`
 - `GET /api/injuries/reports/{id}/raw`
 - `PUT /api/injuries/statuses/{id}`
 - `POST /api/injuries/statuses/{id}/expire`
 
-Manual statuses default to stale after 24 hours unless `expires_at` or `report_date` is provided.
+Manual statuses default to stale after today’s game when the player is on the current board, otherwise after 24 hours unless `expires_at` or `report_date` is provided.
 
 ## Current-Board Readiness
 
@@ -162,6 +214,8 @@ Grouped dashboard markets and prop evidence include a readiness block:
 - `unavailable`: player is out or inactive.
 
 The board keeps model labels visible but gates actionability. A `PLAY` can appear as “needs review” until identity, logs, availability, and game context are repaired.
+
+The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/`LEAN` grouped markets with verified/high-confidence identity, enough matched logs, fresh known or inferred availability, player-history projections, and spread/total context. Blocked edges stay in Edges Needing Review.
 
 ## Game Odds Context
 
@@ -180,6 +234,8 @@ Watchlist movement compares the original watched state to the current latest boa
 - Recommendation, confidence, readiness, availability, book changes, disappeared offers, and grading results are stored as watchlist events.
 
 There is no scheduler or push notification system yet. Use Watchlist's Refresh Board + Watchlist button to run the current-board refresh and then recompute watchlist movement summaries.
+
+Ready Edge actions can watch selected ready grouped markets or all ready grouped markets. Duplicate active watches are skipped by the same group/side/book rules as normal Watchlist creation.
 
 ## Testing
 

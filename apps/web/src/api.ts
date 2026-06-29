@@ -36,6 +36,9 @@ export const api = {
   dashboardGrouped: (includeSecondary = false) =>
     request<GroupedDashboardData>(`/dashboard/grouped?include_secondary=${includeSecondary ? "true" : "false"}`),
   refreshCurrentBoard: () => request<Record<string, unknown>>("/ops/refresh-current-board", { method: "POST" }),
+  dailyPrep: () => request<Record<string, unknown>>("/ops/daily-prep"),
+  runDailyPrep: (payload: Record<string, boolean>) =>
+    request<Record<string, unknown>>("/ops/daily-prep/run", { method: "POST", body: JSON.stringify(payload) }),
   refreshToday: () => request<{ events_inserted: number; props_inserted: number }>("/refresh/today", { method: "POST" }),
   refreshStats: (days = 45) =>
     request<Record<string, unknown>>(`/stats/refresh/recent?days=${days}`, { method: "POST" }),
@@ -56,9 +59,12 @@ export const api = {
     request<{ archived: boolean; item: WatchlistItem }>(`/watchlist/${id}`, { method: "DELETE" }),
   refreshWatchlistItem: (id: string | number) => request<WatchlistItem>(`/watchlist/${id}/refresh`, { method: "POST" }),
   refreshWatchlist: () => request<Record<string, unknown>>("/watchlist/refresh", { method: "POST" }),
+  watchReadyEdges: (payload: { group_ids?: string[] | null; all?: boolean }) =>
+    request<Record<string, unknown>>("/watchlist/watch-ready-edges", { method: "POST", body: JSON.stringify(payload) }),
   watchlistHistory: (id: string | number) => request<WatchlistHistory>(`/watchlist/${id}/history`),
   refreshInjuries: () => request<Record<string, unknown>>("/injuries/refresh", { method: "POST" }),
   injuriesStatus: () => request<InjuryStatusData>("/injuries/status"),
+  inferAvailability: () => request<Record<string, unknown>>("/injuries/infer-current-board-availability", { method: "POST" }),
   createManualInjury: (payload: ManualInjuryPayload) =>
     request<Record<string, unknown>>("/injuries/manual", { method: "POST", body: JSON.stringify(payload) }),
   updateInjuryStatus: (id: string | number, payload: Partial<ManualInjuryPayload>) =>
@@ -66,12 +72,22 @@ export const api = {
   expireInjuryStatus: (id: string | number) =>
     request<Record<string, unknown>>(`/injuries/statuses/${id}/expire`, { method: "POST" }),
   injuriesReviewQueue: () => request<AvailabilityReviewQueue>("/injuries/review-queue"),
+  markAvailabilitySelected: (payload: { prop_player_ids: number[]; status: string; note?: string | null; expires_at?: string | null }) =>
+    request<Record<string, unknown>>("/injuries/review/mark-selected", { method: "POST", body: JSON.stringify(payload) }),
+  clearAvailabilitySelected: (payload: { prop_player_ids: number[] }) =>
+    request<Record<string, unknown>>("/injuries/review/clear-selected", { method: "POST", body: JSON.stringify(payload) }),
   matchingStatus: () => request<MatchingStatus>("/matching/status"),
   matchingReviewQueue: () => request<MatchingReviewQueue>("/matching/review-queue"),
   verifyMatchingReview: (propPlayerId: string | number) =>
     request<Record<string, unknown>>(`/matching/review/${propPlayerId}/verify`, {
       method: "POST",
       body: JSON.stringify({ verified_by: "settings" })
+    }),
+  verifySafeMatchingReviews: () => request<Record<string, unknown>>("/matching/review/verify-safe", { method: "POST" }),
+  verifySelectedMatchingReviews: (propPlayerIds: number[]) =>
+    request<Record<string, unknown>>("/matching/review/verify-selected", {
+      method: "POST",
+      body: JSON.stringify({ prop_player_ids: propPlayerIds, verified_by: "settings" })
     }),
   matchingCandidates: (name: string, team = "") =>
     request<{ candidates: MatchingCandidate[] }>(

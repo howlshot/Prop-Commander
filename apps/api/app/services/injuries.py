@@ -196,6 +196,87 @@ def manual_status(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _player_review_row(prop_player_id: int) -> dict[str, Any] | None:
+    return next((row for row in _latest_prop_player_rows() if int(row["prop_player_id"]) == int(prop_player_id)), None)
+
+
+def _default_expiry_for_player(prop_player_id: int) -> str:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT MAX(g.commence_time) AS commence_time
+            FROM player_prop_snapshots pps
+            JOIN games g ON g.id = pps.game_id
+            WHERE pps.player_id = ?
+            """,
+            (prop_player_id,),
+        ).fetchone()
+    parsed = parse_datetime(row["commence_time"] if row and row["commence_time"] else None)
+    if parsed is not None:
+        return (parsed.astimezone(timezone.utc) + timedelta(hours=5)).isoformat()
+    return (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+
+
+def mark_review_statuses(
+    prop_player_ids: list[int],
+    status: str,
+    note: str | None = None,
+    expires_at: str | None = None,
+) -> dict[str, Any]:
+    normalized = normalize_status(status)
+    updated: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for prop_player_id in prop_player_ids:
+        row = _player_review_row(int(prop_player_id))
+        if row is None:
+            skipped.append({"prop_player_id": prop_player_id, "reason": "Prop player is not on the current board."})
+            continue
+        updated.append(
+            upsert_status_snapshot(
+                player_name=str(row.get("prop_player_name") or row.get("player_name") or ""),
+                team_name=row.get("prop_team_name"),
+                status=normalized,
+                source="manual",
+                confidence=1.0,
+                expires_at=expires_at or _default_expiry_for_player(int(prop_player_id)),
+                note=note or f"Marked {normalized} from current-board availability review.",
+                raw_payload={
+                    "prop_player_id": prop_player_id,
+                    "status": normalized,
+                    "source": "availability_review_bulk",
+                },
+            )
+        )
+    return {
+        "updated_count": len(updated),
+        "skipped_count": len(skipped),
+        "updated": updated,
+        "skipped": skipped,
+    }
+
+
+def clear_review_statuses(prop_player_ids: list[int]) -> dict[str, Any]:
+    expired: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for prop_player_id in prop_player_ids:
+        availability = latest_availability(int(prop_player_id))
+        status_id = availability.get("status_id")
+        if not status_id:
+            skipped.append({"prop_player_id": prop_player_id, "reason": "No stored status to clear."})
+            continue
+        cleared = expire_status_snapshot(int(status_id))
+        if cleared is None:
+            skipped.append({"prop_player_id": prop_player_id, "reason": "Stored status was not found."})
+        else:
+            expired.append(cleared)
+    return {
+        "cleared_count": len(expired),
+        "skipped_count": len(skipped),
+        "cleared": expired,
+        "skipped": skipped,
+    }
+
+
 def update_status_snapshot(status_id: int, payload: dict[str, Any]) -> dict[str, Any] | None:
     with connect() as conn:
         existing = conn.execute("SELECT * FROM player_status_snapshots WHERE id = ?", (status_id,)).fetchone()

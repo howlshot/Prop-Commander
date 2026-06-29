@@ -9,6 +9,7 @@ from ..config import get_settings
 from ..db import connect, json_dumps
 from ..markets import MARKET_LABELS
 from ..services.ai_bridge import analyze_prop, bridge_status
+from ..services.availability_inference import infer_current_board_availability
 from ..services.entity_matching import (
     create_identity_override,
     delete_identity_override,
@@ -17,22 +18,26 @@ from ..services.entity_matching import (
     matching_status,
     unmatched_prop_players,
     update_identity_override,
+    verify_safe_identity_reviews,
     verify_identity_review,
+    verify_selected_identity_reviews,
 )
 from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
 from ..services.injuries import (
     availability_review_queue,
+    clear_review_statuses,
     expire_status_snapshot,
     injuries_status,
     injury_report_raw,
     manual_status,
+    mark_review_statuses,
     refresh_injuries,
     update_status_snapshot,
 )
 from ..services.odds_api import refresh_game, refresh_today
-from ..services.ops import refresh_current_board
+from ..services.ops import daily_prep_status, refresh_current_board, run_daily_prep
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
@@ -45,6 +50,7 @@ from ..services.watchlist import (
     refresh_watchlist_item,
     refresh_watchlist_items,
     update_watchlist_item,
+    watch_ready_edges,
     watchlist_history,
 )
 from ..services.queries import (
@@ -88,6 +94,35 @@ class WatchlistUpdateIn(BaseModel):
     watched_bookmaker: str | None = None
     watched_line_value: float | None = None
     status: str | None = None
+
+
+class WatchReadyEdgesIn(BaseModel):
+    group_ids: list[str] | None = None
+    all: bool = False
+
+
+class DailyPrepRunIn(BaseModel):
+    refresh_board: bool = False
+    refresh_injuries: bool = False
+    verify_safe_identities: bool = False
+    infer_availability: bool = False
+    watch_ready_edges: bool = False
+
+
+class VerifySelectedIn(BaseModel):
+    prop_player_ids: list[int]
+    verified_by: str | None = "settings"
+
+
+class AvailabilityMarkSelectedIn(BaseModel):
+    prop_player_ids: list[int]
+    status: str
+    note: str | None = None
+    expires_at: str | None = None
+
+
+class AvailabilityClearSelectedIn(BaseModel):
+    prop_player_ids: list[int]
 
 
 class GradeIn(BaseModel):
@@ -164,6 +199,22 @@ async def get_dashboard_grouped(include_secondary: bool = Query(False)) -> dict[
 @router.post("/ops/refresh-current-board")
 async def post_refresh_current_board() -> dict[str, Any]:
     return await refresh_current_board()
+
+
+@router.get("/ops/daily-prep")
+async def get_daily_prep() -> dict[str, Any]:
+    return daily_prep_status()
+
+
+@router.post("/ops/daily-prep/run")
+async def post_daily_prep_run(payload: DailyPrepRunIn) -> dict[str, Any]:
+    return await run_daily_prep(
+        refresh_board=payload.refresh_board,
+        refresh_injury_report=payload.refresh_injuries,
+        verify_safe_identities=payload.verify_safe_identities,
+        infer_availability=payload.infer_availability,
+        watch_ready=payload.watch_ready_edges,
+    )
 
 
 @router.post("/refresh/today")
@@ -339,6 +390,11 @@ async def post_watchlist(payload: WatchlistIn) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.post("/watchlist/watch-ready-edges")
+async def post_watch_ready_edges(payload: WatchReadyEdgesIn) -> dict[str, Any]:
+    return watch_ready_edges(group_ids=payload.group_ids, all_ready=payload.all)
+
+
 @router.patch("/watchlist/{item_id}")
 async def patch_watchlist_item(item_id: int, payload: WatchlistUpdateIn) -> dict[str, Any]:
     updated = update_watchlist_item(item_id, payload.model_dump(exclude_unset=True))
@@ -461,6 +517,16 @@ async def post_matching_review_verify(prop_player_id: int, payload: VerifyIdenti
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/matching/review/verify-safe")
+async def post_matching_review_verify_safe() -> dict[str, Any]:
+    return verify_safe_identity_reviews(verified_by="settings_bulk")
+
+
+@router.post("/matching/review/verify-selected")
+async def post_matching_review_verify_selected(payload: VerifySelectedIn) -> dict[str, Any]:
+    return verify_selected_identity_reviews(payload.prop_player_ids, verified_by=payload.verified_by)
+
+
 @router.post("/matching/overrides")
 async def post_matching_overrides(payload: MatchingOverrideIn) -> dict[str, Any]:
     return await post_matching_override(payload)
@@ -492,6 +558,11 @@ async def post_injuries_refresh() -> dict[str, Any]:
     return await refresh_injuries()
 
 
+@router.post("/injuries/infer-current-board-availability")
+async def post_infer_current_board_availability() -> dict[str, Any]:
+    return infer_current_board_availability()
+
+
 @router.post("/injuries/manual")
 async def post_injuries_manual(payload: ManualInjuryIn) -> dict[str, Any]:
     return manual_status(payload.model_dump())
@@ -505,6 +576,21 @@ async def get_injuries_status() -> dict[str, Any]:
 @router.get("/injuries/review-queue")
 async def get_injuries_review_queue() -> dict[str, Any]:
     return availability_review_queue()
+
+
+@router.post("/injuries/review/mark-selected")
+async def post_injuries_review_mark_selected(payload: AvailabilityMarkSelectedIn) -> dict[str, Any]:
+    return mark_review_statuses(
+        prop_player_ids=payload.prop_player_ids,
+        status=payload.status,
+        note=payload.note,
+        expires_at=payload.expires_at,
+    )
+
+
+@router.post("/injuries/review/clear-selected")
+async def post_injuries_review_clear_selected(payload: AvailabilityClearSelectedIn) -> dict[str, Any]:
+    return clear_review_statuses(payload.prop_player_ids)
 
 
 @router.get("/injuries/reports/{report_id}/raw")

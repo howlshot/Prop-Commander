@@ -583,6 +583,54 @@ def list_watchlist_items(include_archived: bool = False) -> dict[str, Any]:
     return {"summary": summary, "items": rows}
 
 
+def watch_ready_edges(group_ids: list[str] | None = None, all_ready: bool = False) -> dict[str, Any]:
+    from .queries import dashboard_grouped
+
+    board = dashboard_grouped(include_secondary=False)
+    ready_edges = board.get("ready_edges") or board.get("top_edges") or []
+    selected_ids = set(group_ids or [])
+    created = 0
+    duplicates = 0
+    skipped: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+
+    for market in ready_edges:
+        group_id = str(market.get("group_id"))
+        if not all_ready and group_id not in selected_ids:
+            continue
+        offer = market.get("best_offer") or {}
+        prop_snapshot_id = offer.get("prop_snapshot_id")
+        if not prop_snapshot_id:
+            skipped.append({"group_id": group_id, "reason": "Ready edge is missing a best offer prop snapshot."})
+            continue
+        try:
+            result = create_watchlist_item(
+                int(prop_snapshot_id),
+                group_id=group_id,
+                watched_side=offer.get("recommended_side"),
+                watched_bookmaker=offer.get("bookmaker"),
+                notes="Watched from Ready Edge queue.",
+            )
+        except ValueError as exc:
+            skipped.append({"group_id": group_id, "reason": str(exc)})
+            continue
+        if result.get("duplicate"):
+            duplicates += 1
+        else:
+            created += 1
+        items.append(result["item"])
+
+    return {
+        "created_count": created,
+        "duplicate_count": duplicates,
+        "skipped_count": len(skipped),
+        "items": items,
+        "skipped": skipped,
+        "warnings": [f"{len(skipped)} ready edges were skipped."] if skipped else [],
+        "watchlist": list_watchlist_items(),
+    }
+
+
 def update_watchlist_item(item_id: int, payload: dict[str, Any]) -> dict[str, Any] | None:
     allowed = {
         "notes": payload.get("notes"),

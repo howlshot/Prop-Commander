@@ -181,6 +181,7 @@ export type GroupedDashboardData = {
   games: Array<Record<string, unknown>>;
   matchups: MatchupSummary[];
   markets: GroupedMarket[];
+  ready_edges?: GroupedMarket[];
   top_edges: GroupedMarket[];
   edges_needing_review?: GroupedMarket[];
   top_passes: GroupedMarket[];

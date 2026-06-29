@@ -66,6 +66,10 @@ input {
   @apply border border-white/10 bg-white/[0.055] text-white hover:border-command-mint/50 hover:text-command-mint;
 }
 
+.button-row {
+  @apply flex flex-wrap items-center gap-2;
+}
+
 .metric-grid {
   @apply grid grid-cols-2 gap-3 lg:grid-cols-4;
 }
@@ -195,6 +199,14 @@ input {
 
 .spotlight-card {
   @apply block rounded-lg border border-white/10 bg-white/[0.045] p-3 transition hover:border-command-mint/50;
+}
+
+.spotlight-link {
+  @apply block;
+}
+
+.select-row {
+  @apply mb-3 flex items-center gap-2 text-xs font-black uppercase text-white/50;
 }
 
 .spotlight-main {
