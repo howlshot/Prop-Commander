@@ -217,7 +217,8 @@ def test_availability_inference_blocks_listed_manual_stale_and_uncovered(temp_db
     assert {"listed_on_report", "manual_status_exists", "team_not_covered"}.issubset(reasons)
 
 
-def test_bulk_availability_mark_and_clear(temp_db: Path) -> None:
+def test_bulk_availability_mark_and_clear(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVAILABILITY_DEFAULT_POLICY", "strict_unknown_blocks")
     sync_id = _sync()
     player_id = ensure_player("the_odds_api", "bulk", "Bulk Player")
     _prop(_game(), player_id, sync_id)

@@ -52,7 +52,7 @@ def data_quality_for_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         score -= 18
         caps.append("unknown_availability")
         reasons.append("Availability is unknown.")
-    elif freshness != "fresh":
+    elif freshness not in {"fresh", "policy_default"}:
         score -= 12
         caps.append("stale_or_missing_availability")
         reasons.append(f"Availability freshness is {freshness or 'missing'}.")
@@ -60,6 +60,9 @@ def data_quality_for_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         score -= 20
         caps.append("unresolved_availability")
         reasons.append(f"Availability is unresolved: {status}.")
+    elif freshness == "policy_default":
+        score -= 4
+        reasons.append("Availability is assumed available by policy, not independently verified.")
 
     if not match.get("matched"):
         score -= 35
@@ -91,8 +94,13 @@ def data_quality_for_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         caps.append("missing_game_context")
         reasons.append("Game spread/total context is missing.")
     if missing_data:
-        score -= min(15, len(missing_data) * 3)
-        reasons.extend(str(item) for item in missing_data[:3])
+        filtered_missing = [
+            str(item)
+            for item in missing_data
+            if not (freshness == "policy_default" and "availability data is" in str(item).lower())
+        ]
+        score -= min(15, len(filtered_missing) * 3)
+        reasons.extend(filtered_missing[:3])
     if readiness.get("status") == "needs_review":
         caps.append("needs_review")
     if readiness.get("status") == "unavailable":

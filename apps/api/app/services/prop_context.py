@@ -125,7 +125,9 @@ def _context_chips(context: dict[str, Any]) -> list[dict[str, str]]:
     availability = context["availability"]
     if availability["player_status"] != "unknown":
         chips.append({"tone": "danger" if availability["player_status"] in UNAVAILABLE_STATUSES else "warning", "text": availability["player_status"]})
-    if availability["freshness_status"] != "fresh":
+    if availability["freshness_status"] == "policy_default":
+        chips.append({"tone": "warning", "text": "assumed available"})
+    elif availability["freshness_status"] != "fresh":
         chips.append({"tone": "warning", "text": f"injury {availability['freshness_status']}"})
     if context["teammate_context"]["out_teammates"]:
         chips.append({"tone": "warning", "text": "key teammate out"})

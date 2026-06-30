@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..config import get_settings
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
 from .conviction import conviction_for_evidence
@@ -139,6 +140,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "latestReport": injury_status["latestReport"],
             "playersCovered": injury_status["playersCovered"],
             "staleOrMissingCount": injury_status["staleOrMissingCount"],
+            "availabilityDefaultPolicy": get_settings().availability_default_policy,
         },
         "context": {
             "opponentContext": "espn_player_logs",
@@ -695,7 +697,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         and (market.get("match") or {}).get("matched")
         and not (market.get("match") or {}).get("is_low_confidence")
         and ((market.get("availability") or {}).get("player_status") not in {None, "unknown"})
-        and (market.get("availability") or {}).get("freshness_status") == "fresh"
+        and (market.get("availability") or {}).get("freshness_status") in {"fresh", "policy_default"}
         and (market.get("projection_summary") or {}).get("model_version") == "player_history_v1"
         and (market.get("game_context") or {}).get("spread") is not None
         and (market.get("game_context") or {}).get("total") is not None
@@ -704,6 +706,15 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     edges_needing_review = [market for market in edge_markets if market not in ready_edges]
     top_passes = [market for market in markets if market["best_offer"].get("recommendation") == "PASS"][:8]
     blockers = _blocker_summary(markets)
+    policy_default_markets = sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "policy_default")
+    alerts = list(board["alerts"])
+    if policy_default_markets:
+        alerts.append(
+            {
+                "level": "warning",
+                "message": f"{policy_default_markets} markets assume players are available because no explicit injury status is stored.",
+            }
+        )
     unmatched_players = {
         int(market["player_id"])
         for market in markets
@@ -730,13 +741,14 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "unmatched_players": len(unmatched_players),
             "low_confidence_matches": low_confidence,
             "manual_override_matches": sum(1 for market in markets if market["match"].get("match_method") == "manual_override"),
+            "policy_default_availability_markets": policy_default_markets,
             "ready_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "ready"),
             "limited_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "limited"),
             "needs_review_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "needs_review"),
             "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
         },
         "marketMode": board["marketMode"],
-        "alerts": board["alerts"],
+        "alerts": alerts,
     }
 
 
@@ -756,7 +768,9 @@ def model_readiness_coverage() -> dict[str, Any]:
         "known_status_markets": sum(1 for market in markets if (market.get("availability") or {}).get("player_status") not in {None, "unknown"}),
         "unknown_or_missing_markets": sum(1 for market in markets if (market.get("availability") or {}).get("player_status") in {None, "unknown"}),
         "fresh_markets": sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "fresh"),
+        "policy_default_markets": sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "policy_default"),
         "stale_markets": sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "stale"),
+        "availability_default_policy": get_settings().availability_default_policy,
         "out_questionable_doubtful_markets": sum(
             1
             for market in markets

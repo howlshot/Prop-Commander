@@ -236,7 +236,8 @@ def test_inference_blocks_stale_low_confidence_and_uncovered_games(temp_db: Path
     assert availability_inference_decisions()["decisions"][0]["skip_reason"] == "report_stale"
 
 
-def test_review_queue_surfaces_inference_skip_reasons(temp_db: Path) -> None:
+def test_review_queue_surfaces_inference_skip_reasons(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVAILABILITY_DEFAULT_POLICY", "strict_unknown_blocks")
     sync_id = _sync()
     player_id = _current_player("Queue Player", "New York Liberty", sync_id, _game())
     queue = availability_review_queue()
@@ -245,7 +246,8 @@ def test_review_queue_surfaces_inference_skip_reasons(temp_db: Path) -> None:
     assert "coverage" in queue
 
 
-def test_game_day_manual_status_expires_and_blocks_ready_edges(temp_db: Path) -> None:
+def test_game_day_manual_status_expires_and_blocks_ready_edges(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVAILABILITY_DEFAULT_POLICY", "strict_unknown_blocks")
     sync_id = _sync()
     team_id = ensure_team("the_odds_api", "ny", "New York Liberty")
     player_id = ensure_player("the_odds_api", "odds-ready", "Ready Player", team_id)

@@ -58,6 +58,7 @@ class Settings:
     db_path: Path
     codex_bridge_url: str
     injury_report_url: str
+    availability_default_policy: str
 
     @property
     def has_odds_key(self) -> bool:
@@ -96,4 +97,5 @@ def get_settings() -> Settings:
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),
+        availability_default_policy=os.getenv("AVAILABILITY_DEFAULT_POLICY", "assume_available_unless_listed"),
     )

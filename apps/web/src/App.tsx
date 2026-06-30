@@ -2667,10 +2667,16 @@ function CoverageSection({ coverage }: { coverage: Record<string, Record<string,
         <Stat label="High identity" value={`${asNumber(identity.high_confidence_markets)}/${asNumber(identity.total_markets)}`} compact />
         <Stat label="Low identity" value={String(asNumber(identity.low_confidence_markets))} compact />
         <Stat label="Known status" value={`${asNumber(availability.known_status_markets)}/${asNumber(identity.total_markets)}`} compact />
+        <Stat label="Policy default" value={String(asNumber(availability.policy_default_markets))} compact />
         <Stat label="Stale status" value={String(asNumber(availability.stale_markets))} compact />
         <Stat label="Spread/total missing" value={String(asNumber(game.missing_spread_or_total_markets))} compact />
         <Stat label="Sync tagged" value={`${asNumber(sync.props_with_sync_run_id)}/${asNumber(sync.latest_props)}`} compact />
       </div>
+      {asNumber(availability.policy_default_markets) > 0 && (
+        <div className="note">
+          Availability policy is {asText(availability.availability_default_policy)}; policy-default players are assumed available unless explicitly listed.
+        </div>
+      )}
       {Boolean(sync.legacy_fallback_active) && <div className="note">Latest board is using legacy timestamp fallback because current rows are not sync-run tagged.</div>}
     </section>
   );

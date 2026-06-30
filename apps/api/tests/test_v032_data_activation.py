@@ -187,7 +187,8 @@ def test_readiness_gates_top_edges_and_evidence(temp_db: Path) -> None:
     assert evidence["readiness"]["actionable"] is False
 
 
-def test_availability_review_queue_and_manual_status(temp_db: Path) -> None:
+def test_availability_review_queue_and_manual_status(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVAILABILITY_DEFAULT_POLICY", "strict_unknown_blocks")
     sync_id = _sync()
     player_id = ensure_player("the_odds_api", "odds-player", "Availability Player")
     _prop(_game(), player_id, sync_id)

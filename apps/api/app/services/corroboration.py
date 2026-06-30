@@ -124,10 +124,12 @@ def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> 
         signals.append(_signal("availability", "Availability", "conflicting", "strong", -15, f"Player is {status}; prop is not actionable.", availability))
     elif status in {None, "unknown"}:
         signals.append(_signal("availability", "Availability", "missing", "none", -8, "Availability is unknown.", availability))
-    elif freshness != "fresh":
+    elif freshness not in {"fresh", "policy_default"}:
         signals.append(_signal("availability", "Availability", "missing", "none", -8, f"Availability freshness is {freshness or 'missing'}.", availability))
     elif status in {"questionable", "doubtful"}:
         signals.append(_signal("availability", "Availability", "conflicting", "moderate", -10, f"Player status is unresolved: {status}.", availability))
+    elif freshness == "policy_default":
+        signals.append(_signal("availability", "Availability", "neutral", "weak", 1, "No explicit injury status found; assumed available by policy.", availability, ["Availability is policy-default, not independently verified."]))
     else:
         signals.append(_signal("availability", "Availability", "neutral", "weak", 4, f"Availability is {status} and fresh.", availability))
 

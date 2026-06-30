@@ -16,6 +16,8 @@ from .queries_common import parse_datetime
 STATUSES = {"available", "probable", "questionable", "doubtful", "out", "inactive", "unknown"}
 UNAVAILABLE_STATUSES = {"out", "inactive"}
 UNRESOLVED_STATUSES = {"questionable", "doubtful"}
+STRICT_UNKNOWN_BLOCKS = "strict_unknown_blocks"
+ASSUME_AVAILABLE_UNLESS_LISTED = "assume_available_unless_listed"
 WNBA_TEAM_NAMES = [
     "Atlanta Dream",
     "Chicago Sky",
@@ -492,6 +494,7 @@ async def refresh_injuries() -> dict[str, Any]:
 
 
 def latest_availability(player_id: int, game_id: int | None = None) -> dict[str, Any]:
+    policy = get_settings().availability_default_policy
     params: list[Any] = [player_id]
     game_clause = ""
     if game_id is not None:
@@ -509,7 +512,39 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
             """,
             params,
         ).fetchone()
+    def default_available(reason: str, existing: dict[str, Any] | None = None) -> dict[str, Any]:
+        existing = existing or {}
+        payload = {
+            "player_status": "available",
+            "injury_description": None,
+            "source": "availability_default_policy",
+            "fetched_at": None,
+            "freshness_status": "policy_default",
+            "confidence": 0.5,
+            "availability_policy": policy,
+            "policy_default": True,
+            "warnings": [
+                "No explicit injury status found; assumed available by policy.",
+                reason,
+            ],
+        }
+        if existing:
+            payload.update(
+                {
+                    "status_id": existing.get("id"),
+                    "expires_at": existing.get("expires_at"),
+                    "expired_at": existing.get("expired_at"),
+                    "status_scope": existing.get("status_scope"),
+                    "note": existing.get("note"),
+                    "stored_player_status": existing.get("status"),
+                    "stored_freshness_status": existing.get("freshness_status"),
+                }
+            )
+        return payload
+
     if not row:
+        if policy == ASSUME_AVAILABLE_UNLESS_LISTED:
+            return default_available("No injury or availability status is stored for this player.")
         return {
             "player_status": "unknown",
             "injury_description": None,
@@ -517,6 +552,8 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
             "fetched_at": None,
             "freshness_status": "missing",
             "confidence": 0.0,
+            "availability_policy": policy,
+            "policy_default": False,
             "warnings": ["No injury or availability status is stored for this player."],
         }
     data = row_to_dict(row) or {}
@@ -526,8 +563,14 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
         expires_at=data.get("expires_at"),
         expired_at=data.get("expired_at"),
     )
+    if (
+        policy == ASSUME_AVAILABLE_UNLESS_LISTED
+        and data.get("status") in {"available", "probable", "unknown"}
+        and data["freshness_status"] in {"missing", "stale"}
+    ):
+        return default_available(f"Stored availability status is {data.get('status')} but freshness is {data['freshness_status']}.", data)
     warnings: list[str] = []
-    if data["freshness_status"] != "fresh":
+    if data["freshness_status"] not in {"fresh", "policy_default"}:
         warnings.append(f"Availability data is {data['freshness_status']}.")
     if data["status"] in UNAVAILABLE_STATUSES:
         warnings.append(f"Player status is {data['status']}.")
@@ -545,6 +588,8 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
         "status_id": data.get("id"),
         "status_scope": data.get("status_scope"),
         "note": data.get("note"),
+        "availability_policy": policy,
+        "policy_default": False,
         "warnings": warnings,
     }
 

@@ -196,7 +196,8 @@ def test_coverage_metrics_use_latest_board(temp_db: Path) -> None:
     assert audit["coverage"]["sync"]["latest_sync_run_id"] == latest_sync
 
 
-def test_manual_injury_update_expire_and_freshness(temp_db: Path) -> None:
+def test_manual_injury_update_expire_and_freshness(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AVAILABILITY_DEFAULT_POLICY", "strict_unknown_blocks")
     row = manual_status({"player_name": "Status Player", "team": "New York Liberty", "status": "Questionable"})
     status_id = int(row["id"])
     availability = latest_availability(int(row["player_id"]))
