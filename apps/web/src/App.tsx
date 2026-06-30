@@ -40,6 +40,7 @@ import type {
   MatchingStatus,
   ModelQualityCalibration,
   ModelQualityActivation,
+  ModelQualityConviction,
   ModelQualityPerformance,
   NotificationsData,
   OddsRefreshEstimate,
@@ -69,6 +70,16 @@ const labelClass: Record<string, string> = {
   AVOID: "label label-avoid"
 };
 
+const convictionClass: Record<string, string> = {
+  strong_play: "label label-play",
+  play: "label label-play",
+  lean: "label label-lean",
+  pass: "label label-pass",
+  avoid: "label label-avoid",
+  needs_review: "label label-pass",
+  unavailable: "label label-avoid"
+};
+
 function fmtPct(value: number | null | undefined) {
   if (value === null || value === undefined) return "-";
   return `${Math.round(value * 1000) / 10}%`;
@@ -82,6 +93,11 @@ function fmtNum(value: number | null | undefined, digits = 1) {
 function fmtMoney(value: number | null | undefined) {
   if (value === null || value === undefined) return "-";
   return value > 0 ? `+${value}` : String(value);
+}
+
+function fmtEdgePoints(value: number | null | undefined) {
+  if (value === null || value === undefined) return "-";
+  return `${value > 0 ? "+" : ""}${value.toFixed(1)} pts`;
 }
 
 function sideText(value: string | null | undefined) {
@@ -791,6 +807,11 @@ function GroupedMarketCard({
               {market.availability.freshness_status !== "fresh" ? ` · ${market.availability.freshness_status}` : ""}
             </span>
           )}
+          {market.conviction && (
+            <span className={convictionClass[market.conviction.label] ?? "label"}>
+              {market.conviction.label.replace(/_/g, " ")} {market.conviction.score}
+            </span>
+          )}
         </div>
       </div>
       <div className="grouped-stats">
@@ -799,7 +820,17 @@ function GroupedMarketCard({
         <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact />
         <Stat label="Prob" value={fmtPct(offer.probability)} compact />
         <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
+        <Stat label="Market" value={fmtPct(market.market_vs_model?.market_probability)} compact />
+        <Stat label="Edge" value={fmtEdgePoints(market.market_vs_model?.edge_percentage_points)} compact />
+        <Stat label="Signals" value={`${market.corroboration_summary?.supporting ?? 0}/${market.corroboration_summary?.conflicting ?? 0}/${market.corroboration_summary?.missing ?? 0}`} compact />
       </div>
+      {market.conviction && (
+        <div className="conviction-strip">
+          <strong>{market.conviction.summary}</strong>
+          {market.conviction.top_signals.map((signal) => <span key={signal}>{signal}</span>)}
+          {market.conviction.top_gaps.slice(0, 1).map((gap) => <span className="reason-risk" key={gap}>{gap}</span>)}
+        </div>
+      )}
       <div className="reason-row">
         {(market.context_chips ?? []).map((chip) => (
           <span key={chip.text} className={`context-chip context-${chip.tone}`}>
@@ -860,6 +891,12 @@ function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; bes
           <span>{offer.recommendation}</span>
           <span>{fmtPct(offer.probability)} · C{offer.confidence ?? "-"}</span>
         </div>
+        {offer.conviction && (
+          <div className="offer-foot">
+            <span>{offer.conviction.label.replace(/_/g, " ")}</span>
+            <span>{fmtEdgePoints(offer.market_vs_model?.edge_percentage_points)}</span>
+          </div>
+        )}
       </Link>
       <button className="tiny-button watch-button" onClick={onWatch}>
         <Bookmark size={13} />
@@ -1094,6 +1131,65 @@ function PropPage() {
         <Panel title="Drivers and risks" icon={Activity}>
           <FactList title="Drivers" items={detail.drivers} />
           <FactList title="Risks" items={detail.risks} />
+        </Panel>
+      </section>
+
+      <section className="detail-grid">
+        <Panel title="Market vs Model" icon={BarChart3}>
+          <div className="stat-grid">
+            <Stat label="Model" value={fmtPct(evidence?.market_vs_model?.model_probability)} />
+            <Stat label="Market" value={fmtPct(evidence?.market_vs_model?.market_probability)} />
+            <Stat label="Edge" value={fmtEdgePoints(evidence?.market_vs_model?.edge_percentage_points)} />
+            <Stat label="Line edge" value={fmtNum(evidence?.market_vs_model?.line_edge)} />
+            <Stat label="Side" value={sideText(evidence?.market_vs_model?.model_side)} compact />
+            <Stat label="Market quality" value={String(evidence?.market_vs_model?.market_quality ?? "-")} compact />
+          </div>
+          <FactList title="Market warnings" items={evidence?.market_vs_model?.warnings ?? []} />
+        </Panel>
+        <Panel title="Conviction breakdown" icon={Sparkles}>
+          {evidence?.conviction ? (
+            <>
+              <div className="stat-grid">
+                <Stat label="Conviction" value={`${evidence.conviction.score}`} />
+                <Stat label="Label" value={evidence.conviction.label.replace(/_/g, " ")} compact />
+                <Stat label="Edge" value={String(evidence.conviction.components.edge)} />
+                <Stat label="Data quality" value={String(evidence.conviction.components.data_quality)} />
+                <Stat label="Corroboration" value={String(evidence.conviction.components.corroboration)} />
+                <Stat label="Movement" value={String(evidence.conviction.components.market_movement)} />
+              </div>
+              <p className="note">{evidence.conviction.reason}</p>
+              <FactList title="Caps" items={evidence.conviction.caps} />
+            </>
+          ) : (
+            <div className="empty-state">Conviction evidence unavailable.</div>
+          )}
+        </Panel>
+      </section>
+
+      <section className="detail-grid">
+        <Panel title="Corroboration signals" icon={ShieldCheck}>
+          <div className="signal-list">
+            {(evidence?.corroboration?.signals ?? []).map((signal) => (
+              <div className="signal-row" key={signal.name}>
+                <div>
+                  <strong>{signal.label}</strong>
+                  <span>{signal.direction.replace(/_/g, " ")} · {signal.strength} · score {signal.score}</span>
+                </div>
+                <p>{signal.reason}</p>
+              </div>
+            ))}
+            {!evidence?.corroboration?.signals?.length && <div className="empty-state">No corroboration signals generated.</div>}
+          </div>
+        </Panel>
+        <Panel title="Known gaps" icon={AlertTriangle}>
+          <FactList title="Conviction gaps" items={evidence?.conviction?.known_gaps ?? evidence?.corroboration?.known_gaps ?? []} />
+          {evidence?.data_quality && (
+            <div className="readiness-callout">
+              <strong>{evidence.data_quality.label}</strong>
+              <span>Data quality {evidence.data_quality.score}</span>
+              <FactList title="Data-quality reasons" items={evidence.data_quality.reasons} />
+            </div>
+          )}
         </Panel>
       </section>
 
@@ -1501,6 +1597,7 @@ function WatchlistHistoryPanel({ history, onClose }: { history: WatchlistHistory
 function ModelQualityPage() {
   const [calibration, setCalibration] = useState<ModelQualityCalibration | null>(null);
   const [performance, setPerformance] = useState<ModelQualityPerformance | null>(null);
+  const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
   const [reconciliation, setReconciliation] = useState<ReconciliationAudit | null>(null);
@@ -1513,9 +1610,10 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
+      api.modelQualityConviction(),
       api.resultsCoverage(),
       api.closingLines(),
       api.reconciliationAudit(),
@@ -1525,6 +1623,7 @@ function ModelQualityPage() {
     ]);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
+    setConviction(nextConviction);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
     setReconciliation(nextReconciliation);
@@ -1702,8 +1801,31 @@ function ModelQualityPage() {
       </section>
       <ReconciliationRepairCard reconciliation={reconciliation} busy={busy} onLink={linkCandidate} onUnlink={unlinkGameLink} />
       <section className="layout-grid">
+        <Panel title="Conviction analytics" icon={Star}>
+          <div className="stat-grid">
+            <Stat label="Snapshots" value={`${asNumber(conviction?.summary.with_conviction)}/${asNumber(conviction?.summary.total_prop_snapshots)}`} compact />
+            <Stat label="Coverage" value={fmtPct(conviction?.summary.coverage_rate as number | null | undefined)} compact />
+            <Stat label="Avg conviction" value={fmtNum(conviction?.summary.average_conviction as number | null | undefined)} compact />
+            <Stat label="Graded cover" value={fmtPct(conviction?.summary.graded_conviction_coverage_rate as number | null | undefined)} compact />
+          </div>
+          <QualityTable rows={conviction?.by_conviction_label ?? []} labelKey="key" />
+          <FactList title="Warnings" items={conviction?.warnings ?? []} />
+        </Panel>
         <Panel title="Probability calibration" icon={BarChart3}>
           <QualityTable rows={calibration?.probability_buckets ?? []} labelKey="bucket" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="Conviction buckets" icon={Sparkles}>
+          <QualityTable rows={conviction?.by_conviction_bucket ?? []} labelKey="bucket" />
+        </Panel>
+        <Panel title="Corroboration buckets" icon={ShieldCheck}>
+          <QualityTable rows={conviction?.by_corroboration_bucket ?? []} labelKey="bucket" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="Data quality labels" icon={Database}>
+          <QualityTable rows={conviction?.by_data_quality_label ?? []} labelKey="key" />
         </Panel>
         <Panel title="Confidence calibration" icon={Gauge}>
           <QualityTable rows={calibration?.confidence_buckets ?? []} labelKey="bucket" />

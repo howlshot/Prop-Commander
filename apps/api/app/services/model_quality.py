@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from statistics import mean
 from typing import Any
 
@@ -11,6 +12,8 @@ from .reconciliation_audit import reconciliation_audit
 
 PROB_BUCKETS = [("<50", None, 0.50), ("50-52", 0.50, 0.52), ("52-54", 0.52, 0.54), ("54-56", 0.54, 0.56), ("56-58", 0.56, 0.58), ("58-60", 0.58, 0.60), ("60+", 0.60, None)]
 CONF_BUCKETS = [("<50", None, 50), ("50-59", 50, 60), ("60-69", 60, 70), ("70-79", 70, 80), ("80+", 80, None)]
+CONVICTION_BUCKETS = [("<45", None, 45), ("45-57", 45, 58), ("58-69", 58, 70), ("70-79", 70, 80), ("80+", 80, None)]
+CORROBORATION_BUCKETS = [("<40", None, 40), ("40-59", 40, 60), ("60-74", 60, 75), ("75+", 75, None)]
 
 
 def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -185,6 +188,136 @@ def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_market_type": _segment(rows, "prop_type", min_count=min_count),
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
         "by_side": _segment(rows, "side", min_count=min_count),
+    }
+
+
+def _conviction_rows() -> list[dict[str, Any]]:
+    with connect() as conn:
+        return rows_to_dicts(
+            conn.execute(
+                """
+                WITH latest_conviction AS (
+                  SELECT MAX(id) AS id, prop_snapshot_id
+                  FROM prop_conviction_snapshots
+                  GROUP BY prop_snapshot_id
+                )
+                SELECT
+                  pcs.*,
+                  pps.prop_type,
+                  pps.bookmaker,
+                  pps.line_value,
+                  gr.hit,
+                  gr.projection_error
+                FROM latest_conviction lc
+                JOIN prop_conviction_snapshots pcs ON pcs.id = lc.id
+                JOIN player_prop_snapshots pps ON pps.id = pcs.prop_snapshot_id
+                LEFT JOIN outcomes o ON o.prop_snapshot_id = pps.id
+                LEFT JOIN graded_results gr ON gr.outcome_id = o.id
+                ORDER BY pcs.created_at DESC, pcs.id DESC
+                """
+            ).fetchall()
+        )
+
+
+def _conviction_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[str, Any]:
+    graded = [row for row in rows if row.get("hit") is not None]
+    hits = [float(row["hit"]) for row in graded]
+    return {
+        "count": len(rows),
+        "graded_count": len(graded),
+        "hit_rate": _avg(hits),
+        "average_projection_error": _avg([float(row["projection_error"]) for row in graded if row.get("projection_error") is not None]),
+        "mae": _avg([abs(float(row["projection_error"])) for row in graded if row.get("projection_error") is not None]),
+        "average_conviction": _avg([float(row["conviction_score"]) for row in rows if row.get("conviction_score") is not None]),
+        "average_corroboration": _avg([float(row["corroboration_score"]) for row in rows if row.get("corroboration_score") is not None]),
+        "average_data_quality": _avg([float(row["data_quality_score"]) for row in rows if row.get("data_quality_score") is not None]),
+        "small_sample_warning": len(graded) < min_count,
+    }
+
+
+def _conviction_bucket(rows: list[dict[str, Any]], buckets: list[tuple[str, float | None, float | None]], key: str) -> list[dict[str, Any]]:
+    output = []
+    for label, low, high in buckets:
+        selected = []
+        for row in rows:
+            value = row.get(key)
+            if value is None:
+                continue
+            value = float(value)
+            if low is not None and value < low:
+                continue
+            if high is not None and value >= high:
+                continue
+            selected.append(row)
+        output.append({"bucket": label, **_conviction_metric(selected)})
+    return output
+
+
+def _conviction_segment(rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
+    values = sorted({str(row.get(key) or "unknown") for row in rows})
+    return [{"key": value, **_conviction_metric([row for row in rows if str(row.get(key) or "unknown") == value])} for value in values]
+
+
+def _data_quality_label(score: Any) -> str:
+    value = float(score or 0)
+    if value >= 80:
+        return "high"
+    if value >= 60:
+        return "medium"
+    if value >= 40:
+        return "low"
+    return "blocked"
+
+
+def conviction_analytics() -> dict[str, Any]:
+    rows = _conviction_rows()
+    for row in rows:
+        row["data_quality_label"] = _data_quality_label(row.get("data_quality_score"))
+    signals: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        try:
+            parsed = json.loads(row.get("signals_json") or "[]")
+        except json.JSONDecodeError:
+            parsed = []
+        for signal in parsed:
+            signals.setdefault(str(signal.get("name") or "unknown"), []).append(row)
+    with connect() as conn:
+        total_props = int(conn.execute("SELECT COUNT(*) FROM player_prop_snapshots").fetchone()[0] or 0)
+        graded_total = int(conn.execute("SELECT COUNT(*) FROM graded_results").fetchone()[0] or 0)
+        graded_with_conviction = int(
+            conn.execute(
+                """
+                SELECT COUNT(DISTINCT gr.id)
+                FROM graded_results gr
+                JOIN outcomes o ON o.id = gr.outcome_id
+                JOIN prop_conviction_snapshots pcs ON pcs.prop_snapshot_id = o.prop_snapshot_id
+                """
+            ).fetchone()[0]
+            or 0
+        )
+    summary = _conviction_metric(rows)
+    summary.update(
+        {
+            "total_prop_snapshots": total_props,
+            "with_conviction": len(rows),
+            "coverage_rate": (len(rows) / total_props) if total_props else 0.0,
+            "graded_total": graded_total,
+            "graded_with_conviction": graded_with_conviction,
+            "graded_conviction_coverage_rate": (graded_with_conviction / graded_total) if graded_total else 0.0,
+        }
+    )
+    return {
+        "summary": summary,
+        "by_conviction_label": _conviction_segment(rows, "conviction_label"),
+        "by_conviction_bucket": _conviction_bucket(rows, CONVICTION_BUCKETS, "conviction_score"),
+        "by_corroboration_bucket": _conviction_bucket(rows, CORROBORATION_BUCKETS, "corroboration_score"),
+        "by_data_quality_label": _conviction_segment(rows, "data_quality_label"),
+        "by_signal": [{"key": key, **_conviction_metric(value)} for key, value in sorted(signals.items())],
+        "warnings": [
+            "Conviction analytics only include props with stored conviction snapshots.",
+            "Historical rows may be current-context snapshots unless captured at decision time.",
+            "Treat buckets as directional until sample sizes are meaningful.",
+        ],
     }
 
 

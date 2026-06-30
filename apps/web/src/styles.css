@@ -698,6 +698,34 @@ tbody tr {
   @apply mt-4 flex flex-wrap gap-2;
 }
 
+.conviction-strip {
+  @apply mt-3 flex flex-wrap items-center gap-2 rounded-md border border-command-cyan/20 bg-command-cyan/10 p-3 text-xs text-white/70;
+}
+
+.conviction-strip strong {
+  @apply mr-1 min-w-full text-sm text-white sm:min-w-0;
+}
+
+.signal-list {
+  @apply space-y-2;
+}
+
+.signal-row {
+  @apply rounded-md border border-white/10 bg-black/25 p-3;
+}
+
+.signal-row strong {
+  @apply block text-sm font-black text-white;
+}
+
+.signal-row span {
+  @apply text-xs uppercase text-white/45;
+}
+
+.signal-row p {
+  @apply mt-2 text-sm text-white/65;
+}
+
 .mini-heading {
   @apply mb-3 text-xs font-black uppercase text-white/50;
 }

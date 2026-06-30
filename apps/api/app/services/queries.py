@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
+from .conviction import conviction_for_evidence
 from .entity_matching import match_provenance
 from .injuries import injuries_status
 from .player_splits import player_logs
@@ -244,6 +245,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                   g.away_team,
                   g.commence_time,
                   pp.projected_mean,
+                  pp.id AS projection_id,
                   pp.projected_median,
                   pp.prob_over,
                   pp.prob_under,
@@ -259,6 +261,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                   pp.probability_less,
                   pp.missing_data_json AS projection_missing_data_json,
                   r.label,
+                  r.id AS recommendation_id,
                   r.side,
                   r.quick_reason,
                   r.drivers_json,
@@ -336,6 +339,9 @@ def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
         "projected_mean": prop.get("projected_mean"),
         "projected_minutes": prop.get("projected_minutes"),
         "fair_line": prop.get("fair_line"),
+        "season_rate": prop.get("season_rate"),
+        "last5_rate": prop.get("last5_rate"),
+        "last10_rate": prop.get("last10_rate"),
         "prob_more": prop.get("probability_more") or prop.get("prob_over"),
         "prob_less": prop.get("probability_less") or prop.get("prob_under"),
         "confidence": prop.get("confidence"),
@@ -365,7 +371,66 @@ def _offer_from_prop(prop: dict[str, Any]) -> dict[str, Any]:
         "recommendation": projection["recommendation"],
         "edge_score": None,
         "projection_mean": projection["projected_mean"],
+        "projection_id": prop.get("projection_id"),
+        "recommendation_id": prop.get("recommendation_id"),
         "projection": projection,
+    }
+
+
+def _conviction_input(
+    *,
+    prop: dict[str, Any],
+    offer: dict[str, Any],
+    match: dict[str, Any],
+    context: dict[str, Any],
+    readiness: dict[str, Any],
+    team_assignment: dict[str, Any],
+) -> dict[str, Any]:
+    projection = offer.get("projection") or {}
+    return {
+        "player": {"id": prop.get("player_id"), "name": prop.get("player_name")},
+        "game": {
+            "id": prop.get("game_id"),
+            "home_team": prop.get("home_team"),
+            "away_team": prop.get("away_team"),
+            "commence_time": prop.get("commence_time"),
+        },
+        "market": {
+            "bookmaker": offer.get("bookmaker"),
+            "prop_type": prop.get("prop_type"),
+            "market_label": prop.get("market_label"),
+            "line_value": offer.get("line_value"),
+            "over_price": offer.get("over_price"),
+            "under_price": offer.get("under_price"),
+            "source_updated_at": offer.get("source_updated_at"),
+            "ingested_at": offer.get("ingested_at"),
+        },
+        "projection": projection,
+        "minutes": {
+            "projected": projection.get("projected_minutes"),
+            "season_avg": None,
+            "last_5_avg": None,
+            "last_10_avg": None,
+            "volatility": None,
+        },
+        "rates": {
+            "season_per_min": projection.get("season_rate"),
+            "last_5_per_min": projection.get("last5_rate"),
+            "last_10_per_min": projection.get("last10_rate"),
+            "projected_per_min": None,
+        },
+        "recent_logs": [],
+        "match_provenance": match,
+        "team_assignment": team_assignment,
+        "availability": context.get("availability"),
+        "teammate_context": context.get("teammate_context"),
+        "opponent_context": context.get("opponent_context"),
+        "game_context": context.get("game_context"),
+        "context_adjustments": context.get("context_adjustments"),
+        "readiness": readiness,
+        "drivers": projection.get("drivers") or [],
+        "risks": projection.get("risks") or [],
+        "missing_data": projection.get("missing_data") or [],
     }
 
 
@@ -478,6 +543,42 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         projection=projection_summary,
         game_context=context.get("game_context"),
     )
+    for offer in offers:
+        scored = conviction_for_evidence(
+            _conviction_input(
+                prop=first,
+                offer=offer,
+                match=match,
+                context=context,
+                readiness=readiness,
+                team_assignment=team_assignment,
+            ),
+            prop_snapshot_id=offer.get("prop_snapshot_id"),
+            projection_id=offer.get("projection_id"),
+            recommendation_id=offer.get("recommendation_id"),
+            store=True,
+        )
+        offer["market_vs_model"] = scored["market_vs_model"]
+        offer["corroboration_summary"] = {
+            "score": scored["corroboration"]["score"],
+            "supporting": scored["corroboration"]["supporting_count"],
+            "conflicting": scored["corroboration"]["conflicting_count"],
+            "missing": scored["corroboration"]["missing_count"],
+        }
+        offer["conviction"] = {
+            "score": scored["conviction"]["score"],
+            "label": scored["conviction"]["label"],
+            "model_side": scored["conviction"]["model_side"],
+            "summary": scored["conviction"]["reason"],
+            "caps": scored["conviction"]["caps"],
+            "top_signals": [
+                signal.get("label")
+                for signal in (scored["corroboration"].get("primary_supporting_signals") or [])[:2]
+            ],
+            "top_gaps": (scored["conviction"].get("known_gaps") or [])[:2],
+        }
+    best_offer = offers[0]
+    projection_summary = best_offer["projection"]
     return {
         "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
         "game_id": first.get("game_id"),
@@ -506,7 +607,13 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
             "edge_score": best_offer.get("edge_score"),
             "projection_mean": best_offer.get("projection_mean"),
             "source_updated_at": best_offer.get("source_updated_at"),
+            "market_vs_model": best_offer.get("market_vs_model"),
+            "corroboration_summary": best_offer.get("corroboration_summary"),
+            "conviction": best_offer.get("conviction"),
         },
+        "market_vs_model": best_offer.get("market_vs_model"),
+        "corroboration_summary": best_offer.get("corroboration_summary"),
+        "conviction": best_offer.get("conviction"),
         "projection_summary": projection_summary,
         "match": match,
         "team_assignment": team_assignment,
@@ -728,6 +835,7 @@ def prop_detail(prop_snapshot_id: int) -> dict[str, Any] | None:
               pp.missing_data_json AS projection_missing_data_json,
               pp.evidence_json,
               r.label,
+              r.id AS recommendation_id,
               r.side,
               r.quick_reason,
               r.drivers_json,
@@ -913,7 +1021,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         projection=projection,
         game_context=game_context_block,
     )
-    return {
+    packet = {
         "player": {
             "id": detail.get("player_id"),
             "name": detail.get("player_name"),
@@ -965,6 +1073,16 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "formula": evidence.get("fantasy_scoring")
         or "Projected minutes x weighted per-minute rate; fallback uses market-price proxy when logs are unavailable.",
     }
+    packet.update(
+        conviction_for_evidence(
+            packet,
+            prop_snapshot_id=prop_snapshot_id,
+            projection_id=detail.get("projection_id"),
+            recommendation_id=detail.get("recommendation_id"),
+            store=True,
+        )
+    )
+    return packet
 
 
 def projection_audit() -> dict[str, Any]:

@@ -63,6 +63,94 @@ export type GroupedOfferProjection = {
   missing_data: string[];
 };
 
+export type MarketVsModelBlock = {
+  over_price?: number | null;
+  under_price?: number | null;
+  implied_over_probability?: number | null;
+  implied_under_probability?: number | null;
+  no_vig_over_probability?: number | null;
+  no_vig_under_probability?: number | null;
+  market_quality?: string;
+  model_probability_more?: number | null;
+  model_probability_less?: number | null;
+  model_probability?: number | null;
+  market_probability?: number | null;
+  market_baseline_probability?: number | null;
+  raw_probability_edge?: number | null;
+  edge_percentage_points?: number | null;
+  line_edge?: number | null;
+  projected_mean?: number | null;
+  line_value?: number | null;
+  fair_line?: number | null;
+  model_side?: string | null;
+  edge_direction?: string;
+  edge_strength?: string;
+  warnings?: string[];
+};
+
+export type CorroborationSignal = {
+  name: string;
+  label: string;
+  direction: string;
+  strength: string;
+  score: number;
+  reason: string;
+  data_points?: Record<string, unknown>;
+  warnings?: string[];
+};
+
+export type CorroborationBlock = {
+  score: number;
+  signals: CorroborationSignal[];
+  supporting_count: number;
+  conflicting_count: number;
+  missing_count: number;
+  neutral_count: number;
+  primary_supporting_signals?: CorroborationSignal[];
+  primary_conflicting_signals?: CorroborationSignal[];
+  known_gaps: string[];
+};
+
+export type DataQualityBlock = {
+  score: number;
+  label: "high" | "medium" | "low" | "blocked" | string;
+  caps: string[];
+  reasons: string[];
+};
+
+export type ConvictionBlock = {
+  score: number;
+  label: "strong_play" | "play" | "lean" | "pass" | "avoid" | "needs_review" | "unavailable" | string;
+  model_side: string | null;
+  market_vs_model_edge?: number | null;
+  caps: string[];
+  components: {
+    edge: number;
+    data_quality: number;
+    corroboration: number;
+    market_movement: number;
+  };
+  reason: string;
+  known_gaps: string[];
+};
+
+export type CompactConvictionBlock = {
+  score: number;
+  label: string;
+  model_side: string | null;
+  summary: string;
+  caps: string[];
+  top_signals: string[];
+  top_gaps: string[];
+};
+
+export type CorroborationSummaryBlock = {
+  score: number;
+  supporting: number;
+  conflicting: number;
+  missing: number;
+};
+
 export type GroupedOffer = {
   prop_snapshot_id: number;
   bookmaker: string;
@@ -78,6 +166,9 @@ export type GroupedOffer = {
   edge_score: number | null;
   projection_mean: number | null;
   projection: GroupedOfferProjection;
+  market_vs_model?: MarketVsModelBlock;
+  corroboration_summary?: CorroborationSummaryBlock;
+  conviction?: CompactConvictionBlock;
 };
 
 export type AvailabilityBlock = {
@@ -155,6 +246,9 @@ export type GroupedMarket = {
     display_name: string;
   };
   best_offer: GroupedOffer;
+  market_vs_model?: MarketVsModelBlock;
+  corroboration_summary?: CorroborationSummaryBlock;
+  conviction?: CompactConvictionBlock;
   projection_summary: GroupedOfferProjection;
   match: {
     matched: boolean;
@@ -292,6 +386,10 @@ export type EvidencePacket = {
   game_context?: GameContextBlock;
   readiness?: ReadinessBlock;
   context_adjustments?: Record<string, unknown>;
+  market_vs_model?: MarketVsModelBlock;
+  corroboration?: CorroborationBlock;
+  data_quality?: DataQualityBlock;
+  conviction?: ConvictionBlock;
   drivers: string[];
   risks: string[];
   missing_data: string[];
@@ -449,6 +547,26 @@ export type ModelQualityPerformance = {
   by_market_type: QualityMetric[];
   by_model_version: QualityMetric[];
   by_side: QualityMetric[];
+};
+
+export type ModelQualityConviction = {
+  summary: QualityMetric & {
+    total_prop_snapshots?: number;
+    with_conviction?: number;
+    coverage_rate?: number;
+    graded_total?: number;
+    graded_with_conviction?: number;
+    graded_conviction_coverage_rate?: number;
+    average_conviction?: number | null;
+    average_corroboration?: number | null;
+    average_data_quality?: number | null;
+  };
+  by_conviction_label: QualityMetric[];
+  by_conviction_bucket: QualityMetric[];
+  by_corroboration_bucket: QualityMetric[];
+  by_data_quality_label: QualityMetric[];
+  by_signal: QualityMetric[];
+  warnings?: string[];
 };
 
 export type ResultsCoverage = {

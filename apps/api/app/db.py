@@ -550,6 +550,32 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           FOREIGN KEY(related_job_run_id) REFERENCES scheduler_job_runs(id)
         );
+
+        CREATE TABLE IF NOT EXISTS prop_conviction_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL,
+          projection_id INTEGER,
+          recommendation_id INTEGER,
+          model_version TEXT,
+          market_implied_probability REAL,
+          model_probability REAL,
+          probability_edge REAL,
+          line_edge REAL,
+          edge_score REAL,
+          data_quality_score REAL,
+          corroboration_score REAL,
+          market_movement_score REAL,
+          conviction_score REAL,
+          conviction_label TEXT,
+          model_side TEXT,
+          caps_json TEXT NOT NULL DEFAULT '[]',
+          signals_json TEXT NOT NULL DEFAULT '[]',
+          known_gaps_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
+          FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
+        );
         """
     )
 
@@ -626,6 +652,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_notifications_visible ON notifications(dismissed_at, created_at);
         CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(read_at, dismissed_at);
         CREATE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key, created_at);
+        CREATE INDEX IF NOT EXISTS idx_prop_conviction_snapshots_prop ON prop_conviction_snapshots(prop_snapshot_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_prop_conviction_snapshots_label ON prop_conviction_snapshots(conviction_label, created_at);
         """
     )
     conn.execute(

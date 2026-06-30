@@ -43,7 +43,7 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
-from ..services.model_quality import calibration, clv_readiness, model_quality_status, performance, probability_coverage
+from ..services.model_quality import calibration, clv_readiness, conviction_analytics, model_quality_status, performance, probability_coverage
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
 from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
@@ -1071,6 +1071,11 @@ async def get_model_quality_probability_coverage(
 @router.get("/model-quality/clv-readiness")
 async def get_model_quality_clv_readiness() -> dict[str, Any]:
     return clv_readiness()
+
+
+@router.get("/model-quality/conviction")
+async def get_model_quality_conviction() -> dict[str, Any]:
+    return conviction_analytics()
 
 
 @router.post("/model-quality/activate")
