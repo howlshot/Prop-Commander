@@ -456,6 +456,30 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(raw_ref_id) REFERENCES raw_api_responses(id),
           FOREIGN KEY(promoted_to_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
         );
+
+        CREATE TABLE IF NOT EXISTS source_coverage_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          cadence_slot TEXT NOT NULL DEFAULT 'manual',
+          supplemental_run_id INTEGER,
+          events_found INTEGER NOT NULL DEFAULT 0,
+          prop_events_found INTEGER NOT NULL DEFAULT 0,
+          offers_found INTEGER NOT NULL DEFAULT 0,
+          matched_games INTEGER NOT NULL DEFAULT 0,
+          matched_players INTEGER NOT NULL DEFAULT 0,
+          game_overlap INTEGER NOT NULL DEFAULT 0,
+          player_overlap INTEGER NOT NULL DEFAULT 0,
+          market_overlap INTEGER NOT NULL DEFAULT 0,
+          offer_overlap INTEGER NOT NULL DEFAULT 0,
+          parse_failures INTEGER NOT NULL DEFAULT 0,
+          markets_covered_json TEXT NOT NULL DEFAULT '{}',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          dry_run INTEGER NOT NULL DEFAULT 0,
+          notes TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id)
+        );
         """
     )
 
@@ -523,6 +547,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_supplemental_runs_source ON supplemental_source_runs(source, provider, started_at);
         CREATE INDEX IF NOT EXISTS idx_supplemental_offers_source ON supplemental_prop_offers(source, provider, fetched_at);
         CREATE INDEX IF NOT EXISTS idx_supplemental_offers_match ON supplemental_prop_offers(game_id, player_id, prop_type);
+        CREATE INDEX IF NOT EXISTS idx_source_coverage_snapshots_source ON source_coverage_snapshots(source, provider, created_at);
+        CREATE INDEX IF NOT EXISTS idx_source_coverage_snapshots_slot ON source_coverage_snapshots(cadence_slot, created_at);
         """
     )
     conn.execute(
@@ -1015,6 +1041,30 @@ CREATE TABLE IF NOT EXISTS supplemental_prop_offers (
   FOREIGN KEY(player_id) REFERENCES players(id),
   FOREIGN KEY(raw_ref_id) REFERENCES raw_api_responses(id),
   FOREIGN KEY(promoted_to_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+);
+
+CREATE TABLE IF NOT EXISTS source_coverage_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  cadence_slot TEXT NOT NULL DEFAULT 'manual',
+  supplemental_run_id INTEGER,
+  events_found INTEGER NOT NULL DEFAULT 0,
+  prop_events_found INTEGER NOT NULL DEFAULT 0,
+  offers_found INTEGER NOT NULL DEFAULT 0,
+  matched_games INTEGER NOT NULL DEFAULT 0,
+  matched_players INTEGER NOT NULL DEFAULT 0,
+  game_overlap INTEGER NOT NULL DEFAULT 0,
+  player_overlap INTEGER NOT NULL DEFAULT 0,
+  market_overlap INTEGER NOT NULL DEFAULT 0,
+  offer_overlap INTEGER NOT NULL DEFAULT 0,
+  parse_failures INTEGER NOT NULL DEFAULT 0,
+  markets_covered_json TEXT NOT NULL DEFAULT '{}',
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  dry_run INTEGER NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id)
 );
 
 CREATE TABLE IF NOT EXISTS identity_overrides (

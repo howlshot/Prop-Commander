@@ -184,6 +184,9 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `POST /api/refresh/game/{game_id}`
 - `GET /api/sources/coverage`
 - `POST /api/sources/bovada/probe`
+- `POST /api/sources/capture`
+- `GET /api/sources/capture-history`
+- `GET /api/sources/validation`
 - `POST /api/stats/refresh/recent`
 - `POST /api/games/reconcile`
 - `GET /api/games/{game_id}`
@@ -327,6 +330,31 @@ Bovada probe payload:
 Mapped supplemental markets are points, rebounds, assists, threes, PRA, PR, PA, and RA. Milestones, first basket, alternate lines, score props, squares, and ambiguous markets are ignored. Supplemental rows are labeled experimental in Settings/Watchlist and are not used for recommendations, projections, CLV, grading, or trusted dashboard rows.
 
 The intended coverage spike workflow is 3-5 manual probes per day: morning slate check, midday check, 2-3 hours before first tip, 30-60 minutes before first tip, and optional final pre-tip snapshot. Any source probe must use public unauthenticated pages or structured endpoints only, must not bypass login/paywall/CAPTCHA/access controls, must avoid stealth/proxy tactics, must rate-limit conservatively, and must fail cleanly with warnings if coverage disappears.
+
+## Source Validation Workflow
+
+The source validation workflow measures Bovada coverage without changing the trusted board:
+
+1. Keep The Odds API as the trusted source for projections, recommendations, CLV, grading, and dashboard rows.
+2. Enable `EXPERIMENTAL_BOVADA_ENABLED=true` only while testing supplemental coverage.
+3. Run 3-5 captures on game days from Settings or the API:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/sources/capture \
+  -H 'Content-Type: application/json' \
+  -d '{"cadence_slot":"morning","run_bovada":true,"dry_run":false,"max_events":6,"store_raw":true}'
+```
+
+Supported cadence slots are `morning`, `midday`, `pre_tip`, `final_pre_tip`, and `manual`. Dry-run captures parse public Bovada JSON and return metrics without writing raw responses, supplemental offers, or source coverage snapshots.
+
+Review validation state:
+
+```bash
+curl http://127.0.0.1:8000/api/sources/validation
+curl http://127.0.0.1:8000/api/sources/capture-history
+```
+
+Settings shows seven-day captures, events with player props, offers parsed, trusted overlap, matched-player rate, current recommendation, and capture history. Recommendations are conservative: Bovada cannot become a promotion candidate until at least three capture days and meaningful trusted overlap exist. There is no scheduler in v0.5.5; captures are manual buttons/API calls.
 
 ## Current-Board Readiness
 

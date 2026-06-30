@@ -546,6 +546,32 @@ export type BovadaProbePayload = {
   store_raw?: boolean;
 };
 
+export type SourceCapturePayload = {
+  cadence_slot?: "morning" | "midday" | "pre_tip" | "final_pre_tip" | "manual" | string;
+  run_bovada?: boolean;
+  dry_run?: boolean;
+  max_events?: number | null;
+  store_raw?: boolean;
+  notes?: string | null;
+};
+
+export type SourceValidation = {
+  generated_at: string;
+  source: string;
+  latest_coverage: SourceCoverage;
+  history: SourceCaptureHistory;
+  summary: Record<string, unknown>;
+  examples: Record<string, unknown[]>;
+  next_actions: string[];
+};
+
+export type SourceCaptureHistory = {
+  source: string;
+  days: number;
+  count: number;
+  snapshots: Array<Record<string, unknown>>;
+};
+
 export type ModelQualityActivation = {
   ok: boolean;
   steps: Array<Record<string, unknown>>;

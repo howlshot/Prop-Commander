@@ -12,6 +12,7 @@ from app.services.odds_api import estimate_refresh, refresh_today, resolve_marke
 from app.services.odds_providers import BovadaExperimentalProvider, ExperimentalProviderStub
 from app.services.ops import refresh_current_board
 from app.services.source_coverage import source_coverage
+from app.services.source_validation import capture_history, capture_sources, source_validation
 
 
 @pytest.fixture()
@@ -275,3 +276,113 @@ def test_bovada_live_probe_writes_raw_and_supplemental_offers(temp_db: Path, mon
     assert bovada["offers"] == 8
     assert bovada["events_with_player_props"] == 1
     assert coverage["overlap"]["unmatched_examples"]
+
+
+def test_source_capture_disabled_returns_warning_without_writes(temp_db: Path) -> None:
+    result = asyncio.run(capture_sources({"cadence_slot": "morning"}))
+    assert result["bovada"]["status"] == "disabled"
+    assert result["snapshot"] is None
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM source_coverage_snapshots").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM supplemental_source_runs").fetchone()[0] == 0
+
+
+def test_source_capture_dry_run_returns_metrics_without_writes(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXPERIMENTAL_BOVADA_ENABLED", "true")
+    monkeypatch.setenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "0")
+    league, detail = _bovada_fixture()
+    provider = BovadaExperimentalProvider(fetcher=_fixture_fetcher(league, detail), sleeper=lambda _seconds: None)
+
+    result = asyncio.run(capture_sources({"cadence_slot": "midday", "dry_run": True, "max_events": 1}, bovada_provider=provider))
+
+    assert result["dry_run"] is True
+    assert result["bovada"]["status"] == "dry_run"
+    assert result["metrics"]["offers_found"] == 8
+    assert result["snapshot"] is None
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM source_coverage_snapshots").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM supplemental_prop_offers").fetchone()[0] == 0
+
+
+def test_source_capture_live_writes_snapshot_and_history(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXPERIMENTAL_BOVADA_ENABLED", "true")
+    monkeypatch.setenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "0")
+    league, detail = _bovada_fixture()
+    provider = BovadaExperimentalProvider(fetcher=_fixture_fetcher(league, detail), sleeper=lambda _seconds: None)
+
+    result = asyncio.run(capture_sources({"cadence_slot": "pre_tip", "max_events": 1, "notes": "fixture"}, bovada_provider=provider))
+
+    assert result["bovada"]["status"] == "success"
+    assert result["snapshot"]["cadence_slot"] == "pre_tip"
+    assert result["snapshot"]["offers_found"] == 8
+    assert result["snapshot"]["dry_run"] is False
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM supplemental_source_runs").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM source_coverage_snapshots").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM raw_api_responses WHERE source = 'bovada_experimental'").fetchone()[0] == 2
+
+    history = capture_history()
+    assert history["count"] == 1
+    assert history["snapshots"][0]["cadence_slot"] == "pre_tip"
+
+
+def test_source_validation_summary_and_recommendation(temp_db: Path) -> None:
+    with connect() as conn:
+        for day in ("2026-06-28", "2026-06-29", "2026-06-30"):
+            conn.execute(
+                """
+                INSERT INTO source_coverage_snapshots(
+                  source, provider, cadence_slot, events_found, prop_events_found,
+                  offers_found, matched_games, matched_players, offer_overlap,
+                  markets_covered_json, created_at
+                )
+                VALUES ('bovada_experimental', 'bovada', 'morning', 2, 1, 20, 1, 10, 6, ?, ?)
+                """,
+                (
+                    json.dumps({
+                        "player_points": 4,
+                        "player_rebounds": 4,
+                        "player_assists": 3,
+                        "player_threes": 3,
+                        "player_points_assists": 2,
+                        "player_points_rebounds": 2,
+                    }),
+                    f"{day} 12:00:00",
+                ),
+            )
+
+    validation = source_validation(days=7)
+    summary = validation["summary"]
+    assert summary["captures"] == 3
+    assert summary["capture_days"] == 3
+    assert summary["events_with_player_props_rate"] == 0.5
+    assert summary["major_market_coverage_rate"] == 0.75
+    assert summary["trusted_overlap_rate"] == 0.3
+    assert summary["recommendation"] == "use_for_watchlist_context"
+
+
+def test_source_validation_blocks_promotion_with_small_sample(temp_db: Path) -> None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_coverage_snapshots(
+              source, provider, cadence_slot, events_found, prop_events_found,
+              offers_found, matched_games, matched_players, offer_overlap,
+              markets_covered_json, created_at
+            )
+            VALUES ('bovada_experimental', 'bovada', 'morning', 2, 2, 40, 2, 30, 25, ?, '2026-06-30 12:00:00')
+            """,
+            (
+                json.dumps({
+                    "player_points": 5,
+                    "player_rebounds": 5,
+                    "player_assists": 5,
+                    "player_threes": 5,
+                    "player_points_assists": 5,
+                    "player_points_rebounds": 5,
+                    "player_rebounds_assists": 5,
+                    "player_points_rebounds_assists": 5,
+                }),
+            ),
+        )
+    assert source_validation(days=7)["summary"]["recommendation"] == "keep_testing"

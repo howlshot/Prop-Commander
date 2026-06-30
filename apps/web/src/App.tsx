@@ -51,6 +51,7 @@ import type {
   PropRow,
   ResultsData,
   SourceCoverage,
+  SourceValidation,
   WatchlistData,
   WatchlistHistory,
   WatchlistItem
@@ -1832,6 +1833,7 @@ function SettingsPage() {
   const [injuries, setInjuries] = useState<InjuryStatusData | null>(null);
   const [availabilityReview, setAvailabilityReview] = useState<AvailabilityReviewQueue | null>(null);
   const [sourceCoverage, setSourceCoverage] = useState<SourceCoverage | null>(null);
+  const [sourceValidation, setSourceValidation] = useState<SourceValidation | null>(null);
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
@@ -1839,7 +1841,7 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation] = await Promise.all([
       api.settings(),
       api.dailyPrep(),
       api.matchingStatus(),
@@ -1847,7 +1849,8 @@ function SettingsPage() {
       api.projectionAudit(),
       api.injuriesStatus(),
       api.injuriesReviewQueue(),
-      api.sourceCoverage()
+      api.sourceCoverage(),
+      api.sourceValidation()
     ]);
     setData(settings);
     setDailyPrep(prepStatus);
@@ -1857,6 +1860,7 @@ function SettingsPage() {
     setInjuries(injuryStatus);
     setAvailabilityReview(availabilityQueue);
     setSourceCoverage(sources);
+    setSourceValidation(validation);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1921,6 +1925,24 @@ function SettingsPage() {
       setProbingBovada(false);
     }
   }
+  async function captureSource(cadenceSlot: string, dryRun = false) {
+    setProbingBovada(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.sourceCapture({
+        cadence_slot: cadenceSlot,
+        dry_run: dryRun,
+        max_events: 6,
+        store_raw: !dryRun,
+        run_bovada: true
+      }));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Source capture failed");
+    } finally {
+      setProbingBovada(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
@@ -1963,6 +1985,14 @@ function SettingsPage() {
           busy={probingBovada}
           onDryRun={() => probeBovada({ dry_run: true, max_events: 6, store_raw: false })}
           onProbe={() => probeBovada({ dry_run: false, max_events: 6, store_raw: true })}
+        />
+      )}
+      {sourceValidation && (
+        <SourceValidationSection
+          validation={sourceValidation}
+          busy={probingBovada}
+          onCapture={(slot) => captureSource(slot, false)}
+          onDryRun={() => captureSource("manual", true)}
         />
       )}
       <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
@@ -2386,6 +2416,86 @@ function SourceCoverageSection({
           </div>
         </details>
       ) : null}
+    </section>
+  );
+}
+
+function SourceValidationSection({
+  validation,
+  busy,
+  onCapture,
+  onDryRun
+}: {
+  validation: SourceValidation;
+  busy: boolean;
+  onCapture: (slot: string) => Promise<void>;
+  onDryRun: () => Promise<void>;
+}) {
+  const summary = validation.summary ?? {};
+  const snapshots = validation.history?.snapshots ?? [];
+  const recommendation = asText(summary.recommendation, "not_enough_coverage").replace(/_/g, " ");
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <Activity size={18} />
+        <h2>Source validation</h2>
+        <button className="ghost-button ml-auto" onClick={onDryRun} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
+          <span>Dry-run capture</span>
+        </button>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="7d captures" value={asText(summary.captures, "0")} compact />
+        <Stat label="Prop events" value={`${asText(summary.prop_events_found, "0")}/${asText(summary.events_found, "0")}`} compact />
+        <Stat label="Offers parsed" value={asText(summary.offers_found, "0")} compact />
+        <Stat label="Trusted overlap" value={asText(summary.offer_overlap, "0")} compact />
+        <Stat label="Matched players" value={fmtPct(asNumber(summary.matched_player_rate))} compact />
+        <Stat label="Recommendation" value={recommendation} compact />
+      </div>
+      <div className="button-row">
+        <button className="ghost-button" onClick={() => onCapture("morning")} disabled={busy}>Morning</button>
+        <button className="ghost-button" onClick={() => onCapture("midday")} disabled={busy}>Midday</button>
+        <button className="ghost-button" onClick={() => onCapture("pre_tip")} disabled={busy}>Pre-tip</button>
+        <button className="ghost-button" onClick={() => onCapture("final_pre_tip")} disabled={busy}>Final pre-tip</button>
+      </div>
+      <div className="note">
+        {validation.next_actions?.[0] ?? "Run 3-5 captures per game day before making source decisions."}
+      </div>
+      <div className="mini-table-wrap">
+        <table className="mini-table settings-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Slot</th>
+              <th>Mode</th>
+              <th>Events</th>
+              <th>Prop events</th>
+              <th>Offers</th>
+              <th>Overlap</th>
+              <th>Warnings</th>
+            </tr>
+          </thead>
+          <tbody>
+            {snapshots.slice(0, 10).map((row) => (
+              <tr key={asText(row.id)}>
+                <td>{fmtDate(row.created_at as string | undefined)}</td>
+                <td>{asText(row.cadence_slot)}</td>
+                <td>{row.dry_run ? "Dry" : "Live"}</td>
+                <td>{asText(row.events_found, "0")}</td>
+                <td>{asText(row.prop_events_found, "0")}</td>
+                <td>{asText(row.offers_found, "0")}</td>
+                <td>{asText(row.offer_overlap, "0")}</td>
+                <td>{Array.isArray(row.warnings) ? row.warnings.length : 0}</td>
+              </tr>
+            ))}
+            {!snapshots.length && (
+              <tr>
+                <td colSpan={8}>No live capture snapshots yet.</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }

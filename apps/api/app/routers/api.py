@@ -47,6 +47,7 @@ from ..services.model_quality import calibration, clv_readiness, model_quality_s
 from ..services.model_quality_activation import activate_model_quality
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
+from ..services.source_validation import capture_history, capture_sources, source_validation
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
 from ..services.odds_providers import BovadaExperimentalProvider
@@ -166,6 +167,15 @@ class SourceProbeIn(BaseModel):
     max_events: int | None = None
     detail_events_only: bool = False
     store_raw: bool = True
+
+
+class SourceCaptureIn(BaseModel):
+    cadence_slot: str = "manual"
+    run_bovada: bool = True
+    dry_run: bool = False
+    max_events: int | None = None
+    store_raw: bool = True
+    notes: str | None = None
 
 
 class VerifySelectedIn(BaseModel):
@@ -354,6 +364,22 @@ async def post_bovada_probe(payload: SourceProbeIn | None = None) -> dict[str, A
         store_raw=payload.store_raw,
     )
     return result.to_dict()
+
+
+@router.post("/sources/capture")
+async def post_sources_capture(payload: SourceCaptureIn | None = None) -> dict[str, Any]:
+    payload = payload or SourceCaptureIn()
+    return await capture_sources(payload.model_dump())
+
+
+@router.get("/sources/capture-history")
+async def get_sources_capture_history(source: str = Query("bovada_experimental"), days: int = Query(7), limit: int = Query(50)) -> dict[str, Any]:
+    return capture_history(source=source, days=days, limit=limit)
+
+
+@router.get("/sources/validation")
+async def get_sources_validation(days: int = Query(7)) -> dict[str, Any]:
+    return source_validation(days=days)
 
 
 @router.post("/reconciliation/link")
