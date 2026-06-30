@@ -45,6 +45,7 @@ import type {
   OddsRefreshEstimate,
   OddsRefreshPayload,
   ProbabilityCoverage,
+  ReadinessRepairPlan,
   ProjectionAudit,
   ReconciliationAudit,
   RetentionPlan,
@@ -197,19 +198,22 @@ function Dashboard() {
   const [watchMessage, setWatchMessage] = useState<string | null>(null);
   const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
+  const [repairPlan, setRepairPlan] = useState<ReadinessRepairPlan | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     setFallbackMessage(null);
     try {
-      const [grouped, watchlist, schedulerStatus] = await Promise.all([
+      const [grouped, watchlist, schedulerStatus, nextRepairPlan] = await Promise.all([
         api.dashboardGrouped(includeSecondary),
         api.watchlist().catch(() => null),
-        api.schedulerStatus().catch(() => null)
+        api.schedulerStatus().catch(() => null),
+        api.readinessRepairPlan().catch(() => null)
       ]);
       setGroupedData(grouped);
       setRawData(null);
       setScheduler(schedulerStatus);
+      setRepairPlan(nextRepairPlan);
       if (watchlist) {
         setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
       }
@@ -217,6 +221,7 @@ function Dashboard() {
       const message = err instanceof Error ? err.message : "Grouped dashboard failed";
       setFallbackMessage(`Grouped board unavailable. Showing raw board fallback. ${message}`);
       setGroupedData(null);
+      setRepairPlan(null);
       const raw = await api.dashboard(includeSecondary);
       setRawData(raw);
     }
@@ -367,6 +372,27 @@ function Dashboard() {
     }
   }
 
+  async function runReadinessRepair(payload: { dry_run?: boolean; actions?: string[]; watch_ready_edges?: boolean }) {
+    setRefreshing(true);
+    setWatchMessage(null);
+    setError(null);
+    try {
+      const result = await api.runReadinessRepair(payload);
+      const impact = (result.readiness_impact as Record<string, unknown> | undefined) ?? {};
+      const after = (impact.after as Record<string, unknown> | undefined) ?? {};
+      setWatchMessage(
+        payload.dry_run
+          ? `Repair dry run complete. Next: ${asText((result.next_action as Record<string, unknown> | undefined)?.label, "review blockers")}.`
+          : `Repair complete. Ready edges: ${asNumber(after.ready_edges)}.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Readiness repair failed");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   if (loading) return <LoadingBlock label="Loading command board" />;
 
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
@@ -404,6 +430,18 @@ function Dashboard() {
         <Metric title="Ready edges" value={String(readyEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
         <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
+      {groupedData && (
+        <FixReadyEdgesCard
+          plan={repairPlan}
+          grouped={groupedData}
+          busy={refreshing}
+          onDryRun={() => runReadinessRepair({ dry_run: true })}
+          onVerify={() => runReadinessRepair({ dry_run: false, actions: ["verify_safe_identities", "recompute_readiness"] })}
+          onRepairTeams={() => runReadinessRepair({ dry_run: false, actions: ["repair_current_board_teams", "recompute_readiness"] })}
+          onInfer={() => runReadinessRepair({ dry_run: false, actions: ["infer_availability", "recompute_readiness"] })}
+          onWatchReady={() => runReadinessRepair({ dry_run: false, actions: ["watch_ready_edges"], watch_ready_edges: true })}
+        />
+      )}
       {groupedData?.blockers && <BlockerSummaryCard blockers={groupedData.blockers} />}
 
       {groupedData ? (
@@ -1867,6 +1905,7 @@ function SettingsPage() {
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [notifications, setNotifications] = useState<NotificationsData | null>(null);
   const [retention, setRetention] = useState<RetentionPlan | null>(null);
+  const [repairPlan, setRepairPlan] = useState<ReadinessRepairPlan | null>(null);
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
@@ -1874,7 +1913,7 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus, nextNotifications, retentionPlan] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus, nextNotifications, retentionPlan, nextRepairPlan] = await Promise.all([
       api.settings(),
       api.dailyPrep(),
       api.matchingStatus(),
@@ -1886,7 +1925,8 @@ function SettingsPage() {
       api.sourceValidation(),
       api.schedulerStatus(),
       api.notifications(),
-      api.retentionPlan()
+      api.retentionPlan(),
+      api.readinessRepairPlan()
     ]);
     setData(settings);
     setDailyPrep(prepStatus);
@@ -1900,6 +1940,7 @@ function SettingsPage() {
     setScheduler(schedulerStatus);
     setNotifications(nextNotifications);
     setRetention(retentionPlan);
+    setRepairPlan(nextRepairPlan);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1948,6 +1989,18 @@ function SettingsPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Daily prep action failed");
+    } finally {
+      setRefreshingCurrent(false);
+    }
+  }
+  async function runReadinessRepair(payload: { dry_run?: boolean; actions?: string[]; watch_ready_edges?: boolean }) {
+    setRefreshingCurrent(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.runReadinessRepair(payload));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Readiness repair failed");
     } finally {
       setRefreshingCurrent(false);
     }
@@ -2044,6 +2097,15 @@ function SettingsPage() {
         onRepairTeams={() => runPrepAction({ repair_teams: true })}
         onInfer={() => runPrepAction({ infer_availability: true })}
         onWatchReady={() => runPrepAction({ watch_ready_edges: true })}
+      />
+      <FixReadyEdgesCard
+        plan={repairPlan ?? (dailyPrep?.repair_plan as ReadinessRepairPlan | undefined) ?? null}
+        busy={refreshingCurrent}
+        onDryRun={() => runReadinessRepair({ dry_run: true })}
+        onVerify={() => runReadinessRepair({ dry_run: false, actions: ["verify_safe_identities", "recompute_readiness"] })}
+        onRepairTeams={() => runReadinessRepair({ dry_run: false, actions: ["repair_current_board_teams", "recompute_readiness"] })}
+        onInfer={() => runReadinessRepair({ dry_run: false, actions: ["infer_availability", "recompute_readiness"] })}
+        onWatchReady={() => runReadinessRepair({ dry_run: false, actions: ["watch_ready_edges"], watch_ready_edges: true })}
       />
       <CurrentBoardReadiness
         coverage={coverage}
@@ -2295,6 +2357,107 @@ function OddsRefreshModeCard({
           </table>
         </div>
       </details>
+    </section>
+  );
+}
+
+function FixReadyEdgesCard({
+  plan,
+  grouped,
+  busy,
+  onDryRun,
+  onVerify,
+  onRepairTeams,
+  onInfer,
+  onWatchReady
+}: {
+  plan: ReadinessRepairPlan | null;
+  grouped?: GroupedDashboardData | null;
+  busy: boolean;
+  onDryRun: () => Promise<void>;
+  onVerify: () => Promise<void>;
+  onRepairTeams: () => Promise<void>;
+  onInfer: () => Promise<void>;
+  onWatchReady: () => Promise<void>;
+}) {
+  const blockers = plan?.blockers ?? [];
+  const topBlocker = blockers[0];
+  const next = plan?.recommended_next_action;
+  const readyEdges = asNumber(plan?.ready_edges_count ?? grouped?.ready_edges?.length);
+  const reviewEdges = asNumber(plan?.edges_needing_review_count ?? grouped?.edges_needing_review?.length);
+  const safeIdentities = asNumber(plan?.matching?.safe_to_verify);
+  const missingTeams = asNumber(blockers.find((row) => row.reason === "missing_team")?.players);
+  const inferredAvailable = asNumber((plan?.availability?.inference_decision_summary as Record<string, unknown> | undefined)?.inferred_available);
+  return (
+    <section className="panel readiness-panel fix-ready-card">
+      <div className="panel-heading">
+        <Sparkles size={18} />
+        <h2>Fix ready edges</h2>
+        {readyEdges > 0 && <span className="status-chip ml-auto">{readyEdges} ready</span>}
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Ready edges" value={String(readyEdges)} compact />
+        <Stat label="Need review" value={String(reviewEdges)} compact />
+        <Stat label="Safe IDs" value={String(safeIdentities)} compact />
+        <Stat label="Missing teams" value={String(missingTeams)} compact />
+        <Stat label="Safe availability" value={String(inferredAvailable)} compact />
+        <Stat label="Blockers" value={String(blockers.length)} compact />
+      </div>
+      {topBlocker ? (
+        <div className="readiness-callout">
+          <strong>{readyEdges ? "Repair remaining blockers" : "No ready edges yet"}</strong>
+          <span>
+            Top blocker: {topBlocker.label} ({topBlocker.markets} markets, {topBlocker.players} players).
+          </span>
+        </div>
+      ) : (
+        <div className="readiness-callout">
+          <strong>{readyEdges ? "Ready edges are available" : "No major blockers found"}</strong>
+          <span>{readyEdges ? "Save ready edges to the watchlist when you are ready to track movement." : "Wait for stronger model edges or refresh current board data."}</span>
+        </div>
+      )}
+      <div className="button-row">
+        <button className="ghost-button" onClick={onDryRun} disabled={busy}>
+          <Search size={16} />
+          <span>Dry Run Repair</span>
+        </button>
+        <button className="ghost-button" onClick={onVerify} disabled={busy || !safeIdentities}>
+          <ShieldCheck size={16} />
+          <span>Fix Safe Identities</span>
+        </button>
+        <button className="ghost-button" onClick={onRepairTeams} disabled={busy || !missingTeams}>
+          <ShieldCheck size={16} />
+          <span>Repair Teams</span>
+        </button>
+        <button className="ghost-button" onClick={onInfer} disabled={busy || !inferredAvailable}>
+          <AlertTriangle size={16} />
+          <span>Infer Availability</span>
+        </button>
+        <a className="ghost-button" href="/settings#availability-review">
+          <ListFilter size={16} />
+          <span>Open Availability Checklist</span>
+        </a>
+        {readyEdges > 0 && (
+          <button className="primary-button" onClick={onWatchReady} disabled={busy}>
+            <Bookmark size={16} />
+            <span>Watch Ready Edges</span>
+          </button>
+        )}
+      </div>
+      <div className="note">{next?.description ?? next?.label ?? "Load the current board to see readiness repair actions."}</div>
+      {blockers.length > 0 && (
+        <div className="blocker-grid compact-blockers">
+          {blockers.slice(0, 4).map((blocker) => (
+            <div className="blocker-item" key={blocker.reason}>
+              <div>
+                <strong>{blocker.label}</strong>
+                <span>{blocker.safe_to_repair ? "Safe action available" : blocker.next_action}</span>
+              </div>
+              <b>{blocker.markets}</b>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

@@ -678,6 +678,39 @@ export type SchedulerDailyCyclePayload = {
   force?: boolean;
 };
 
+export type ReadinessRepairBlocker = {
+  reason: string;
+  label: string;
+  players: number;
+  markets: number;
+  safe_to_repair: boolean;
+  repair_action: string | null;
+  next_action: string;
+};
+
+export type ReadinessRepairPlan = {
+  generated_at: string;
+  board: Record<string, unknown>;
+  blockers: ReadinessRepairBlocker[];
+  recommended_next_action: {
+    action: string;
+    label: string;
+    description: string;
+  };
+  ready_edges_count: number;
+  edges_needing_review_count: number;
+  can_watch_ready_edges: boolean;
+  matching?: Record<string, unknown>;
+  availability?: Record<string, unknown>;
+  warnings: string[];
+};
+
+export type ReadinessRepairRunPayload = {
+  dry_run?: boolean;
+  actions?: string[] | null;
+  watch_ready_edges?: boolean;
+};
+
 export type ModelQualityActivation = {
   ok: boolean;
   steps: Array<Record<string, unknown>>;

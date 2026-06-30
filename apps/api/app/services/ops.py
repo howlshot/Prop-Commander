@@ -15,6 +15,7 @@ from .repair_summary import readiness_impact, readiness_snapshot
 from .team_repair import repair_current_board_teams
 from .watchlist import list_watchlist_items, watch_ready_edges
 from .model_quality import model_quality_status
+from .readiness_repair import readiness_repair_plan
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -125,6 +126,7 @@ def daily_prep_status() -> dict[str, Any]:
     coverage = model_readiness_coverage()
     audit = projection_audit()
     grouped = dashboard_grouped(include_secondary=False)
+    repair_plan = readiness_repair_plan()
     matching_queue = identity_review_queue()
     availability_queue = availability_review_queue()
     injury_status = injuries_status()
@@ -183,9 +185,10 @@ def daily_prep_status() -> dict[str, Any]:
         },
         "watchlist": watchlist.get("summary") or {},
         "model_quality": quality,
+        "repair_plan": repair_plan,
         "blockers": coverage.get("blockers") or {},
         "audit": audit,
-        "recommended_next_action": _next_repair_action(coverage),
+        "recommended_next_action": (repair_plan.get("recommended_next_action") or {}).get("label") or _next_repair_action(coverage),
     }
 
 
@@ -257,6 +260,7 @@ async def run_daily_prep(
         "steps": steps,
         "warnings": warnings,
         "readiness_impact": readiness_impact(before),
+        "repair_plan": readiness_repair_plan(),
         "daily_prep": daily_prep_status(),
     }
 

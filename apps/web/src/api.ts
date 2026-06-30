@@ -19,6 +19,8 @@ import type {
   OddsRefreshPayload,
   NotificationsData,
   ProbabilityCoverage,
+  ReadinessRepairPlan,
+  ReadinessRepairRunPayload,
   ReconciliationAudit,
   RetentionPlan,
   ResultsCoverage,
@@ -123,6 +125,11 @@ export const api = {
   refreshWatchlist: () => request<Record<string, unknown>>("/watchlist/refresh", { method: "POST" }),
   watchReadyEdges: (payload: { group_ids?: string[] | null; all?: boolean }) =>
     request<Record<string, unknown>>("/watchlist/watch-ready-edges", { method: "POST", body: JSON.stringify(payload) }),
+  readinessRepairPlan: () => request<ReadinessRepairPlan>("/readiness/repair-plan"),
+  runReadinessRepair: (payload: ReadinessRepairRunPayload) =>
+    request<Record<string, unknown>>("/readiness/repair/run", { method: "POST", body: JSON.stringify(payload) }),
+  watchReadinessReadyEdges: (payload: { group_ids?: string[] | null; all?: boolean }) =>
+    request<Record<string, unknown>>("/readiness/watch-ready-edges", { method: "POST", body: JSON.stringify(payload) }),
   watchlistHistory: (id: string | number) => request<WatchlistHistory>(`/watchlist/${id}/history`),
   refreshInjuries: () => request<Record<string, unknown>>("/injuries/refresh", { method: "POST" }),
   injuriesStatus: () => request<InjuryStatusData>("/injuries/status"),

@@ -46,6 +46,7 @@ from ..services.closing_lines import closing_lines_summary, compute_closing_line
 from ..services.model_quality import calibration, clv_readiness, model_quality_status, performance, probability_coverage
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
+from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
 from ..services.source_validation import capture_history, capture_sources, source_validation
@@ -118,6 +119,12 @@ class WatchlistUpdateIn(BaseModel):
 class WatchReadyEdgesIn(BaseModel):
     group_ids: list[str] | None = None
     all: bool = False
+
+
+class ReadinessRepairRunIn(BaseModel):
+    dry_run: bool = True
+    actions: list[str] | None = None
+    watch_ready_edges: bool = False
 
 
 class ManualGameLinkIn(BaseModel):
@@ -342,6 +349,26 @@ async def post_daily_prep_run(payload: DailyPrepRunIn) -> dict[str, Any]:
 @router.post("/ops/repair-current-board-teams")
 async def post_repair_current_board_teams() -> dict[str, Any]:
     return repair_current_board_teams()
+
+
+@router.get("/readiness/repair-plan")
+async def get_readiness_repair_plan() -> dict[str, Any]:
+    return readiness_repair_plan()
+
+
+@router.post("/readiness/repair/run")
+async def post_readiness_repair_run(payload: ReadinessRepairRunIn | None = None) -> dict[str, Any]:
+    payload = payload or ReadinessRepairRunIn()
+    return run_readiness_repair(
+        dry_run=payload.dry_run,
+        actions=payload.actions,
+        watch_ready=payload.watch_ready_edges,
+    )
+
+
+@router.post("/readiness/watch-ready-edges")
+async def post_readiness_watch_ready_edges(payload: WatchReadyEdgesIn) -> dict[str, Any]:
+    return watch_ready_edges_from_readiness(group_ids=payload.group_ids, all_ready=payload.all)
 
 
 @router.get("/scheduler/status")

@@ -722,6 +722,14 @@ tbody tr {
   @apply text-2xl font-black text-command-amber;
 }
 
+.fix-ready-card {
+  border-color: rgba(168, 85, 247, 0.36);
+}
+
+.compact-blockers {
+  @apply mt-3;
+}
+
 .event-list {
   @apply space-y-2;
 }

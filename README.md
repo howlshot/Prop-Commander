@@ -480,6 +480,37 @@ The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/
 
 Dashboard, Settings, and projection audit also expose a Board Blockers summary. The blocker summary is derived from the latest grouped board and includes counts plus next-action text for missing team, low-confidence identity, unknown or stale availability, missing logs, low sample size, missing spread/total, unavailable players, and no strong model edge.
 
+## Readiness Repair Workflow
+
+v0.6.2 adds a guided Fix Ready Edges workflow. It does not weaken readiness gating and it does not make paid source calls. The repair endpoints only use stored board data plus existing safe local repair services.
+
+```bash
+curl http://127.0.0.1:8000/api/readiness/repair-plan
+
+curl -X POST http://127.0.0.1:8000/api/readiness/repair/run \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true}'
+
+curl -X POST http://127.0.0.1:8000/api/readiness/repair/run \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":false,"actions":["verify_safe_identities","repair_current_board_teams","infer_availability","recompute_readiness"]}'
+```
+
+The repair plan reports current board blockers, safe repair counts, ready edges, edges needing review, and the next recommended action. Supported repair actions are safe identity verification, current-board team repair, conservative availability inference, local readiness recomputation, local Model Quality status refresh, and ready-edge watchlist handoff.
+
+Recommended daily flow:
+
+1. Open Dashboard or Settings.
+2. Run Fix Ready Edges dry run.
+3. Verify safe identities.
+4. Repair current-board teams.
+5. Infer availability only from fresh covered official reports.
+6. Manually review remaining availability by matchup/team.
+7. Watch ready edges when they appear.
+8. Let the scheduler collect movement and local Model Quality updates.
+
+Unknown availability remains blocking unless official inference or manual review resolves it. Manual “available today” statuses are explicit user actions and follow the existing game-day expiry/staleness rules. Readiness repair can still end with zero ready edges when the board has no strong model edge or when data quality remains insufficient.
+
 ## Current-Board Team Repair
 
 Odds player props can arrive without player-team metadata. `POST /api/ops/repair-current-board-teams` fills safe current-board team assignments without guessing:
