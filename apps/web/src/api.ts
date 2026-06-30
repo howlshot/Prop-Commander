@@ -10,8 +10,11 @@ import type {
   MatchingReviewQueue,
   MatchingStatus,
   ClosingLinesData,
+  ClvReadiness,
   ModelQualityCalibration,
+  ModelQualityActivation,
   ModelQualityPerformance,
+  ProbabilityCoverage,
   ReconciliationAudit,
   ResultsCoverage,
   ProjectionAudit,
@@ -66,6 +69,10 @@ export const api = {
   modelQualityCalibration: () => request<ModelQualityCalibration>("/model-quality/calibration"),
   modelQualityPerformance: () => request<ModelQualityPerformance>("/model-quality/performance"),
   modelQualityStatus: () => request<Record<string, unknown>>("/model-quality/status"),
+  modelQualityProbabilityCoverage: () => request<ProbabilityCoverage>("/model-quality/probability-coverage"),
+  modelQualityClvReadiness: () => request<ClvReadiness>("/model-quality/clv-readiness"),
+  activateModelQuality: (payload: { auto_reconcile?: boolean; compute_closing?: boolean; grade_finals?: boolean; refresh_board?: boolean }) =>
+    request<ModelQualityActivation>("/model-quality/activate", { method: "POST", body: JSON.stringify(payload) }),
   watchlist: () => request<WatchlistData>("/watchlist"),
   createWatchlist: (payload: WatchlistCreatePayload) =>
     request<{ duplicate: boolean; item: WatchlistItem }>("/watchlist", { method: "POST", body: JSON.stringify(payload) }),

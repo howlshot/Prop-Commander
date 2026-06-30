@@ -1,26 +1,61 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..db import connect, row_to_dict, rows_to_dicts
 from .entity_matching import normalize_name
 
 TEAM_ALIASES = {
+    "atl": "atlanta dream",
     "aces": "las vegas aces",
+    "lv": "las vegas aces",
+    "lva": "las vegas aces",
+    "las vegas": "las vegas aces",
     "liberty": "new york liberty",
+    "ny": "new york liberty",
+    "nyl": "new york liberty",
+    "new york": "new york liberty",
     "dream": "atlanta dream",
+    "atlanta": "atlanta dream",
+    "dal": "dallas wings",
     "wings": "dallas wings",
+    "dallas": "dallas wings",
+    "sea": "seattle storm",
     "storm": "seattle storm",
+    "seattle": "seattle storm",
+    "phx": "phoenix mercury",
+    "pho": "phoenix mercury",
     "mercury": "phoenix mercury",
+    "phoenix": "phoenix mercury",
+    "con": "connecticut sun",
+    "conn": "connecticut sun",
     "sun": "connecticut sun",
+    "connecticut": "connecticut sun",
+    "chi": "chicago sky",
     "sky": "chicago sky",
+    "chicago": "chicago sky",
+    "min": "minnesota lynx",
     "lynx": "minnesota lynx",
+    "minnesota": "minnesota lynx",
+    "la": "los angeles sparks",
+    "los angeles": "los angeles sparks",
     "sparks": "los angeles sparks",
+    "was": "washington mystics",
+    "washington": "washington mystics",
     "mystics": "washington mystics",
+    "ind": "indiana fever",
+    "indiana": "indiana fever",
     "fever": "indiana fever",
+    "gs": "golden state valkyries",
+    "gsw": "golden state valkyries",
+    "golden state": "golden state valkyries",
     "valkyries": "golden state valkyries",
+    "tor": "toronto tempo",
+    "toronto": "toronto tempo",
     "tempo": "toronto tempo",
+    "por": "portland fire",
+    "portland": "portland fire",
     "fire": "portland fire",
 }
 
@@ -51,24 +86,93 @@ def _team(value: str | None) -> str:
     return TEAM_ALIASES.get(key, key)
 
 
+def _date_distance_days(left: str | None, right: str | None) -> int | None:
+    left_date = _date(left)
+    right_date = _date(right)
+    if not left_date or not right_date:
+        return None
+    try:
+        return abs((datetime.fromisoformat(left_date).date() - datetime.fromisoformat(right_date).date()).days)
+    except ValueError:
+        return 0 if left_date == right_date else None
+
+
+def _time_distance_minutes(left: str | None, right: str | None) -> int | None:
+    left_time = _time(left)
+    right_time = _time(right)
+    if not left_time or not right_time:
+        return None
+    return int(abs((left_time - right_time).total_seconds()) / 60)
+
+
 def score_candidate(odds_game: dict[str, Any], espn_game: dict[str, Any]) -> dict[str, Any] | None:
     odds_home, odds_away = _team(odds_game.get("home_team")), _team(odds_game.get("away_team"))
     espn_home, espn_away = _team(espn_game.get("home_team")), _team(espn_game.get("away_team"))
+    failure_reasons: list[str] = []
+    match_reasons: list[str] = []
     if not all([odds_home, odds_away, espn_home, espn_away]):
+        failure_reasons.append("missing_team_name")
         return None
-    same_date = _date(odds_game.get("game_date") or odds_game.get("commence_time")) == _date(
-        espn_game.get("game_date") or espn_game.get("commence_time")
-    )
+    odds_date_source = odds_game.get("game_date") or odds_game.get("commence_time")
+    espn_date_source = espn_game.get("game_date") or espn_game.get("commence_time")
+    date_distance = _date_distance_days(odds_date_source, espn_date_source)
+    time_distance = _time_distance_minutes(odds_game.get("commence_time"), espn_game.get("commence_time"))
+    same_date = date_distance == 0
+    near_date = date_distance is not None and date_distance <= 1
     reverse = odds_home == espn_away and odds_away == espn_home
     exact = odds_home == espn_home and odds_away == espn_away
-    if same_date and exact:
-        return {"espn_game_id": espn_game["id"], "match_method": "date_team_alias", "confidence": 0.96, "reason": "same_date_same_teams"}
-    if same_date and reverse:
-        return {"espn_game_id": espn_game["id"], "match_method": "reversed_home_away", "confidence": 0.82, "reason": "same_date_reversed_teams"}
-    odds_time = _time(odds_game.get("commence_time"))
-    espn_time = _time(espn_game.get("commence_time"))
-    if exact and odds_time and espn_time and abs((odds_time - espn_time).total_seconds()) <= 36 * 3600:
-        return {"espn_game_id": espn_game["id"], "match_method": "time_window_team_alias", "confidence": 0.88, "reason": "time_window_same_teams"}
+    if exact:
+        match_reasons.append("both_teams_match")
+    elif reverse:
+        match_reasons.append("both_teams_match_reversed_home_away")
+    else:
+        failure_reasons.append("teams_do_not_match")
+        return None
+    if same_date:
+        match_reasons.append("same_game_date")
+    elif near_date:
+        match_reasons.append("date_within_one_day")
+    else:
+        failure_reasons.append("date_outside_tolerance")
+        return None
+    if time_distance is not None and time_distance <= 8 * 60:
+        match_reasons.append("start_time_within_tolerance")
+    elif time_distance is not None:
+        failure_reasons.append("start_time_outside_tolerance")
+
+    if same_date and exact and (time_distance is None or time_distance <= 8 * 60):
+        confidence = 0.98 if time_distance is not None else 0.96
+        method = "date_team_alias"
+        reason = "same_date_same_teams"
+    elif same_date and reverse and (time_distance is None or time_distance <= 8 * 60):
+        confidence = 0.82
+        method = "reversed_home_away"
+        reason = "same_date_reversed_teams"
+    elif near_date and exact and time_distance is not None and time_distance <= 36 * 60:
+        confidence = 0.88
+        method = "time_window_team_alias"
+        reason = "time_window_same_teams"
+    elif near_date and reverse and time_distance is not None and time_distance <= 36 * 60:
+        confidence = 0.76
+        method = "time_window_reversed_home_away"
+        reason = "time_window_reversed_teams"
+    else:
+        return None
+    if str(odds_game.get("sport") or "").lower() == str(espn_game.get("sport") or "").lower():
+        match_reasons.append("sport_matches")
+        confidence = min(1.0, confidence + 0.01)
+    return {
+        "espn_game_id": espn_game["id"],
+        "match_method": method,
+        "confidence": round(confidence, 4),
+        "candidate_score": round(confidence * 100, 1),
+        "reason": reason,
+        "match_reasons": match_reasons,
+        "failure_reasons": failure_reasons,
+        "date_distance_days": date_distance,
+        "time_distance_minutes": time_distance,
+        "suggested_manual_link": confidence >= 0.75,
+    }
     return None
 
 
@@ -128,7 +232,15 @@ def reconciliation_audit() -> dict[str, Any]:
         enriched = []
         for candidate in sorted(candidates, key=lambda row: row["confidence"], reverse=True):
             espn = next(game for game in espn_games if int(game["id"]) == int(candidate["espn_game_id"]))
-            enriched.append({**candidate, "home_team": espn.get("home_team"), "away_team": espn.get("away_team"), "game_date": _date(espn.get("game_date") or espn.get("commence_time"))})
+            enriched.append({
+                **candidate,
+                "home_team": espn.get("home_team"),
+                "away_team": espn.get("away_team"),
+                "game_date": _date(espn.get("game_date") or espn.get("commence_time")),
+                "start_time": espn.get("commence_time"),
+            })
+        failure_reasons = ["no_candidate_with_matching_teams_and_date"] if not enriched else []
+        is_ambiguous = len(enriched) > 1 and (float(enriched[0]["confidence"]) - float(enriched[1]["confidence"])) < 0.05
         row = {
             "game_id": odds["id"],
             "source_game_id": odds.get("source_event_id"),
@@ -139,10 +251,13 @@ def reconciliation_audit() -> dict[str, Any]:
             "prop_count": odds.get("prop_count") or 0,
             "reason": "no_matching_espn_game" if not enriched else "candidate_review_required",
             "candidate_count": len(enriched),
+            "failure_reasons": failure_reasons,
+            "suggested_manual_link": len(enriched) == 1 and bool(enriched[0].get("suggested_manual_link")),
+            "ambiguous": is_ambiguous,
             "candidates": enriched[:5],
         }
         unlinked_odds.append(row)
-        if len(enriched) > 1:
+        if is_ambiguous:
             ambiguous.append(row)
     unlinked_espn = [
         {
@@ -174,6 +289,31 @@ def reconciliation_audit() -> dict[str, Any]:
         "ambiguous": ambiguous,
         "recommendations": _recommendations(unlinked_odds, ambiguous),
     }
+
+
+def auto_link_high_confidence(min_confidence: float = 0.95) -> dict[str, Any]:
+    audit = reconciliation_audit()
+    linked: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for row in audit["unlinked_odds_games"]:
+        candidates = row.get("candidates") or []
+        if row.get("ambiguous") or len(candidates) != 1:
+            skipped.append({"game_id": row["game_id"], "reason": "ambiguous_or_no_single_candidate"})
+            continue
+        candidate = candidates[0]
+        if float(candidate.get("confidence") or 0) < min_confidence:
+            skipped.append({"game_id": row["game_id"], "reason": "below_confidence_threshold", "confidence": candidate.get("confidence")})
+            continue
+        linked.append(
+            create_manual_link(
+                int(row["game_id"]),
+                int(candidate["espn_game_id"]),
+                confidence=float(candidate.get("confidence") or min_confidence),
+                notes="auto_link_high_confidence",
+                linked_by="model_quality_activation",
+            )
+        )
+    return {"linked_count": len(linked), "linked": linked, "skipped_count": len(skipped), "skipped": skipped[:100]}
 
 
 def _recommendations(unlinked_odds: list[dict[str, Any]], ambiguous: list[dict[str, Any]]) -> list[str]:

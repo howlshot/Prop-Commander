@@ -43,7 +43,8 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
-from ..services.model_quality import calibration, model_quality_status, performance
+from ..services.model_quality import calibration, clv_readiness, model_quality_status, performance, probability_coverage
+from ..services.model_quality_activation import activate_model_quality
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
@@ -112,6 +113,13 @@ class ManualGameLinkIn(BaseModel):
     confidence: float = 1.0
     notes: str | None = None
     linked_by: str | None = "settings"
+
+
+class ModelQualityActivateIn(BaseModel):
+    auto_reconcile: bool = True
+    compute_closing: bool = True
+    grade_finals: bool = True
+    refresh_board: bool = False
 
 
 class DailyPrepRunIn(BaseModel):
@@ -538,13 +546,39 @@ async def get_results_coverage() -> dict[str, Any]:
 
 
 @router.post("/lines/compute-closing")
-async def post_compute_closing_lines() -> dict[str, Any]:
-    return compute_closing_lines()
+async def post_compute_closing_lines(
+    game_id: int | None = Query(None),
+    sync_run_id: int | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+    dry_run: bool = Query(False),
+) -> dict[str, Any]:
+    return compute_closing_lines(
+        {
+            "game_id": game_id,
+            "sync_run_id": sync_run_id,
+            "date_from": date_from,
+            "date_to": date_to,
+            "dry_run": dry_run,
+        }
+    )
 
 
 @router.get("/lines/closing")
-async def get_closing_lines() -> dict[str, Any]:
-    return closing_lines_summary()
+async def get_closing_lines(
+    game_id: int | None = Query(None),
+    sync_run_id: int | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> dict[str, Any]:
+    return closing_lines_summary(
+        {
+            "game_id": game_id,
+            "sync_run_id": sync_run_id,
+            "date_from": date_from,
+            "date_to": date_to,
+        }
+    )
 
 
 @router.get("/matching/status")
@@ -742,6 +776,42 @@ async def get_model_quality_performance(
 @router.get("/model-quality/status")
 async def get_model_quality_status() -> dict[str, Any]:
     return model_quality_status()
+
+
+@router.get("/model-quality/probability-coverage")
+async def get_model_quality_probability_coverage(
+    market_type: str | None = Query(None),
+    recommendation: str | None = Query(None),
+    readiness: str | None = Query(None),
+    model_version: str | None = Query(None),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> dict[str, Any]:
+    return probability_coverage(
+        {
+            "market_type": market_type,
+            "recommendation": recommendation,
+            "readiness": readiness,
+            "model_version": model_version,
+            "date_from": date_from,
+            "date_to": date_to,
+        }
+    )
+
+
+@router.get("/model-quality/clv-readiness")
+async def get_model_quality_clv_readiness() -> dict[str, Any]:
+    return clv_readiness()
+
+
+@router.post("/model-quality/activate")
+async def post_model_quality_activate(payload: ModelQualityActivateIn) -> dict[str, Any]:
+    return await activate_model_quality(
+        auto_reconcile=payload.auto_reconcile,
+        compute_closing=payload.compute_closing,
+        grade_finals=payload.grade_finals,
+        refresh_board=payload.refresh_board,
+    )
 
 
 @router.get("/results")

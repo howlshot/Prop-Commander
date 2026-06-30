@@ -26,6 +26,7 @@ import type {
   AvailabilityReviewQueue,
   BlockerSummary,
   ClosingLinesData,
+  ClvReadiness,
   DashboardData,
   EvidenceLog,
   EvidencePacket,
@@ -38,7 +39,9 @@ import type {
   MatchupSummary,
   MatchingStatus,
   ModelQualityCalibration,
+  ModelQualityActivation,
   ModelQualityPerformance,
+  ProbabilityCoverage,
   ProjectionAudit,
   ReconciliationAudit,
   ResultsCoverage,
@@ -1431,23 +1434,30 @@ function ModelQualityPage() {
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
   const [reconciliation, setReconciliation] = useState<ReconciliationAudit | null>(null);
+  const [probabilityCoverage, setProbabilityCoverage] = useState<ProbabilityCoverage | null>(null);
+  const [clvReadiness, setClvReadiness] = useState<ClvReadiness | null>(null);
+  const [activation, setActivation] = useState<ModelQualityActivation | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextCoverage, nextClosing, nextReconciliation] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.resultsCoverage(),
       api.closingLines(),
-      api.reconciliationAudit()
+      api.reconciliationAudit(),
+      api.modelQualityProbabilityCoverage(),
+      api.modelQualityClvReadiness()
     ]);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
     setReconciliation(nextReconciliation);
+    setProbabilityCoverage(nextProbability);
+    setClvReadiness(nextClv);
   }, []);
   useEffect(() => {
     setLoading(true);
@@ -1469,6 +1479,67 @@ function ModelQualityPage() {
       setBusy(false);
     }
   }
+  async function activateQuality() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.activateModelQuality({ auto_reconcile: true, compute_closing: true, grade_finals: true, refresh_board: false });
+      setActivation(result);
+      setMessage(`Activation complete: ${asNumber(result.after.linked_games)} linked games, ${asNumber(result.after.closing_snapshots)} closing snapshots, ${asNumber(result.after.graded_results)} graded results.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Model Quality activation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function gradeFromQuality() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.gradeFinalGames();
+      setMessage(`Grading complete: ${asNumber(result.graded)} graded, ${asNumber(result.skipped)} skipped.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Grading failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function linkCandidate(oddsGameId: number, candidate: Record<string, unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createGameLink({
+        odds_game_id: oddsGameId,
+        espn_game_id: Number(candidate.espn_game_id),
+        confidence: Number(candidate.confidence ?? 1),
+        notes: "linked_from_model_quality",
+        linked_by: "model_quality"
+      });
+      setMessage("Game linked. Recomputed reconciliation and grading coverage.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Game link failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function unlinkGameLink(id: number) {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.deleteGameLink(id);
+      setMessage("Game link removed.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Game unlink failed");
+    } finally {
+      setBusy(false);
+    }
+  }
   if (loading) return <LoadingBlock label="Loading model quality" />;
   const summary = calibration?.summary ?? {};
   const coverageSummary = coverage?.summary ?? {};
@@ -1484,16 +1555,48 @@ function ModelQualityPage() {
           <h1>Calibration + CLV</h1>
           <p>Measure grading coverage, calibration, performance segments, reconciliation health, and closing-line proxy quality.</p>
         </div>
-        <button className="primary-button" onClick={computeClosing} disabled={busy}>
-          {busy ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
-          <span>{busy ? "Computing" : "Compute closing proxies"}</span>
-        </button>
+        <div className="button-row">
+          <button className="ghost-button" onClick={gradeFromQuality} disabled={busy}>
+            <Trophy size={18} />
+            <span>Grade finals</span>
+          </button>
+          <button className="ghost-button" onClick={computeClosing} disabled={busy}>
+            <RefreshCcw size={18} />
+            <span>Compute closing</span>
+          </button>
+          <button className="primary-button" onClick={activateQuality} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={18} /> : <Sparkles size={18} />}
+            <span>{busy ? "Running" : "Activate data"}</span>
+          </button>
+        </div>
       </section>
+      {activation && <ActivationImpact activation={activation} />}
       <section className="metric-grid">
         <Metric title="Graded" value={String(summary.graded_count ?? coverageSummary.graded ?? 0)} detail="Quality sample" icon={Trophy} />
         <Metric title="Hit rate" value={fmtPct(summary.hit_rate as number | null | undefined)} detail="Graded hit/miss" icon={ShieldCheck} />
         <Metric title="MAE" value={fmtNum(summary.mae as number | null | undefined)} detail="Abs projection error" icon={Gauge} />
         <Metric title="CLV cover" value={String(asNumber(summary.clv_available_count))} detail={`${fmtPct(summary.beat_closing_line_rate as number | null | undefined)} beat close`} icon={Activity} />
+      </section>
+      <section className="layout-grid">
+        <Panel title="Probability coverage" icon={Gauge}>
+          <div className="stat-grid">
+            <Stat label="Graded rows" value={String(asNumber(probabilityCoverage?.summary.graded_rows))} compact />
+            <Stat label="With probability" value={String(asNumber(probabilityCoverage?.summary.with_probability))} compact />
+            <Stat label="Coverage" value={fmtPct(probabilityCoverage?.summary.coverage_rate as number | null | undefined)} compact />
+            <Stat label="Missing" value={String(asNumber(probabilityCoverage?.summary.missing_probability))} compact />
+          </div>
+          <MiniRows rows={probabilityCoverage?.missing_reasons ?? []} labelKey="reason" valueKey="count" />
+        </Panel>
+        <Panel title="CLV readiness" icon={Activity}>
+          <div className="stat-grid">
+            <Stat label="Closing snapshots" value={String(asNumber(clvReadiness?.summary.closing_snapshots))} compact />
+            <Stat label="Graded overlap" value={`${asNumber(clvReadiness?.summary.graded_with_closing)}/${asNumber(clvReadiness?.summary.graded_results)}`} compact />
+            <Stat label="Watch overlap" value={`${asNumber(clvReadiness?.summary.watchlist_with_closing)}/${asNumber(clvReadiness?.summary.watchlist_items)}`} compact />
+            <Stat label="Overlap rate" value={fmtPct(clvReadiness?.summary.overlap_rate as number | null | undefined)} compact />
+          </div>
+          <MiniRows rows={clvReadiness?.missing_reasons ?? []} labelKey="reason" valueKey="count" />
+          <FactList title="Next actions" items={clvReadiness?.next_actions ?? []} />
+        </Panel>
       </section>
       <section className="layout-grid">
         <Panel title="Grading coverage" icon={Database}>
@@ -1515,6 +1618,7 @@ function ModelQualityPage() {
           <FactList title="Recommendations" items={reconciliation?.recommendations ?? []} />
         </Panel>
       </section>
+      <ReconciliationRepairCard reconciliation={reconciliation} busy={busy} onLink={linkCandidate} onUnlink={unlinkGameLink} />
       <section className="layout-grid">
         <Panel title="Probability calibration" icon={BarChart3}>
           <QualityTable rows={calibration?.probability_buckets ?? []} labelKey="bucket" />
@@ -1540,12 +1644,110 @@ function ModelQualityPage() {
             <Stat label="Unavailable" value={String(asNumber(closingSummary.unavailable))} compact />
           </div>
           <MiniRows rows={closing?.by_method ?? []} labelKey="selection_method" valueKey="count" />
+          <details className="debug-details mt-3">
+            <summary>Coverage by market and book</summary>
+            <MiniRows rows={closing?.by_market ?? []} labelKey="prop_type" valueKey="available" />
+            <MiniRows rows={closing?.by_bookmaker ?? []} labelKey="bookmaker" valueKey="available" />
+          </details>
         </Panel>
         <Panel title="Performance by readiness" icon={ShieldCheck}>
           <QualityTable rows={performance?.by_readiness ?? []} labelKey="key" />
         </Panel>
       </section>
     </div>
+  );
+}
+
+function ActivationImpact({ activation }: { activation: ModelQualityActivation }) {
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <Sparkles size={18} />
+        <h2>Activation result</h2>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Linked games" value={`${asNumber(activation.before.linked_games)} -> ${asNumber(activation.after.linked_games)}`} compact />
+        <Stat label="Closing rows" value={`${asNumber(activation.before.closing_snapshots)} -> ${asNumber(activation.after.closing_snapshots)}`} compact />
+        <Stat label="Graded" value={`${asNumber(activation.before.graded_results)} -> ${asNumber(activation.after.graded_results)}`} compact />
+        <Stat label="CLV available" value={`${asNumber(activation.before.clv_available)} -> ${asNumber(activation.after.clv_available)}`} compact />
+      </div>
+      {activation.warnings.length > 0 && <FactList title="Warnings" items={activation.warnings} />}
+      <FactList title="Next actions" items={activation.next_actions} />
+      <details className="debug-details mt-3">
+        <summary>Activation steps</summary>
+        <pre className="status-json compact-json">{JSON.stringify(activation.steps, null, 2)}</pre>
+      </details>
+    </section>
+  );
+}
+
+function ReconciliationRepairCard({
+  reconciliation,
+  busy,
+  onLink,
+  onUnlink
+}: {
+  reconciliation: ReconciliationAudit | null;
+  busy: boolean;
+  onLink: (oddsGameId: number, candidate: Record<string, unknown>) => Promise<void>;
+  onUnlink: (id: number) => Promise<void>;
+}) {
+  const unlinked = reconciliation?.unlinked_odds_games ?? [];
+  const linked = reconciliation?.linked ?? [];
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <ShieldCheck size={18} />
+        <h2>Reconciliation repair</h2>
+      </div>
+      <div className="layout-grid">
+        <div>
+          <h3 className="mini-heading">Candidate links</h3>
+          <div className="event-list">
+            {unlinked.slice(0, 8).map((game) => {
+              const candidates = (game.candidates as Array<Record<string, unknown>> | undefined) ?? [];
+              const first = candidates[0];
+              return (
+                <div className="event-row" key={String(game.game_id)}>
+                  <strong>{asText(game.away_team)} @ {asText(game.home_team)}</strong>
+                  <span>{asText(game.game_date)} · {asNumber(game.prop_count)} props · {asText(game.reason)}</span>
+                  {first ? (
+                    <p>
+                      Suggested: {asText(first.away_team)} @ {asText(first.home_team)} · score {asText(first.candidate_score)} · {asText(first.reason)}
+                    </p>
+                  ) : (
+                    <p>{((game.failure_reasons as string[] | undefined) ?? ["No candidate found."]).join(", ")}</p>
+                  )}
+                  {candidates.length > 1 && <p>Ambiguous: {candidates.length} candidates. Confirm manually before linking.</p>}
+                  {first && (
+                    <button className="tiny-button" disabled={busy || Boolean(game.ambiguous)} onClick={() => onLink(Number(game.game_id), first)}>
+                      Link suggested
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {!unlinked.length && <div className="empty-state">All Odds games are linked or no Odds games exist.</div>}
+          </div>
+        </div>
+        <div>
+          <h3 className="mini-heading">Existing links</h3>
+          <div className="event-list">
+            {linked.slice(0, 8).map((link) => (
+              <div className="event-row" key={String(link.id)}>
+                <strong>{asText(link.away_team_name)} @ {asText(link.home_team_name)}</strong>
+                <span>{asText(link.match_method)} · confidence {asText(link.confidence)}</span>
+                <p>Odds #{asText(link.odds_game_id)} to ESPN #{asText(link.espn_game_id)}</p>
+                <button className="tiny-button" disabled={busy} onClick={() => onUnlink(Number(link.id))}>
+                  Unlink
+                </button>
+              </div>
+            ))}
+            {!linked.length && <div className="empty-state">No linked games yet.</div>}
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 

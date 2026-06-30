@@ -170,6 +170,18 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/players/{player_id}/splits`
 - `GET /api/results`
 - `POST /api/results/grade-final-games`
+- `GET /api/results/coverage`
+- `GET /api/reconciliation/audit`
+- `POST /api/reconciliation/link`
+- `DELETE /api/reconciliation/link/{id}`
+- `POST /api/lines/compute-closing`
+- `GET /api/lines/closing`
+- `POST /api/model-quality/activate`
+- `GET /api/model-quality/status`
+- `GET /api/model-quality/calibration`
+- `GET /api/model-quality/performance`
+- `GET /api/model-quality/probability-coverage`
+- `GET /api/model-quality/clv-readiness`
 - `GET /api/watchlist`
 - `POST /api/watchlist`
 - `PATCH /api/watchlist/{id}`
@@ -281,6 +293,92 @@ There is no scheduler or push notification system yet. Use Watchlist's Refresh B
 
 Ready Edge actions can watch selected ready grouped markets or all ready grouped markets. Duplicate active watches are skipped by the same group/side/book rules as normal Watchlist creation.
 
+## Model Quality Activation
+
+The Model Quality page measures whether the projection layer is producing useful, gradeable, and calibratable records. v0.5.1 adds an activation workflow that prepares the data needed for calibration and CLV without consuming Odds API quota by default.
+
+Run the activation workflow from `/model-quality` or call:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-quality/activate \
+  -H 'Content-Type: application/json' \
+  -d '{"auto_reconcile":true,"compute_closing":true,"grade_finals":true,"refresh_board":false}'
+```
+
+Activation captures before/after metrics, runs reconciliation audit, auto-links only high-confidence single-candidate games, computes closing-line proxies, grades final games, refreshes grading coverage, and returns warnings plus next actions. Set `refresh_board=true` only when you intentionally want the workflow to spend live Odds API quota.
+
+### Reconciliation Repair
+
+`GET /api/reconciliation/audit` returns linked games, unlinked Odds games, unlinked ESPN games, candidate suggestions, candidate score, match reasons, failure reasons, ambiguity, and prop count affected. The Model Quality page shows suggested manual links and existing links. Manual repair uses:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/reconciliation/link \
+  -H 'Content-Type: application/json' \
+  -d '{"odds_game_id":1,"espn_game_id":2,"confidence":1.0,"notes":"verified"}'
+```
+
+Bad links can be soft-unlinked:
+
+```bash
+curl -X DELETE http://127.0.0.1:8000/api/reconciliation/link/{id}
+```
+
+Ambiguous candidates are never auto-linked.
+
+### Closing-Line Proxy Lifecycle
+
+Closing-line proxy means the latest stored prop snapshot before game start for each `game_id + player_id + prop_type + bookmaker`. If no pregame row exists, the service can use the latest snapshot before final status when available. Missing data is reported explicitly.
+
+Compute proxies:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/lines/compute-closing
+```
+
+Optional filters:
+
+```bash
+curl -X POST 'http://127.0.0.1:8000/api/lines/compute-closing?game_id=1&dry_run=true'
+curl 'http://127.0.0.1:8000/api/lines/closing?date_from=2026-06-01&date_to=2026-06-30'
+```
+
+The response includes coverage by method, market, bookmaker, sync run, examples, last computed time, and unavailable reasons such as missing game start, no pregame snapshot, missing bookmaker, or missing group identity. The write is idempotent.
+
+### Probability Coverage
+
+Calibration uses the side-specific model probability:
+
+- `MORE` / `OVER`: `probability_more`, with `prob_over` fallback.
+- `LESS` / `UNDER`: `probability_less`, with `prob_under` fallback.
+- Missing side/probability is not invented; it is counted with a reason.
+
+Check coverage:
+
+```bash
+curl http://127.0.0.1:8000/api/model-quality/probability-coverage
+```
+
+### CLV Readiness
+
+CLV is only meaningful when graded or watched rows overlap stored closing proxies. Check readiness:
+
+```bash
+curl http://127.0.0.1:8000/api/model-quality/clv-readiness
+```
+
+The readiness block reports closing snapshot count, graded result count, graded rows with closing proxy, watchlist rows with closing proxy, overlap rate, missing reasons, and next actions. If old graded rows predate the closing table, the page will explain that instead of showing misleading CLV.
+
+### Recommended Model Quality Cycle
+
+1. Refresh board.
+2. Repair identity, teams, and availability readiness.
+3. Watch interesting props before games.
+4. Refresh board over time to store line movement snapshots.
+5. Compute closing-line proxies before/after games.
+6. Grade final games after games are final.
+7. Run Model Quality activation.
+8. Review reconciliation coverage, grading coverage, probability coverage, CLV readiness, calibration, and performance.
+
 ## Testing
 
 ```bash
@@ -295,5 +393,7 @@ pnpm build
 - Opponent context is team-level from ESPN logs only.
 - Game spread/total context only appears when stored game odds snapshots include those markets.
 - Watchlist movement uses stored Odds sync snapshots; no paid historical odds feed or background scheduler is included yet.
+- Closing-line and CLV analytics depend on refresh frequency and overlap between watched/graded rows and stored closing proxies.
+- Calibration remains directional until probability coverage is high and buckets have enough graded rows.
 - No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, or real Codex-login analyst bridge replacement yet.
 - The app is private tooling and does not place bets.

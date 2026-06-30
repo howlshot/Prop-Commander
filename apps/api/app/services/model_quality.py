@@ -59,6 +59,8 @@ def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
                   pp.projected_mean,
                   pp.probability_more,
                   pp.probability_less,
+                  pp.prob_over,
+                  pp.prob_under,
                   r.label,
                   r.side,
                   wi.created_from_readiness_status AS readiness_status
@@ -77,12 +79,23 @@ def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
 
 
 def _probability(row: dict[str, Any]) -> float | None:
+    return _probability_with_reason(row)["probability"]
+
+
+def _probability_with_reason(row: dict[str, Any]) -> dict[str, Any]:
     side = str(row.get("side") or "").upper()
-    if side == "LESS":
-        return row.get("probability_less")
-    if side == "MORE":
-        return row.get("probability_more")
-    return row.get("probability_more") or row.get("probability_less")
+    probability_more = row.get("probability_more")
+    probability_less = row.get("probability_less")
+    if probability_more is None:
+        probability_more = row.get("prob_over")
+    if probability_less is None:
+        probability_less = row.get("prob_under")
+    if side in {"LESS", "UNDER"}:
+        return {"probability": probability_less, "reason": None if probability_less is not None else "missing_probability_less", "side": "LESS"}
+    if side in {"MORE", "OVER"}:
+        return {"probability": probability_more, "reason": None if probability_more is not None else "missing_probability_more", "side": "MORE"}
+    fallback = probability_more if probability_more is not None else probability_less
+    return {"probability": fallback, "reason": None if fallback is not None else "missing_side_and_probability", "side": None}
 
 
 def _avg(values: list[float]) -> float | None:
@@ -180,6 +193,8 @@ def model_quality_status() -> dict[str, Any]:
     closing = closing_lines_summary()
     reconcile = reconciliation_audit()
     perf = performance()
+    probability = probability_coverage()
+    clv = clv_readiness()
     next_action = "Need more graded results before trusting calibration."
     if reconcile["summary"]["unlinked_odds_games"]:
         next_action = "Run game reconciliation or manually link prop-bearing games."
@@ -187,4 +202,111 @@ def model_quality_status() -> dict[str, Any]:
         next_action = "Compute closing-line proxies."
     elif coverage["summary"]["ungraded"]:
         next_action = "Grade final games and inspect skipped reasons."
-    return {"grading_coverage": coverage["summary"], "closing_lines": closing["summary"], "reconciliation": reconcile["summary"], "performance": perf["summary"], "next_action": next_action}
+    elif clv["summary"]["graded_with_closing"] == 0:
+        next_action = "Create overlap by computing closing proxies before grading future final games."
+    return {
+        "grading_coverage": coverage["summary"],
+        "closing_lines": closing["summary"],
+        "reconciliation": reconcile["summary"],
+        "performance": perf["summary"],
+        "probability_coverage": probability["summary"],
+        "clv_readiness": clv["summary"],
+        "next_action": next_action,
+    }
+
+
+def probability_coverage(filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    rows = _graded_rows(filters)
+    reasons: dict[str, int] = {}
+    examples: list[dict[str, Any]] = []
+    with_probability = 0
+    for row in rows:
+        result = _probability_with_reason(row)
+        if result["probability"] is not None:
+            with_probability += 1
+            continue
+        reason = str(result["reason"] or "unknown")
+        reasons[reason] = reasons.get(reason, 0) + 1
+        if len(examples) < 25:
+            examples.append(
+                {
+                    "prop_snapshot_id": row.get("prop_snapshot_id"),
+                    "prop_type": row.get("prop_type"),
+                    "recommendation": row.get("label"),
+                    "side": row.get("side"),
+                    "reason": reason,
+                }
+            )
+    total = len(rows)
+    return {
+        "summary": {
+            "graded_rows": total,
+            "with_probability": with_probability,
+            "missing_probability": total - with_probability,
+            "coverage_rate": (with_probability / total) if total else 0.0,
+        },
+        "missing_reasons": [{"reason": key, "count": value} for key, value in sorted(reasons.items(), key=lambda item: item[1], reverse=True)],
+        "examples": examples,
+    }
+
+
+def clv_readiness() -> dict[str, Any]:
+    with connect() as conn:
+        summary = conn.execute(
+            """
+            SELECT
+              (SELECT COUNT(*) FROM closing_line_snapshots WHERE closing_prop_snapshot_id IS NOT NULL) AS closing_snapshots,
+              (SELECT COUNT(*) FROM graded_results) AS graded_results,
+              (SELECT COUNT(*)
+                 FROM graded_results gr
+                 JOIN outcomes o ON o.id = gr.outcome_id
+                 JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
+                 JOIN closing_line_snapshots cls
+                   ON cls.game_id = pps.game_id
+                  AND cls.player_id = pps.player_id
+                  AND cls.prop_type = pps.prop_type
+                  AND cls.closing_prop_snapshot_id IS NOT NULL
+              ) AS graded_with_closing,
+              (SELECT COUNT(*) FROM watchlist_items WHERE status = 'active') AS watchlist_items,
+              (SELECT COUNT(*)
+                 FROM watchlist_items wi
+                 JOIN closing_line_snapshots cls
+                   ON cls.game_id = wi.game_id
+                  AND cls.player_id = wi.player_id
+                  AND cls.prop_type = wi.prop_type
+                  AND cls.closing_prop_snapshot_id IS NOT NULL
+                WHERE wi.status = 'active'
+              ) AS watchlist_with_closing
+            """
+        ).fetchone()
+    closing_snapshots = int(summary["closing_snapshots"] or 0)
+    graded_results = int(summary["graded_results"] or 0)
+    graded_with_closing = int(summary["graded_with_closing"] or 0)
+    watchlist_items = int(summary["watchlist_items"] or 0)
+    watchlist_with_closing = int(summary["watchlist_with_closing"] or 0)
+    missing_reasons: list[dict[str, Any]] = []
+    if closing_snapshots == 0:
+        missing_reasons.append({"reason": "closing_proxies_not_computed", "count": graded_results})
+    elif graded_results and graded_with_closing == 0:
+        missing_reasons.append({"reason": "graded_rows_do_not_overlap_closing_proxies", "count": graded_results})
+    if watchlist_items and watchlist_with_closing == 0:
+        missing_reasons.append({"reason": "watchlist_items_do_not_overlap_closing_proxies", "count": watchlist_items})
+    next_actions: list[str] = []
+    if closing_snapshots == 0:
+        next_actions.append("Compute closing-line proxies after refreshing current board.")
+    if graded_with_closing == 0:
+        next_actions.append("Grade finished games after current-board games are final and closing proxies exist.")
+    if watchlist_items == 0:
+        next_actions.append("Watch selected props before games lock to create CLV tracking samples.")
+    return {
+        "summary": {
+            "closing_snapshots": closing_snapshots,
+            "graded_results": graded_results,
+            "graded_with_closing": graded_with_closing,
+            "watchlist_items": watchlist_items,
+            "watchlist_with_closing": watchlist_with_closing,
+            "overlap_rate": (graded_with_closing / graded_results) if graded_results else 0.0,
+        },
+        "missing_reasons": missing_reasons,
+        "next_actions": next_actions,
+    }

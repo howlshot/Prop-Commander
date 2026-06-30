@@ -462,6 +462,9 @@ export type ResultsCoverage = {
 export type ClosingLinesData = {
   summary: Record<string, number>;
   by_method: Array<Record<string, unknown>>;
+  by_market?: Array<Record<string, unknown>>;
+  by_bookmaker?: Array<Record<string, unknown>>;
+  by_sync_run?: Array<Record<string, unknown>>;
   examples: Array<Record<string, unknown>>;
 };
 
@@ -488,6 +491,31 @@ export type ClvBlock = {
   method?: string | null;
   missing_reason?: string | null;
   warnings?: string[];
+};
+
+export type ProbabilityCoverage = {
+  summary: Record<string, number>;
+  missing_reasons: Array<Record<string, unknown>>;
+  examples: Array<Record<string, unknown>>;
+};
+
+export type ClvReadiness = {
+  summary: Record<string, number>;
+  missing_reasons: Array<Record<string, unknown>>;
+  next_actions: string[];
+};
+
+export type ModelQualityActivation = {
+  ok: boolean;
+  steps: Array<Record<string, unknown>>;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  warnings: string[];
+  next_actions: string[];
+  coverage: Record<string, unknown>;
+  probability_coverage: Record<string, unknown>;
+  clv_readiness: Record<string, unknown>;
+  performance: Record<string, unknown>;
 };
 
 export type WatchlistMovement = {
