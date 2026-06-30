@@ -14,6 +14,7 @@ from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, p
 from .repair_summary import readiness_impact, readiness_snapshot
 from .team_repair import repair_current_board_teams
 from .watchlist import list_watchlist_items, watch_ready_edges
+from .model_quality import model_quality_status
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -113,6 +114,7 @@ def daily_prep_status() -> dict[str, Any]:
     availability_queue = availability_review_queue()
     injury_status = injuries_status()
     watchlist = list_watchlist_items()
+    quality = model_quality_status()
     latest_odds = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
 
     return {
@@ -153,6 +155,7 @@ def daily_prep_status() -> dict[str, Any]:
             "edges_needing_review_count": len(grouped.get("edges_needing_review") or []),
         },
         "watchlist": watchlist.get("summary") or {},
+        "model_quality": quality,
         "blockers": coverage.get("blockers") or {},
         "audit": audit,
         "recommended_next_action": _next_repair_action(coverage),

@@ -15,6 +15,7 @@ from .prop_context import prop_context
 from .readiness import market_readiness
 from .stat_math import prop_type_to_stat_key
 from .team_repair import team_assignment_provenance
+from .model_quality import model_quality_status
 
 
 def _loads(value: str | None, default: Any) -> Any:
@@ -110,6 +111,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
     stats_metadata = _metadata(stats_sync)
     injury_status = injuries_status()
     coverage = model_readiness_coverage()
+    quality = model_quality_status()
     return {
         "oddsApi": {
             "configured": has_odds_key,
@@ -138,6 +140,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "coverageNote": "Context is team-level and only uses stored ESPN/odds data.",
         },
         "coverage": coverage,
+        "modelQuality": quality,
         "currentBoardReadiness": {
             "coverage": coverage,
             "nextRepairAction": _next_repair_action(coverage),

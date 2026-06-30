@@ -25,6 +25,7 @@ import { api } from "./api";
 import type {
   AvailabilityReviewQueue,
   BlockerSummary,
+  ClosingLinesData,
   DashboardData,
   EvidenceLog,
   EvidencePacket,
@@ -36,7 +37,11 @@ import type {
   MatchingReviewQueue,
   MatchupSummary,
   MatchingStatus,
+  ModelQualityCalibration,
+  ModelQualityPerformance,
   ProjectionAudit,
+  ReconciliationAudit,
+  ResultsCoverage,
   PropDetail,
   PropRow,
   ResultsData,
@@ -112,6 +117,7 @@ function Shell() {
     { to: "/dashboard", label: "Board", icon: Gauge },
     { to: "/watchlist", label: "Watchlist", icon: Bookmark },
     { to: "/results", label: "Results", icon: BarChart3 },
+    { to: "/model-quality", label: "Quality", icon: Activity },
     { to: "/settings", label: "Settings", icon: Settings }
   ];
   return (
@@ -150,6 +156,7 @@ function Shell() {
           <Route path="/props/:propId" element={<PropPage />} />
           <Route path="/players/:playerName" element={<PlayerPage />} />
           <Route path="/results" element={<ResultsPage />} />
+          <Route path="/model-quality" element={<ModelQualityPage />} />
           <Route path="/settings" element={<SettingsPage />} />
         </Routes>
       </main>
@@ -1327,13 +1334,15 @@ function WatchlistCard({
   const best = item.current_best_offer;
   const sameBook = item.same_book_offer;
   const movement = item.movement;
+  const clv = item.clv;
   const chips = [
     movement.line_moved ? `${movement.line_direction} line` : null,
     movement.price_moved ? "price moved" : null,
     movement.best_book_changed ? "book changed" : null,
     movement.recommendation_changed ? "rec changed" : null,
     movement.readiness_changed ? "readiness changed" : null,
-    movement.availability_changed ? "availability changed" : null
+    movement.availability_changed ? "availability changed" : null,
+    clv?.available ? (clv.beat_closing_line ? "beat close" : "missed close") : clv?.missing_reason ? "CLV missing" : null
   ].filter(Boolean) as string[];
   return (
     <article className="watch-card">
@@ -1354,11 +1363,16 @@ function WatchlistCard({
         <Stat label="Prob" value={fmtPct(best?.probability)} compact />
         <Stat label="Conf" value={String(best?.confidence ?? "-")} compact />
         <Stat label="Result" value={asText(item.result?.result)} compact />
+        <Stat label="CLV" value={clv?.available ? fmtNum(clv.side_adjusted_clv ?? undefined, 2) : asText(clv?.missing_reason, "No close")} compact />
       </div>
       <div className="movement-chips">
         {chips.length ? chips.map((chip) => <span key={chip}>{chip}</span>) : <span>No major movement</span>}
       </div>
       <p className="watch-summary">{movement.summary}</p>
+      {clv?.available && (
+        <p className="watch-summary">Closing proxy: {asText(clv.closing_bookmaker)} {asText(clv.closing_line)} · {clv.beat_closing_line ? "beat close" : "did not beat close"}</p>
+      )}
+      {!clv?.available && clv?.missing_reason && <p className="watch-note">CLV unavailable: {clv.missing_reason}</p>}
       {item.notes && <p className="watch-note">{item.notes}</p>}
       <div className="watch-actions">
         <Link className="tiny-button" to={`/props/${best?.prop_snapshot_id ?? item.prop_snapshot_id}`}>View prop</Link>
@@ -1411,6 +1425,130 @@ function WatchlistHistoryPanel({ history, onClose }: { history: WatchlistHistory
   );
 }
 
+function ModelQualityPage() {
+  const [calibration, setCalibration] = useState<ModelQualityCalibration | null>(null);
+  const [performance, setPerformance] = useState<ModelQualityPerformance | null>(null);
+  const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
+  const [closing, setClosing] = useState<ClosingLinesData | null>(null);
+  const [reconciliation, setReconciliation] = useState<ReconciliationAudit | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(async () => {
+    const [nextCalibration, nextPerformance, nextCoverage, nextClosing, nextReconciliation] = await Promise.all([
+      api.modelQualityCalibration(),
+      api.modelQualityPerformance(),
+      api.resultsCoverage(),
+      api.closingLines(),
+      api.reconciliationAudit()
+    ]);
+    setCalibration(nextCalibration);
+    setPerformance(nextPerformance);
+    setCoverage(nextCoverage);
+    setClosing(nextClosing);
+    setReconciliation(nextReconciliation);
+  }, []);
+  useEffect(() => {
+    setLoading(true);
+    load()
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, [load]);
+  async function computeClosing() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.computeClosingLines();
+      setMessage(`Closing proxies processed: ${asNumber(result.processed)} groups, ${asNumber(result.unavailable)} unavailable.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Closing-line computation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (loading) return <LoadingBlock label="Loading model quality" />;
+  const summary = calibration?.summary ?? {};
+  const coverageSummary = coverage?.summary ?? {};
+  const closingSummary = closing?.summary ?? {};
+  const reconciliationSummary = reconciliation?.summary ?? {};
+  return (
+    <div className="space-y-5">
+      {error && <Alert tone="danger" text={error} />}
+      {message && <Alert tone="warning" text={message} />}
+      <section className="hero-band">
+        <div>
+          <div className="eyebrow">Model Quality</div>
+          <h1>Calibration + CLV</h1>
+          <p>Measure grading coverage, calibration, performance segments, reconciliation health, and closing-line proxy quality.</p>
+        </div>
+        <button className="primary-button" onClick={computeClosing} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
+          <span>{busy ? "Computing" : "Compute closing proxies"}</span>
+        </button>
+      </section>
+      <section className="metric-grid">
+        <Metric title="Graded" value={String(summary.graded_count ?? coverageSummary.graded ?? 0)} detail="Quality sample" icon={Trophy} />
+        <Metric title="Hit rate" value={fmtPct(summary.hit_rate as number | null | undefined)} detail="Graded hit/miss" icon={ShieldCheck} />
+        <Metric title="MAE" value={fmtNum(summary.mae as number | null | undefined)} detail="Abs projection error" icon={Gauge} />
+        <Metric title="CLV cover" value={String(asNumber(summary.clv_available_count))} detail={`${fmtPct(summary.beat_closing_line_rate as number | null | undefined)} beat close`} icon={Activity} />
+      </section>
+      <section className="layout-grid">
+        <Panel title="Grading coverage" icon={Database}>
+          <div className="stat-grid">
+            <Stat label="Eligible" value={String(asNumber(coverageSummary.eligible_for_grading))} compact />
+            <Stat label="Graded" value={String(asNumber(coverageSummary.graded))} compact />
+            <Stat label="Coverage" value={fmtPct(coverageSummary.coverage_rate as number | null | undefined)} compact />
+            <Stat label="Skipped" value={String(asNumber(coverageSummary.skipped))} compact />
+          </div>
+          <MiniRows rows={coverage?.by_reason ?? []} labelKey="reason" valueKey="count" />
+        </Panel>
+        <Panel title="Reconciliation health" icon={ShieldCheck}>
+          <div className="stat-grid">
+            <Stat label="Linked" value={String(asNumber(reconciliationSummary.linked_games))} compact />
+            <Stat label="Unlinked Odds" value={String(asNumber(reconciliationSummary.unlinked_odds_games))} compact />
+            <Stat label="Unlinked ESPN" value={String(asNumber(reconciliationSummary.unlinked_espn_games))} compact />
+            <Stat label="Ambiguous" value={String(asNumber(reconciliationSummary.ambiguous_candidates))} compact />
+          </div>
+          <FactList title="Recommendations" items={reconciliation?.recommendations ?? []} />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="Probability calibration" icon={BarChart3}>
+          <QualityTable rows={calibration?.probability_buckets ?? []} labelKey="bucket" />
+        </Panel>
+        <Panel title="Confidence calibration" icon={Gauge}>
+          <QualityTable rows={calibration?.confidence_buckets ?? []} labelKey="bucket" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="Performance by recommendation" icon={Sparkles}>
+          <QualityTable rows={performance?.by_recommendation ?? []} labelKey="key" />
+        </Panel>
+        <Panel title="Performance by market" icon={Database}>
+          <QualityTable rows={performance?.by_market_type ?? []} labelKey="key" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="CLV coverage" icon={Activity}>
+          <div className="stat-grid">
+            <Stat label="Closing groups" value={String(asNumber(closingSummary.total))} compact />
+            <Stat label="Available" value={String(asNumber(closingSummary.available))} compact />
+            <Stat label="Coverage" value={fmtPct(closingSummary.coverage_rate as number | null | undefined)} compact />
+            <Stat label="Unavailable" value={String(asNumber(closingSummary.unavailable))} compact />
+          </div>
+          <MiniRows rows={closing?.by_method ?? []} labelKey="selection_method" valueKey="count" />
+        </Panel>
+        <Panel title="Performance by readiness" icon={ShieldCheck}>
+          <QualityTable rows={performance?.by_readiness ?? []} labelKey="key" />
+        </Panel>
+      </section>
+    </div>
+  );
+}
+
 function ResultsPage() {
   const [data, setData] = useState<ResultsData | null>(null);
   const [grading, setGrading] = useState(false);
@@ -1441,10 +1579,16 @@ function ResultsPage() {
           <h1>Results</h1>
           <p>{data.grading.graded_count ?? 0} graded props tracked.</p>
         </div>
-        <button className="primary-button" onClick={grade} disabled={grading}>
-          {grading ? <Loader2 className="animate-spin" size={18} /> : <Trophy size={18} />}
-          <span>{grading ? "Grading" : "Grade finals"}</span>
-        </button>
+        <div className="button-row">
+          <Link className="ghost-button" to="/model-quality">
+            <Activity size={18} />
+            <span>Model Quality</span>
+          </Link>
+          <button className="primary-button" onClick={grade} disabled={grading}>
+            {grading ? <Loader2 className="animate-spin" size={18} /> : <Trophy size={18} />}
+            <span>{grading ? "Grading" : "Grade finals"}</span>
+          </button>
+        </div>
       </section>
       <section className="metric-grid">
         <Metric title="Graded" value={String(data.grading.graded_count ?? 0)} detail="Props with outcomes" icon={Trophy} />
@@ -1549,6 +1693,7 @@ function SettingsPage() {
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
+  const quality = (data.modelQuality as Record<string, unknown> | undefined) ?? (dailyPrep?.model_quality as Record<string, unknown> | undefined);
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -1575,6 +1720,7 @@ function SettingsPage() {
         <Metric title="Injuries" value={String(injuries?.playersCovered ?? "-")} detail={`${injuries?.staleOrMissingCount ?? "-"} stale or missing`} icon={AlertTriangle} />
       </section>
       {coverage && <CoverageSection coverage={coverage} />}
+      {quality && <ModelQualityReadiness quality={quality} />}
       <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
       {matching && <IdentityMatchingSection matching={matching} reviewQueue={matchingReview} onChanged={load} />}
       {injuries && (
@@ -1761,6 +1907,34 @@ function CoverageSection({ coverage }: { coverage: Record<string, Record<string,
         <Stat label="Sync tagged" value={`${asNumber(sync.props_with_sync_run_id)}/${asNumber(sync.latest_props)}`} compact />
       </div>
       {Boolean(sync.legacy_fallback_active) && <div className="note">Latest board is using legacy timestamp fallback because current rows are not sync-run tagged.</div>}
+    </section>
+  );
+}
+
+function ModelQualityReadiness({ quality }: { quality: Record<string, unknown> }) {
+  const grading = (quality.grading_coverage as Record<string, unknown> | undefined) ?? {};
+  const closing = (quality.closing_lines as Record<string, unknown> | undefined) ?? {};
+  const reconciliation = (quality.reconciliation as Record<string, unknown> | undefined) ?? {};
+  const performance = (quality.performance as Record<string, unknown> | undefined) ?? {};
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <Activity size={18} />
+        <h2>Model Quality readiness</h2>
+        <Link className="ghost-button ml-auto" to="/model-quality">
+          <BarChart3 size={16} />
+          <span>Open analytics</span>
+        </Link>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Grading coverage" value={fmtPct(grading.coverage_rate as number | null | undefined)} compact />
+        <Stat label="Graded" value={String(asNumber(grading.graded))} compact />
+        <Stat label="Closing coverage" value={fmtPct(closing.coverage_rate as number | null | undefined)} compact />
+        <Stat label="Linked games" value={String(asNumber(reconciliation.linked_games))} compact />
+        <Stat label="Hit rate" value={fmtPct(performance.hit_rate as number | null | undefined)} compact />
+        <Stat label="CLV cover" value={String(asNumber(performance.clv_available_count))} compact />
+      </div>
+      <div className="note">{asText(quality.next_action, "Grade finished games and compute closing-line proxies after refreshes.")}</div>
     </section>
   );
 }
@@ -2359,6 +2533,57 @@ function SummaryRows({ rows, labelKey }: { rows: Array<Record<string, unknown>>;
           <strong>{row.hit_rate === undefined || row.hit_rate === null ? String(row.total ?? 0) : fmtPct(Number(row.hit_rate))}</strong>
         </div>
       ))}
+    </div>
+  );
+}
+
+function MiniRows({ rows, labelKey, valueKey }: { rows: Array<Record<string, unknown>>; labelKey: string; valueKey: string }) {
+  if (!rows.length) return <div className="empty-state">No rows yet.</div>;
+  return (
+    <div className="summary-rows mt-3">
+      {rows.slice(0, 8).map((row, index) => (
+        <div className="summary-row" key={`${String(row[labelKey])}-${index}`}>
+          <span>{String(row[labelKey] ?? "unknown").replace(/_/g, " ")}</span>
+          <strong>{String(row[valueKey] ?? 0)}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function QualityTable({ rows, labelKey }: { rows: Array<Record<string, unknown>>; labelKey: string }) {
+  if (!rows.length) return <div className="empty-state">No graded sample yet.</div>;
+  return (
+    <div className="mini-table-wrap">
+      <table className="mini-table quality-table">
+        <thead>
+          <tr>
+            <th>Segment</th>
+            <th>Count</th>
+            <th>Hit</th>
+            <th>MAE</th>
+            <th>Prob</th>
+            <th>Conf</th>
+            <th>CLV</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, index) => (
+            <tr key={`${String(row[labelKey])}-${index}`}>
+              <td>
+                <strong>{String(row[labelKey] ?? "unknown").replace(/_/g, " ")}</strong>
+                {row.small_sample_warning ? <span>small sample</span> : null}
+              </td>
+              <td>{String(row.graded_count ?? row.count ?? 0)}</td>
+              <td>{fmtPct(row.hit_rate as number | null | undefined)}</td>
+              <td>{fmtNum(row.mae as number | null | undefined, 2)}</td>
+              <td>{fmtPct(row.average_probability as number | null | undefined)}</td>
+              <td>{fmtNum(row.average_confidence as number | null | undefined, 1)}</td>
+              <td>{fmtNum(row.average_side_adjusted_clv as number | null | undefined, 2)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

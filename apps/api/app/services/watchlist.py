@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
+from .clv import clv_block
 from .queries import latest_sync, prop_detail, prop_evidence
 
 
@@ -334,10 +335,21 @@ def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, crea
     same_book = _same_book_offer(item, offers)
     movement = movement_summary(item, best, same_book)
     result = _grading_result(item)
+    clv = clv_block(
+        game_id=item.get("game_id"),
+        player_id=item.get("player_id"),
+        prop_type=item.get("prop_type"),
+        side=item.get("watched_side"),
+        watched_line=item.get("watched_line_value"),
+        watched_bookmaker=item.get("watched_bookmaker"),
+        watched_over_price=item.get("created_from_over_price"),
+        watched_under_price=item.get("created_from_under_price"),
+    )
     if persist_snapshot:
         _snapshot_offer(int(item["id"]), best)
     if create_events:
         _events_from_movement(item, best, movement, result)
+        _events_from_clv(item, clv, best)
     with connect() as conn:
         recent_events = rows_to_dicts(
             conn.execute(
@@ -365,10 +377,37 @@ def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, crea
         "same_book_offer": same_book,
         "latest_offers": offers,
         "movement": movement,
+        "clv": clv,
         "result": result,
         "recent_events": recent_events,
         "event_count": event_count,
     }
+
+
+def _events_from_clv(item: dict[str, Any], clv: dict[str, Any], best: dict[str, Any] | None) -> None:
+    if not clv.get("available"):
+        return
+    item_id = int(item["id"])
+    sync_run_id = best.get("sync_run_id") if best else item.get("created_from_sync_run_id")
+    _insert_event(
+        item_id,
+        "closing_line_available",
+        f"Closing proxy available at {clv.get('closing_line')} from {clv.get('closing_bookmaker')}.",
+        sync_run_id=sync_run_id,
+        prop_snapshot_id=clv.get("closing_snapshot_id"),
+        new_value=clv.get("closing_line"),
+        payload=clv,
+    )
+    _insert_event(
+        item_id,
+        "clv_updated",
+        f"Side-adjusted CLV is {clv.get('side_adjusted_clv')}.",
+        sync_run_id=sync_run_id,
+        prop_snapshot_id=clv.get("closing_snapshot_id"),
+        new_value=clv.get("side_adjusted_clv"),
+        severity="important" if clv.get("beat_closing_line") else "info",
+        payload=clv,
+    )
 
 
 def _events_from_movement(

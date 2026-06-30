@@ -4,6 +4,7 @@ from typing import Any
 
 from ..db import connect, rows_to_dicts, row_to_dict
 from .stat_math import prop_type_to_stat_key, stat_value
+from .grading_audit import SUPPORTED_MARKETS
 
 
 def _find_player_log(odds_player_id: int, espn_game_id: int) -> dict[str, Any] | None:
@@ -89,7 +90,7 @@ def grade_final_games() -> dict[str, Any]:
     for row in rows:
         log = _find_player_log(int(row["player_id"]), int(row["espn_game_id"]))
         if log is None:
-            reason = "no_player_log_for_linked_espn_game"
+            reason = "missing_player_log"
             _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
             skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
             continue
@@ -99,7 +100,13 @@ def grade_final_games() -> dict[str, Any]:
             skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
             continue
 
-        actual_value = stat_value(log, prop_type_to_stat_key(str(row["prop_type"])))
+        stat_key = prop_type_to_stat_key(str(row["prop_type"]))
+        if stat_key not in SUPPORTED_MARKETS:
+            reason = "unsupported_market"
+            _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
+            skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
+            continue
+        actual_value = stat_value(log, stat_key)
         line = float(row["line_value"])
         side = row.get("side")
         if actual_value == line:
@@ -144,4 +151,3 @@ def grade_final_games() -> dict[str, Any]:
         "skipped_reasons": skipped[:100],
         "results": results_summary(),
     }
-

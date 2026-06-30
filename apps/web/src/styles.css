@@ -527,6 +527,18 @@ tbody tr {
   @apply min-w-[640px];
 }
 
+.quality-table {
+  @apply min-w-[760px];
+}
+
+.quality-table td strong {
+  @apply block text-white;
+}
+
+.quality-table td span {
+  @apply mt-1 block text-xs text-command-amber;
+}
+
 .settings-table {
   @apply min-w-[680px] text-sm;
 }
@@ -739,6 +751,23 @@ tbody tr {
 }
 
 @media (max-width: 640px) {
+  header > div {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  header nav {
+    width: 100%;
+    justify-content: space-between;
+    overflow-x: auto;
+  }
+
+  .nav-pill {
+    flex: 1 1 0;
+    justify-content: center;
+    min-width: 0;
+  }
+
   .nav-pill span {
     display: none;
   }

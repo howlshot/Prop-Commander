@@ -248,6 +248,31 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           UNIQUE(odds_game_id, espn_game_id)
         );
 
+        CREATE TABLE IF NOT EXISTS closing_line_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          group_key TEXT NOT NULL,
+          game_id INTEGER NOT NULL,
+          player_id INTEGER NOT NULL,
+          prop_type TEXT NOT NULL,
+          bookmaker TEXT NOT NULL,
+          closing_prop_snapshot_id INTEGER,
+          closing_sync_run_id INTEGER,
+          closing_line_value REAL,
+          closing_over_price INTEGER,
+          closing_under_price INTEGER,
+          closing_source_updated_at TEXT,
+          game_start_time TEXT,
+          selection_method TEXT NOT NULL,
+          unavailable_reason TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(game_id) REFERENCES games(id),
+          FOREIGN KEY(player_id) REFERENCES players(id),
+          FOREIGN KEY(closing_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(closing_sync_run_id) REFERENCES source_sync_runs(id),
+          UNIQUE(game_id, player_id, prop_type, bookmaker)
+        );
+
         CREATE TABLE IF NOT EXISTS grading_skips (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           prop_snapshot_id INTEGER,
@@ -378,6 +403,14 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         _add_column(conn, "identity_overrides", definition)
 
     for definition in (
+        "notes TEXT",
+        "linked_by TEXT",
+        "manual INTEGER NOT NULL DEFAULT 0",
+        "deleted_at TEXT",
+    ):
+        _add_column(conn, "game_source_links", definition)
+
+    for definition in (
         "expires_at TEXT",
         "expired_at TEXT",
         "note TEXT",
@@ -409,6 +442,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_watchlist_items_status ON watchlist_items(status, group_key, watched_side, watched_bookmaker);
         CREATE INDEX IF NOT EXISTS idx_watchlist_events_item_time ON watchlist_events(watchlist_item_id, event_time);
         CREATE INDEX IF NOT EXISTS idx_watchlist_offer_snapshots_item ON watchlist_offer_snapshots(watchlist_item_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_closing_line_snapshots_group ON closing_line_snapshots(game_id, player_id, prop_type, bookmaker);
+        CREATE INDEX IF NOT EXISTS idx_closing_line_snapshots_snapshot ON closing_line_snapshots(closing_prop_snapshot_id);
         """
     )
     conn.execute(
@@ -796,11 +831,40 @@ CREATE TABLE IF NOT EXISTS game_source_links (
   away_team_name TEXT,
   match_method TEXT NOT NULL,
   confidence REAL NOT NULL,
+  notes TEXT,
+  linked_by TEXT,
+  manual INTEGER NOT NULL DEFAULT 0,
+  deleted_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(odds_game_id) REFERENCES games(id),
   FOREIGN KEY(espn_game_id) REFERENCES games(id),
   UNIQUE(odds_game_id, espn_game_id)
+);
+
+CREATE TABLE IF NOT EXISTS closing_line_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_key TEXT NOT NULL,
+  game_id INTEGER NOT NULL,
+  player_id INTEGER NOT NULL,
+  prop_type TEXT NOT NULL,
+  bookmaker TEXT NOT NULL,
+  closing_prop_snapshot_id INTEGER,
+  closing_sync_run_id INTEGER,
+  closing_line_value REAL,
+  closing_over_price INTEGER,
+  closing_under_price INTEGER,
+  closing_source_updated_at TEXT,
+  game_start_time TEXT,
+  selection_method TEXT NOT NULL,
+  unavailable_reason TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(game_id) REFERENCES games(id),
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(closing_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(closing_sync_run_id) REFERENCES source_sync_runs(id),
+  UNIQUE(game_id, player_id, prop_type, bookmaker)
 );
 
 CREATE TABLE IF NOT EXISTS grading_skips (

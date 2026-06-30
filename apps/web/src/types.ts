@@ -415,6 +415,81 @@ export type ProjectionAudit = {
   warnings: string[];
 };
 
+export type QualityMetric = {
+  count?: number;
+  graded_count?: number;
+  hit_rate?: number | null;
+  average_projection_error?: number | null;
+  mae?: number | null;
+  average_confidence?: number | null;
+  average_probability?: number | null;
+  calibration_gap?: number | null;
+  clv_available_count?: number;
+  beat_closing_line_rate?: number | null;
+  average_side_adjusted_clv?: number | null;
+  small_sample_warning?: boolean;
+  [key: string]: unknown;
+};
+
+export type ModelQualityCalibration = {
+  summary: QualityMetric;
+  probability_buckets: QualityMetric[];
+  confidence_buckets: QualityMetric[];
+  by_recommendation: QualityMetric[];
+  by_readiness: QualityMetric[];
+  by_market_type: QualityMetric[];
+  by_model_version: QualityMetric[];
+  warnings?: string[];
+};
+
+export type ModelQualityPerformance = {
+  summary: QualityMetric;
+  by_recommendation: QualityMetric[];
+  by_readiness: QualityMetric[];
+  by_market_type: QualityMetric[];
+  by_model_version: QualityMetric[];
+  by_side: QualityMetric[];
+};
+
+export type ResultsCoverage = {
+  summary: Record<string, number>;
+  by_reason: Array<Record<string, unknown>>;
+  by_market: Array<Record<string, unknown>>;
+  by_sync_run: Array<Record<string, unknown>>;
+  examples: Array<Record<string, unknown>>;
+};
+
+export type ClosingLinesData = {
+  summary: Record<string, number>;
+  by_method: Array<Record<string, unknown>>;
+  examples: Array<Record<string, unknown>>;
+};
+
+export type ReconciliationAudit = {
+  summary: Record<string, number>;
+  linked: Array<Record<string, unknown>>;
+  unlinked_odds_games: Array<Record<string, unknown>>;
+  unlinked_espn_games: Array<Record<string, unknown>>;
+  ambiguous: Array<Record<string, unknown>>;
+  recommendations: string[];
+};
+
+export type ClvBlock = {
+  available: boolean;
+  same_book_available?: boolean;
+  same_book_line_delta?: number | null;
+  best_market_line_delta?: number | null;
+  side_adjusted_clv?: number | null;
+  price_delta?: number | null;
+  beat_closing_line?: boolean;
+  closing_line?: number | null;
+  closing_bookmaker?: string | null;
+  closing_snapshot_id?: number | null;
+  method?: string | null;
+  missing_reason?: string | null;
+  warnings?: string[];
+};
+
 export type WatchlistMovement = {
   line_moved: boolean;
   line_delta: number | null;
@@ -495,6 +570,7 @@ export type WatchlistItem = {
   same_book_offer: WatchlistOffer | null;
   latest_offers: WatchlistOffer[];
   movement: WatchlistMovement;
+  clv?: ClvBlock;
   result: Record<string, unknown> | null;
   recent_events: WatchlistEvent[];
   event_count: number;

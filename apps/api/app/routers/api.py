@@ -25,6 +25,7 @@ from ..services.entity_matching import (
 from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
+from ..services.grading_audit import grading_coverage
 from ..services.injuries import (
     availability_review_queue,
     clear_review_statuses,
@@ -41,6 +42,9 @@ from ..services.ops import daily_prep_status, refresh_current_board, run_daily_p
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
+from ..services.closing_lines import closing_lines_summary, compute_closing_lines
+from ..services.model_quality import calibration, model_quality_status, performance
+from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
 from ..services.watchlist import (
@@ -100,6 +104,14 @@ class WatchlistUpdateIn(BaseModel):
 class WatchReadyEdgesIn(BaseModel):
     group_ids: list[str] | None = None
     all: bool = False
+
+
+class ManualGameLinkIn(BaseModel):
+    odds_game_id: int
+    espn_game_id: int
+    confidence: float = 1.0
+    notes: str | None = None
+    linked_by: str | None = "settings"
 
 
 class DailyPrepRunIn(BaseModel):
@@ -253,6 +265,33 @@ async def post_refresh_game(game_id: int) -> dict[str, Any]:
 @router.post("/games/reconcile")
 async def post_games_reconcile() -> dict[str, Any]:
     return reconcile_games()
+
+
+@router.get("/reconciliation/audit")
+async def get_reconciliation_audit() -> dict[str, Any]:
+    return reconciliation_audit()
+
+
+@router.post("/reconciliation/link")
+async def post_reconciliation_link(payload: ManualGameLinkIn) -> dict[str, Any]:
+    try:
+        return create_manual_link(
+            odds_game_id=payload.odds_game_id,
+            espn_game_id=payload.espn_game_id,
+            confidence=payload.confidence,
+            notes=payload.notes,
+            linked_by=payload.linked_by,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/reconciliation/link/{link_id}")
+async def delete_reconciliation_link(link_id: int) -> dict[str, Any]:
+    unlinked = unlink_game(link_id)
+    if unlinked is None:
+        raise HTTPException(status_code=404, detail="Game link not found.")
+    return {"unlinked": True, "link": unlinked}
 
 
 @router.get("/games/{game_id}")
@@ -493,6 +532,21 @@ async def post_grade_final_games() -> dict[str, Any]:
     return grade_final_games()
 
 
+@router.get("/results/coverage")
+async def get_results_coverage() -> dict[str, Any]:
+    return grading_coverage()
+
+
+@router.post("/lines/compute-closing")
+async def post_compute_closing_lines() -> dict[str, Any]:
+    return compute_closing_lines()
+
+
+@router.get("/lines/closing")
+async def get_closing_lines() -> dict[str, Any]:
+    return closing_lines_summary()
+
+
 @router.get("/matching/status")
 async def get_matching_status() -> dict[str, Any]:
     return matching_status()
@@ -637,6 +691,57 @@ async def get_team_context(team_id: int) -> dict[str, Any]:
 @router.get("/projections/audit")
 async def get_projection_audit() -> dict[str, Any]:
     return projection_audit()
+
+
+@router.get("/model-quality/calibration")
+async def get_model_quality_calibration(
+    market_type: str | None = Query(None),
+    recommendation: str | None = Query(None),
+    readiness: str | None = Query(None),
+    model_version: str | None = Query(None),
+    min_count: int = Query(10, ge=1, le=500),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> dict[str, Any]:
+    return calibration(
+        {
+            "market_type": market_type,
+            "recommendation": recommendation,
+            "readiness": readiness,
+            "model_version": model_version,
+            "min_count": min_count,
+            "date_from": date_from,
+            "date_to": date_to,
+        }
+    )
+
+
+@router.get("/model-quality/performance")
+async def get_model_quality_performance(
+    market_type: str | None = Query(None),
+    recommendation: str | None = Query(None),
+    readiness: str | None = Query(None),
+    model_version: str | None = Query(None),
+    min_count: int = Query(10, ge=1, le=500),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> dict[str, Any]:
+    return performance(
+        {
+            "market_type": market_type,
+            "recommendation": recommendation,
+            "readiness": readiness,
+            "model_version": model_version,
+            "min_count": min_count,
+            "date_from": date_from,
+            "date_to": date_to,
+        }
+    )
+
+
+@router.get("/model-quality/status")
+async def get_model_quality_status() -> dict[str, Any]:
+    return model_quality_status()
 
 
 @router.get("/results")
