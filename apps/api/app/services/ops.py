@@ -9,7 +9,7 @@ from .espn import refresh_recent
 from .entity_matching import identity_review_queue, verify_safe_identity_reviews
 from .game_reconciliation import reconcile_games
 from .injuries import availability_review_queue, injuries_status, refresh_injuries
-from .odds_api import refresh_today
+from .odds_api import estimate_refresh, refresh_today
 from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, projection_audit
 from .repair_summary import readiness_impact, readiness_snapshot
 from .team_repair import repair_current_board_teams
@@ -58,18 +58,33 @@ def _next_repair_action(coverage: dict[str, Any]) -> str:
     return "Refresh current board and review readiness warnings."
 
 
-async def refresh_current_board() -> dict[str, Any]:
+async def refresh_current_board(options: dict[str, Any] | None = None) -> dict[str, Any]:
     settings = get_settings()
+    options = options or {"market_mode": settings.odds_refresh_default_mode}
     steps: dict[str, Any] = {}
     warnings: list[str] = []
     ok = True
 
     try:
-        steps["odds"] = await refresh_today()
+        steps["odds"] = await refresh_today(options)
     except Exception as exc:
         ok = False
         steps["odds"] = {"status": "failed", "error": str(exc), "configured": settings.has_odds_key}
         warnings.append(f"Odds refresh failed: {exc}")
+
+    if options.get("dry_run"):
+        coverage = model_readiness_coverage()
+        audit = projection_audit()
+        return {
+            "ok": ok,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "dry_run": True,
+            "steps": steps,
+            "warnings": warnings,
+            "coverage": coverage,
+            "audit": audit,
+            "next_repair_action": "Dry run only; no data refresh or repair steps were executed.",
+        }
 
     if _espn_refresh_needed():
         try:
@@ -116,6 +131,13 @@ def daily_prep_status() -> dict[str, Any]:
     watchlist = list_watchlist_items()
     quality = model_quality_status()
     latest_odds = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
+    odds_estimates = {
+        "major": estimate_refresh({"market_mode": "major"}),
+        "all": estimate_refresh({"market_mode": "all"}),
+        "watchlist_only": estimate_refresh({"market_mode": "watchlist_only"}),
+        "secondary_only": estimate_refresh({"market_mode": "secondary_only"}),
+        "game_context_only": estimate_refresh({"market_mode": "game_context_only"}),
+    }
 
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -123,6 +145,11 @@ def daily_prep_status() -> dict[str, Any]:
             "last_sync": latest_odds,
             "latest_sync_run_id": (latest_odds or {}).get("id"),
             "latest_prop_count": (coverage.get("sync") or {}).get("latest_props", 0),
+            "default_market_mode": get_settings().odds_refresh_default_mode,
+            "include_h2h_default": get_settings().odds_include_h2h_default,
+            "last_market_mode": (latest_odds or {}).get("market_mode"),
+            "last_estimated_credits": (latest_odds or {}).get("estimated_credits"),
+            "estimates": odds_estimates,
         },
         "sync": coverage.get("sync") or {},
         "identity": {
@@ -170,6 +197,7 @@ async def run_daily_prep(
     repair_teams: bool = False,
     infer_availability: bool = False,
     watch_ready: bool = False,
+    odds_options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     before = readiness_snapshot()
     steps: dict[str, Any] = {}
@@ -177,7 +205,7 @@ async def run_daily_prep(
     ok = True
 
     if refresh_board:
-        board_result = await refresh_current_board()
+        board_result = await refresh_current_board(odds_options)
         steps["refresh_board"] = board_result
         warnings.extend(board_result.get("warnings") or [])
         if not board_result.get("ok", True):

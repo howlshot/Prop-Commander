@@ -120,6 +120,11 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "lastStatus": odds_sync.get("status") if odds_sync else None,
             "requestsUsed": odds_sync.get("requests_used") if odds_sync else None,
             "requestsRemaining": odds_sync.get("requests_remaining") if odds_sync else None,
+            "requestsLast": odds_sync.get("requests_last") if odds_sync else None,
+            "lastMarketMode": odds_sync.get("market_mode") if odds_sync else None,
+            "lastEstimatedCredits": odds_sync.get("estimated_credits") if odds_sync else None,
+            "lastMarketCount": odds_sync.get("market_count") if odds_sync else None,
+            "lastEventCount": odds_sync.get("event_count") if odds_sync else None,
         },
         "stats": {
             "source": "espn",

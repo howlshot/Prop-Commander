@@ -505,6 +505,39 @@ export type ClvReadiness = {
   next_actions: string[];
 };
 
+export type OddsMarketMode = "major" | "all" | "game_context_only" | "watchlist_only" | "secondary_only" | "custom";
+
+export type OddsRefreshPayload = {
+  market_mode?: OddsMarketMode;
+  include_h2h?: boolean;
+  force?: boolean;
+  dry_run?: boolean;
+  custom_markets?: string[];
+};
+
+export type OddsRefreshEstimate = {
+  market_mode: OddsMarketMode | string;
+  event_count: number;
+  player_markets: string[];
+  game_markets: string[];
+  regions: string[];
+  estimated_credits_per_event: number;
+  estimated_total_credits: number;
+  latest_requests_remaining: number | null;
+  latest_requests_used: number | null;
+  quota_safe: boolean;
+  warnings: string[];
+  no_op?: boolean;
+  no_op_reason?: string | null;
+  defaults?: Record<string, unknown>;
+};
+
+export type SourceCoverage = {
+  sources: Array<Record<string, unknown>>;
+  overlap: Record<string, unknown>;
+  policy: Record<string, unknown>;
+};
+
 export type ModelQualityActivation = {
   ok: boolean;
   steps: Array<Record<string, unknown>>;
@@ -562,6 +595,24 @@ export type WatchlistOffer = {
   source_updated_at?: string | null;
 };
 
+export type SupplementalOffer = {
+  id: number;
+  source: string;
+  provider: string;
+  bookmaker: string | null;
+  prop_type: string | null;
+  market_label: string | null;
+  line_value: number | null;
+  over_price: number | null;
+  under_price: number | null;
+  source_updated_at: string | null;
+  fetched_at: string;
+  confidence: number;
+  parse_status: string;
+  trusted_level: string;
+  used_for_recommendation: boolean;
+};
+
 export type WatchlistEvent = {
   id: number;
   event_type: string;
@@ -599,6 +650,7 @@ export type WatchlistItem = {
   latest_offers: WatchlistOffer[];
   movement: WatchlistMovement;
   clv?: ClvBlock;
+  supplemental_offers?: SupplementalOffer[];
   result: Record<string, unknown> | null;
   recent_events: WatchlistEvent[];
   event_count: number;

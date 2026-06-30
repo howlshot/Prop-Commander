@@ -34,6 +34,7 @@ async def activate_model_quality(
     compute_closing: bool = True,
     grade_finals: bool = True,
     refresh_board: bool = False,
+    odds_options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     before = _counts()
     steps: list[dict[str, Any]] = []
@@ -41,7 +42,7 @@ async def activate_model_quality(
 
     if refresh_board:
         try:
-            board_result = await refresh_current_board()
+            board_result = await refresh_current_board(odds_options)
             steps.append({"name": "refresh_board", "status": "success", "summary": board_result})
         except Exception as exc:  # pragma: no cover - defensive path
             steps.append({"name": "refresh_board", "status": "failed", "summary": {"error": str(exc)}})

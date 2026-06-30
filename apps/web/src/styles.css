@@ -66,6 +66,10 @@ input {
   @apply border border-white/10 bg-white/[0.055] text-white hover:border-command-mint/50 hover:text-command-mint;
 }
 
+.danger-text {
+  @apply text-command-pink hover:text-command-pink;
+}
+
 .button-row {
   @apply flex flex-wrap items-center gap-2;
 }
@@ -106,7 +110,7 @@ input {
 
 .panel-heading,
 .board-toolbar {
-  @apply mb-4 flex items-center gap-2;
+  @apply mb-4 flex flex-wrap items-center gap-2;
 }
 
 .panel-heading h2,
@@ -540,12 +544,12 @@ tbody tr {
 }
 
 .settings-table {
-  @apply min-w-[680px] text-sm;
+  @apply min-w-0 w-full table-fixed text-sm;
 }
 
 .settings-table td,
 .settings-table th {
-  @apply p-3 text-left align-top;
+  @apply break-words p-3 text-left align-top;
 }
 
 .settings-table td span {

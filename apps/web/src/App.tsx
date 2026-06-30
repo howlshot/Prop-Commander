@@ -41,6 +41,8 @@ import type {
   ModelQualityCalibration,
   ModelQualityActivation,
   ModelQualityPerformance,
+  OddsRefreshEstimate,
+  OddsRefreshPayload,
   ProbabilityCoverage,
   ProjectionAudit,
   ReconciliationAudit,
@@ -48,6 +50,7 @@ import type {
   PropDetail,
   PropRow,
   ResultsData,
+  SourceCoverage,
   WatchlistData,
   WatchlistHistory,
   WatchlistItem
@@ -1376,6 +1379,12 @@ function WatchlistCard({
         <p className="watch-summary">Closing proxy: {asText(clv.closing_bookmaker)} {asText(clv.closing_line)} · {clv.beat_closing_line ? "beat close" : "did not beat close"}</p>
       )}
       {!clv?.available && clv?.missing_reason && <p className="watch-note">CLV unavailable: {clv.missing_reason}</p>}
+      {Boolean(item.supplemental_offers?.length) && (
+        <p className="watch-note">
+          Experimental source: {item.supplemental_offers?.[0]?.source} {item.supplemental_offers?.[0]?.bookmaker ?? ""}
+          {" "}line {asText(item.supplemental_offers?.[0]?.line_value)} · not used for recommendations
+        </p>
+      )}
       {item.notes && <p className="watch-note">{item.notes}</p>}
       <div className="watch-actions">
         <Link className="tiny-button" to={`/props/${best?.prop_snapshot_id ?? item.prop_snapshot_id}`}>View prop</Link>
@@ -1818,20 +1827,22 @@ function SettingsPage() {
   const [audit, setAudit] = useState<ProjectionAudit | null>(null);
   const [injuries, setInjuries] = useState<InjuryStatusData | null>(null);
   const [availabilityReview, setAvailabilityReview] = useState<AvailabilityReviewQueue | null>(null);
+  const [sourceCoverage, setSourceCoverage] = useState<SourceCoverage | null>(null);
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources] = await Promise.all([
       api.settings(),
       api.dailyPrep(),
       api.matchingStatus(),
       api.matchingReviewQueue(),
       api.projectionAudit(),
       api.injuriesStatus(),
-      api.injuriesReviewQueue()
+      api.injuriesReviewQueue(),
+      api.sourceCoverage()
     ]);
     setData(settings);
     setDailyPrep(prepStatus);
@@ -1840,6 +1851,7 @@ function SettingsPage() {
     setAudit(projectionAudit);
     setInjuries(injuryStatus);
     setAvailabilityReview(availabilityQueue);
+    setSourceCoverage(sources);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1856,11 +1868,11 @@ function SettingsPage() {
       setRefreshingStats(false);
     }
   }
-  async function refreshCurrentBoard() {
+  async function refreshCurrentBoard(payload: OddsRefreshPayload = { market_mode: "major" }) {
     setRefreshingCurrent(true);
     setError(null);
     try {
-      setRefreshResult(await api.refreshCurrentBoard());
+      setRefreshResult(await api.refreshCurrentBoard(payload));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Current-board refresh failed");
@@ -1880,7 +1892,7 @@ function SettingsPage() {
       setRefreshingInjuries(false);
     }
   }
-  async function runPrepAction(payload: Record<string, boolean>) {
+  async function runPrepAction(payload: Record<string, boolean | string | number | null | undefined | string[]>) {
     setRefreshingCurrent(true);
     setError(null);
     try {
@@ -1902,7 +1914,7 @@ function SettingsPage() {
       <DailyPrepCard
         data={dailyPrep}
         busy={refreshingCurrent}
-        onRefresh={() => runPrepAction({ refresh_board: true })}
+        onRefresh={() => runPrepAction({ refresh_board: true, market_mode: "major" })}
         onVerify={() => runPrepAction({ verify_safe_identities: true })}
         onRepairTeams={() => runPrepAction({ repair_teams: true })}
         onInfer={() => runPrepAction({ infer_availability: true })}
@@ -1911,9 +1923,14 @@ function SettingsPage() {
       <CurrentBoardReadiness
         coverage={coverage}
         nextRepairAction={asText(readiness.nextRepairAction, "Refresh current board and review readiness warnings.")}
-        onRefresh={refreshCurrentBoard}
+        onRefresh={() => refreshCurrentBoard({ market_mode: "major" })}
         onRepairTeams={() => runPrepAction({ repair_teams: true })}
         refreshing={refreshingCurrent}
+      />
+      <OddsRefreshModeCard
+        data={dailyPrep}
+        busy={refreshingCurrent}
+        onRefresh={(payload) => refreshCurrentBoard(payload)}
       />
       <section className="metric-grid">
         <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
@@ -1923,6 +1940,7 @@ function SettingsPage() {
       </section>
       {coverage && <CoverageSection coverage={coverage} />}
       {quality && <ModelQualityReadiness quality={quality} />}
+      {sourceCoverage && <SourceCoverageSection coverage={sourceCoverage} />}
       <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
       {matching && <IdentityMatchingSection matching={matching} reviewQueue={matchingReview} onChanged={load} />}
       {injuries && (
@@ -1938,7 +1956,7 @@ function SettingsPage() {
         <div className="panel-heading">
           <Settings size={18} />
           <h2>Operations</h2>
-          <button className="ghost-button ml-auto" onClick={refreshCurrentBoard} disabled={refreshingCurrent}>
+          <button className="ghost-button ml-auto" onClick={() => refreshCurrentBoard({ market_mode: "major" })} disabled={refreshingCurrent}>
             {refreshingCurrent ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
             <span>{refreshingCurrent ? "Checking" : "Refresh board + readiness"}</span>
           </button>
@@ -2017,6 +2035,112 @@ function CurrentBoardReadiness({
         </button>
       </div>
       {Boolean(sync.legacy_fallback_active) && <Alert tone="warning" text="Latest board is using legacy timestamp fallback because current rows are not sync-run tagged." />}
+    </section>
+  );
+}
+
+function OddsRefreshModeCard({
+  data,
+  busy,
+  onRefresh
+}: {
+  data: Record<string, unknown> | null;
+  busy: boolean;
+  onRefresh: (payload: OddsRefreshPayload) => Promise<void>;
+}) {
+  const odds = (data?.odds as Record<string, unknown> | undefined) ?? {};
+  const estimates = (odds.estimates as Record<string, OddsRefreshEstimate> | undefined) ?? {};
+  const major = estimates.major;
+  const all = estimates.all;
+  const watchlist = estimates.watchlist_only;
+  const secondary = estimates.secondary_only;
+  const context = estimates.game_context_only;
+  async function run(payload: OddsRefreshPayload, confirmAll = false) {
+    if (confirmAll && !window.confirm("All Markets can spend significantly more Odds API quota. Run anyway?")) return;
+    await onRefresh(payload);
+  }
+  return (
+    <section className="panel readiness-panel">
+      <div className="panel-heading">
+        <Database size={18} />
+        <h2>Odds refresh mode</h2>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Default mode" value={asText(odds.default_market_mode, "major")} compact />
+        <Stat label="Last mode" value={asText(odds.last_market_mode, "-")} compact />
+        <Stat label="Quota left" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.requests_remaining, "-")} compact />
+        <Stat label="Last estimate" value={asText(odds.last_estimated_credits, "-")} compact />
+        <Stat label="Major est." value={major ? String(major.estimated_total_credits) : "-"} compact />
+        <Stat label="All est." value={all ? String(all.estimated_total_credits) : "-"} compact />
+      </div>
+      <div className="button-row">
+        <button className="primary-button" onClick={() => run({ market_mode: "major" })} disabled={busy}>
+          <RefreshCcw size={16} />
+          <span>Refresh Major Markets</span>
+        </button>
+        <button className="ghost-button" onClick={() => run({ market_mode: "game_context_only" })} disabled={busy}>
+          <Gauge size={16} />
+          <span>Game Context Only</span>
+        </button>
+        <button className="ghost-button" onClick={() => run({ market_mode: "watchlist_only" })} disabled={busy || Boolean(watchlist?.no_op)}>
+          <Bookmark size={16} />
+          <span>Watchlist Markets</span>
+        </button>
+        <button className="ghost-button" onClick={() => run({ market_mode: "secondary_only" })} disabled={busy}>
+          <ListFilter size={16} />
+          <span>Secondary Markets</span>
+        </button>
+        <button className="ghost-button danger-text" onClick={() => run({ market_mode: "all", force: true }, true)} disabled={busy}>
+          <AlertTriangle size={16} />
+          <span>All Markets</span>
+        </button>
+        <button className="ghost-button" onClick={() => run({ market_mode: "major", dry_run: true })} disabled={busy}>
+          <Search size={16} />
+          <span>Dry Run / Estimate</span>
+        </button>
+      </div>
+      <div className="note">
+        Major uses {major?.player_markets.length ?? 9} player markets plus spreads/totals.
+        {asText(odds.include_h2h_default) === "true" ? " H2H is included by default." : " H2H is skipped by default."}
+      </div>
+      {all?.warnings?.length ? <Alert tone="warning" text={`All mode warning: ${all.warnings[0]}`} /> : null}
+      {watchlist?.no_op_reason ? <div className="note">Watchlist-only: {watchlist.no_op_reason}</div> : null}
+      <details className="debug-details">
+        <summary>Refresh estimates</summary>
+        <div className="mini-table-wrap">
+          <table className="mini-table settings-table">
+            <thead>
+              <tr>
+                <th>Mode</th>
+                <th>Events</th>
+                <th>Markets/event</th>
+                <th>Estimate</th>
+                <th>Safe</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                ["major", major],
+                ["game_context_only", context],
+                ["watchlist_only", watchlist],
+                ["secondary_only", secondary],
+                ["all", all]
+              ].map(([mode, estimate]) => {
+                const row = estimate as OddsRefreshEstimate | undefined;
+                return (
+                  <tr key={String(mode)}>
+                    <td>{String(mode)}</td>
+                    <td>{row?.event_count ?? "-"}</td>
+                    <td>{row ? row.player_markets.length + row.game_markets.length : "-"}</td>
+                    <td>{row?.estimated_total_credits ?? "-"}</td>
+                    <td>{row?.quota_safe ? "Yes" : "Warn"}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
   );
 }
@@ -2137,6 +2261,46 @@ function ModelQualityReadiness({ quality }: { quality: Record<string, unknown> }
         <Stat label="CLV cover" value={String(asNumber(performance.clv_available_count))} compact />
       </div>
       <div className="note">{asText(quality.next_action, "Grade finished games and compute closing-line proxies after refreshes.")}</div>
+    </section>
+  );
+}
+
+function SourceCoverageSection({ coverage }: { coverage: SourceCoverage }) {
+  return (
+    <section className="panel">
+      <div className="panel-heading">
+        <Database size={18} />
+        <h2>Odds sources</h2>
+      </div>
+      <div className="mini-table-wrap">
+        <table className="mini-table settings-table">
+          <thead>
+            <tr>
+              <th>Source</th>
+              <th>Trust</th>
+              <th>Enabled</th>
+              <th>Events</th>
+              <th>Markets</th>
+              <th>Offers</th>
+            </tr>
+          </thead>
+          <tbody>
+            {coverage.sources.map((source) => (
+              <tr key={asText(source.source)}>
+                <td>{asText(source.source)}</td>
+                <td>{asText(source.trusted_level)}</td>
+                <td>{source.enabled === false ? "No" : "Yes"}</td>
+                <td>{asText(source.events, "0")}</td>
+                <td>{asText(source.markets, "0")}</td>
+                <td>{asText(source.offers, "0")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="note">
+        Supplemental sources are isolated from projections and trusted board data.
+      </div>
     </section>
   );
 }

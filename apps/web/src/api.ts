@@ -14,9 +14,12 @@ import type {
   ModelQualityCalibration,
   ModelQualityActivation,
   ModelQualityPerformance,
+  OddsRefreshEstimate,
+  OddsRefreshPayload,
   ProbabilityCoverage,
   ReconciliationAudit,
   ResultsCoverage,
+  SourceCoverage,
   ProjectionAudit,
   PropDetail,
   ResultsData,
@@ -43,12 +46,16 @@ export const api = {
     request<DashboardData>(`/dashboard?include_secondary=${includeSecondary ? "true" : "false"}`),
   dashboardGrouped: (includeSecondary = false) =>
     request<GroupedDashboardData>(`/dashboard/grouped?include_secondary=${includeSecondary ? "true" : "false"}`),
-  refreshCurrentBoard: () => request<Record<string, unknown>>("/ops/refresh-current-board", { method: "POST" }),
+  refreshCurrentBoard: (payload: OddsRefreshPayload = {}) =>
+    request<Record<string, unknown>>("/ops/refresh-current-board", { method: "POST", body: JSON.stringify(payload) }),
+  estimateOddsRefresh: (payload: OddsRefreshPayload & { event_count?: number | null; watchlist_only?: boolean } = {}) =>
+    request<OddsRefreshEstimate>("/odds/estimate-refresh", { method: "POST", body: JSON.stringify(payload) }),
   repairCurrentBoardTeams: () => request<Record<string, unknown>>("/ops/repair-current-board-teams", { method: "POST" }),
   dailyPrep: () => request<Record<string, unknown>>("/ops/daily-prep"),
-  runDailyPrep: (payload: Record<string, boolean>) =>
+  runDailyPrep: (payload: Record<string, boolean | string | number | null | undefined | string[]>) =>
     request<Record<string, unknown>>("/ops/daily-prep/run", { method: "POST", body: JSON.stringify(payload) }),
-  refreshToday: () => request<{ events_inserted: number; props_inserted: number }>("/refresh/today", { method: "POST" }),
+  refreshToday: (payload: OddsRefreshPayload = {}) =>
+    request<{ events_inserted: number; props_inserted: number }>("/refresh/today", { method: "POST", body: JSON.stringify(payload) }),
   refreshStats: (days = 45) =>
     request<Record<string, unknown>>(`/stats/refresh/recent?days=${days}`, { method: "POST" }),
   prop: (id: string | number) => request<PropDetail>(`/props/${id}`),
@@ -59,6 +66,9 @@ export const api = {
   playerSplits: (id: string | number) => request<Record<string, unknown>>(`/players/${id}/splits`),
   reconcileGames: () => request<Record<string, unknown>>("/games/reconcile", { method: "POST" }),
   reconciliationAudit: () => request<ReconciliationAudit>("/reconciliation/audit"),
+  sourceCoverage: () => request<SourceCoverage>("/sources/coverage"),
+  probeBovada: (payload: { sport?: string; dry_run?: boolean } = {}) =>
+    request<Record<string, unknown>>("/sources/bovada/probe", { method: "POST", body: JSON.stringify(payload) }),
   createGameLink: (payload: { odds_game_id: number; espn_game_id: number; confidence?: number; notes?: string | null; linked_by?: string | null }) =>
     request<Record<string, unknown>>("/reconciliation/link", { method: "POST", body: JSON.stringify(payload) }),
   deleteGameLink: (id: string | number) => request<Record<string, unknown>>(`/reconciliation/link/${id}`, { method: "DELETE" }),

@@ -37,7 +37,7 @@ from ..services.injuries import (
     refresh_injuries,
     update_status_snapshot,
 )
-from ..services.odds_api import refresh_game, refresh_today
+from ..services.odds_api import estimate_refresh, refresh_game, refresh_today
 from ..services.ops import daily_prep_status, refresh_current_board, run_daily_prep
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
@@ -46,8 +46,10 @@ from ..services.closing_lines import closing_lines_summary, compute_closing_line
 from ..services.model_quality import calibration, clv_readiness, model_quality_status, performance, probability_coverage
 from ..services.model_quality_activation import activate_model_quality
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
+from ..services.source_coverage import source_coverage
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
+from ..services.odds_providers import BovadaExperimentalProvider
 from ..services.watchlist import (
     archive_watchlist_item,
     create_watchlist_item,
@@ -120,6 +122,11 @@ class ModelQualityActivateIn(BaseModel):
     compute_closing: bool = True
     grade_finals: bool = True
     refresh_board: bool = False
+    market_mode: str | None = None
+    include_h2h: bool | None = None
+    force: bool = False
+    dry_run: bool = False
+    custom_markets: list[str] | None = None
 
 
 class DailyPrepRunIn(BaseModel):
@@ -129,6 +136,33 @@ class DailyPrepRunIn(BaseModel):
     repair_teams: bool = False
     infer_availability: bool = False
     watch_ready_edges: bool = False
+    market_mode: str | None = None
+    include_h2h: bool | None = None
+    force: bool = False
+    dry_run: bool = False
+    custom_markets: list[str] | None = None
+
+
+class OddsRefreshIn(BaseModel):
+    market_mode: str | None = None
+    include_h2h: bool | None = None
+    force: bool = False
+    dry_run: bool = False
+    custom_markets: list[str] | None = None
+
+
+class OddsEstimateIn(BaseModel):
+    market_mode: str | None = None
+    event_count: int | None = None
+    include_h2h: bool | None = None
+    watchlist_only: bool = False
+    custom_markets: list[str] | None = None
+    force: bool = False
+
+
+class SourceProbeIn(BaseModel):
+    sport: str = "wnba"
+    dry_run: bool = False
 
 
 class VerifySelectedIn(BaseModel):
@@ -221,9 +255,21 @@ async def get_dashboard_grouped(include_secondary: bool = Query(False)) -> dict[
     return dashboard_grouped(include_secondary=include_secondary)
 
 
+def _odds_payload(payload: OddsRefreshIn | DailyPrepRunIn | ModelQualityActivateIn | None) -> dict[str, Any]:
+    if payload is None:
+        return {}
+    return {
+        "market_mode": payload.market_mode,
+        "include_h2h": payload.include_h2h,
+        "force": payload.force,
+        "dry_run": payload.dry_run,
+        "custom_markets": payload.custom_markets or [],
+    }
+
+
 @router.post("/ops/refresh-current-board")
-async def post_refresh_current_board() -> dict[str, Any]:
-    return await refresh_current_board()
+async def post_refresh_current_board(payload: OddsRefreshIn | None = None) -> dict[str, Any]:
+    return await refresh_current_board(_odds_payload(payload))
 
 
 @router.get("/ops/daily-prep")
@@ -240,6 +286,7 @@ async def post_daily_prep_run(payload: DailyPrepRunIn) -> dict[str, Any]:
         repair_teams=payload.repair_teams,
         infer_availability=payload.infer_availability,
         watch_ready=payload.watch_ready_edges,
+        odds_options=_odds_payload(payload),
     )
 
 
@@ -248,10 +295,18 @@ async def post_repair_current_board_teams() -> dict[str, Any]:
     return repair_current_board_teams()
 
 
+@router.post("/odds/estimate-refresh")
+async def post_odds_estimate_refresh(payload: OddsEstimateIn | None = None) -> dict[str, Any]:
+    body = payload.model_dump() if payload else {}
+    if body.get("watchlist_only"):
+        body["market_mode"] = "watchlist_only"
+    return estimate_refresh(body)
+
+
 @router.post("/refresh/today")
-async def post_refresh_today() -> dict[str, Any]:
+async def post_refresh_today(payload: OddsRefreshIn | None = None) -> dict[str, Any]:
     try:
-        return await refresh_today()
+        return await refresh_today(_odds_payload(payload))
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -259,9 +314,9 @@ async def post_refresh_today() -> dict[str, Any]:
 
 
 @router.post("/refresh/game/{game_id}")
-async def post_refresh_game(game_id: int) -> dict[str, Any]:
+async def post_refresh_game(game_id: int, payload: OddsRefreshIn | None = None) -> dict[str, Any]:
     try:
-        return await refresh_game(game_id)
+        return await refresh_game(game_id, _odds_payload(payload))
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
@@ -278,6 +333,18 @@ async def post_games_reconcile() -> dict[str, Any]:
 @router.get("/reconciliation/audit")
 async def get_reconciliation_audit() -> dict[str, Any]:
     return reconciliation_audit()
+
+
+@router.get("/sources/coverage")
+async def get_sources_coverage() -> dict[str, Any]:
+    return source_coverage()
+
+
+@router.post("/sources/bovada/probe")
+async def post_bovada_probe(payload: SourceProbeIn | None = None) -> dict[str, Any]:
+    payload = payload or SourceProbeIn()
+    result = await BovadaExperimentalProvider().probe(sport=payload.sport, dry_run=payload.dry_run)
+    return result.to_dict()
 
 
 @router.post("/reconciliation/link")
@@ -811,6 +878,7 @@ async def post_model_quality_activate(payload: ModelQualityActivateIn) -> dict[s
         compute_closing=payload.compute_closing,
         grade_finals=payload.grade_finals,
         refresh_board=payload.refresh_board,
+        odds_options=_odds_payload(payload),
     )
 
 

@@ -38,6 +38,12 @@ class Settings:
     odds_api_key: str
     odds_api_base_url: str
     odds_api_sport_key: str
+    odds_refresh_default_mode: str
+    odds_include_h2h_default: bool
+    odds_min_requests_remaining: int
+    odds_allow_all_mode: bool
+    odds_daily_credit_budget: int | None
+    experimental_bovada_enabled: bool
     db_path: Path
     codex_bridge_url: str
     injury_report_url: str
@@ -53,10 +59,17 @@ def get_settings() -> Settings:
     db_path = Path(db_value)
     if not db_path.is_absolute():
         db_path = ROOT / db_path
+    daily_budget = os.getenv("ODDS_DAILY_CREDIT_BUDGET")
     return Settings(
         odds_api_key=os.getenv("ODDS_API_KEY", ""),
         odds_api_base_url=os.getenv("ODDS_API_BASE_URL", "https://api.the-odds-api.com").rstrip("/"),
         odds_api_sport_key=os.getenv("ODDS_API_SPORT_KEY", "basketball_wnba"),
+        odds_refresh_default_mode=os.getenv("ODDS_REFRESH_DEFAULT_MODE", "major"),
+        odds_include_h2h_default=os.getenv("ODDS_INCLUDE_H2H_DEFAULT", "false").lower() in {"1", "true", "yes", "on"},
+        odds_min_requests_remaining=int(os.getenv("ODDS_MIN_REQUESTS_REMAINING", "50") or "50"),
+        odds_allow_all_mode=os.getenv("ODDS_ALLOW_ALL_MODE", "false").lower() in {"1", "true", "yes", "on"},
+        odds_daily_credit_budget=int(daily_budget) if daily_budget and daily_budget.isdigit() else None,
+        experimental_bovada_enabled=os.getenv("EXPERIMENTAL_BOVADA_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),

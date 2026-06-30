@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -8,19 +9,231 @@ import httpx
 
 from ..config import get_settings, redact_url
 from ..db import connect, json_dumps
-from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS
+from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS, SECONDARY_MARKETS
 from .entity_matching import normalize_name
 from .game_reconciliation import reconcile_games
 from .prop_context import prop_context
 from .projections import distribution_stub, project_prop
+from .queries import latest_sync
 
 
 SOURCE = "the_odds_api"
 GAME_MARKETS = ("h2h", "spreads", "totals")
+DEFAULT_GAME_MARKETS = ("spreads", "totals")
+REFRESH_MODES = {"major", "all", "game_context_only", "watchlist_only", "secondary_only", "custom"}
+
+
+@dataclass(frozen=True)
+class RefreshOptions:
+    market_mode: str = "major"
+    include_h2h: bool | None = None
+    force: bool = False
+    dry_run: bool = False
+    custom_markets: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class MarketPlan:
+    market_mode: str
+    player_markets: tuple[str, ...]
+    game_markets: tuple[str, ...]
+    warnings: tuple[str, ...] = ()
+    no_op_reason: str | None = None
+
+    @property
+    def market_count(self) -> int:
+        return len(self.player_markets) + len(self.game_markets)
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _bool_or_default(value: bool | None, default: bool) -> bool:
+    return default if value is None else bool(value)
+
+
+def _normalize_options(options: RefreshOptions | dict[str, Any] | None = None) -> RefreshOptions:
+    settings = get_settings()
+    if isinstance(options, RefreshOptions):
+        raw = options
+    else:
+        payload = options or {}
+        raw = RefreshOptions(
+            market_mode=str(payload.get("market_mode") or settings.odds_refresh_default_mode or "major"),
+            include_h2h=payload.get("include_h2h"),
+            force=bool(payload.get("force") or False),
+            dry_run=bool(payload.get("dry_run") or False),
+            custom_markets=tuple(str(market) for market in (payload.get("custom_markets") or []) if market),
+        )
+    mode = raw.market_mode if raw.market_mode in REFRESH_MODES else settings.odds_refresh_default_mode
+    if mode not in REFRESH_MODES:
+        mode = "major"
+    return RefreshOptions(
+        market_mode=mode,
+        include_h2h=raw.include_h2h,
+        force=raw.force,
+        dry_run=raw.dry_run,
+        custom_markets=raw.custom_markets,
+    )
+
+
+def _current_event_count() -> int:
+    sync = latest_sync(SOURCE, "success") or latest_sync(SOURCE)
+    with connect() as conn:
+        if sync:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT game_id) FROM player_prop_snapshots WHERE sync_run_id = ?",
+                (sync["id"],),
+            ).fetchone()
+            count = int(row[0] or 0)
+            if count:
+                return count
+        row = conn.execute(
+            "SELECT COUNT(*) FROM games WHERE source = ? AND status != 'final'",
+            (SOURCE,),
+        ).fetchone()
+        return int(row[0] or 0)
+
+
+def _watchlist_markets() -> tuple[str, ...]:
+    with connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT DISTINCT prop_type
+            FROM watchlist_items
+            WHERE COALESCE(status, 'active') = 'active'
+              AND prop_type IS NOT NULL
+            ORDER BY prop_type
+            """
+        ).fetchall()
+    return tuple(str(row["prop_type"]) for row in rows if row["prop_type"] in ALL_MARKETS)
+
+
+def _game_markets(include_h2h: bool) -> tuple[str, ...]:
+    return GAME_MARKETS if include_h2h else DEFAULT_GAME_MARKETS
+
+
+def resolve_market_plan(options: RefreshOptions | dict[str, Any] | None = None) -> MarketPlan:
+    settings = get_settings()
+    normalized = _normalize_options(options)
+    include_h2h = _bool_or_default(normalized.include_h2h, settings.odds_include_h2h_default)
+    warnings: list[str] = []
+    if normalized.market_mode == "major":
+        player_markets = tuple(MAJOR_MARKETS)
+        game_markets = _game_markets(include_h2h)
+    elif normalized.market_mode == "all":
+        player_markets = tuple(ALL_MARKETS)
+        game_markets = _game_markets(include_h2h)
+        if not settings.odds_allow_all_mode and not normalized.force:
+            warnings.append("All mode requires force=true because it is quota-expensive.")
+    elif normalized.market_mode == "game_context_only":
+        player_markets = ()
+        game_markets = _game_markets(include_h2h)
+    elif normalized.market_mode == "secondary_only":
+        player_markets = tuple(SECONDARY_MARKETS)
+        game_markets = ()
+    elif normalized.market_mode == "watchlist_only":
+        player_markets = _watchlist_markets()
+        game_markets = ()
+        if not player_markets:
+            return MarketPlan(
+                market_mode=normalized.market_mode,
+                player_markets=(),
+                game_markets=(),
+                warnings=("No active watchlist markets are available to refresh.",),
+                no_op_reason="No active watchlist items with supported prop markets.",
+            )
+    else:
+        invalid = [market for market in normalized.custom_markets if market not in ALL_MARKETS and market not in GAME_MARKETS]
+        if invalid:
+            warnings.append(f"Ignoring unsupported custom markets: {', '.join(invalid)}")
+        allowed = tuple(dict.fromkeys(market for market in normalized.custom_markets if market in ALL_MARKETS or market in GAME_MARKETS))
+        player_markets = tuple(market for market in allowed if market in ALL_MARKETS)
+        game_markets = tuple(market for market in allowed if market in GAME_MARKETS)
+        if not player_markets and not game_markets:
+            return MarketPlan(
+                market_mode="custom",
+                player_markets=(),
+                game_markets=(),
+                warnings=tuple(warnings + ["Custom mode has no supported markets."]),
+                no_op_reason="No supported custom markets were provided.",
+            )
+    return MarketPlan(
+        market_mode=normalized.market_mode,
+        player_markets=player_markets,
+        game_markets=game_markets,
+        warnings=tuple(warnings),
+    )
+
+
+def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    options = _normalize_options(payload)
+    plan = resolve_market_plan(options)
+    event_count = payload.get("event_count") if payload else None
+    try:
+        event_count_int = int(event_count) if event_count is not None else _current_event_count()
+    except (TypeError, ValueError):
+        event_count_int = _current_event_count()
+    if event_count_int <= 0:
+        event_count_int = 0
+    regions = ["us"]
+    per_event = plan.market_count * len(regions)
+    total = per_event * event_count_int
+    latest = latest_sync(SOURCE)
+    remaining = latest.get("requests_remaining") if latest else None
+    used = latest.get("requests_used") if latest else None
+    settings = get_settings()
+    warnings = list(plan.warnings)
+    if plan.no_op_reason:
+        warnings.append(plan.no_op_reason)
+    if remaining is None:
+        warnings.append("Latest Odds API remaining quota is unknown.")
+    elif total > int(remaining):
+        warnings.append("Estimated refresh cost exceeds latest known remaining quota.")
+    elif int(remaining) - total < settings.odds_min_requests_remaining:
+        warnings.append(f"Estimated refresh would leave fewer than {settings.odds_min_requests_remaining} credits.")
+    if options.market_mode == "all" and not settings.odds_allow_all_mode and not options.force:
+        warnings.append("Use force=true to run all mode manually.")
+    return {
+        "market_mode": plan.market_mode,
+        "event_count": event_count_int,
+        "player_markets": list(plan.player_markets),
+        "game_markets": list(plan.game_markets),
+        "regions": regions,
+        "estimated_credits_per_event": per_event,
+        "estimated_total_credits": total,
+        "latest_requests_remaining": remaining,
+        "latest_requests_used": used,
+        "quota_safe": not any("exceeds" in warning or "fewer than" in warning or "force=true" in warning for warning in warnings),
+        "warnings": list(dict.fromkeys(warnings)),
+        "no_op": bool(plan.no_op_reason),
+        "no_op_reason": plan.no_op_reason,
+        "defaults": {
+            "default_mode": settings.odds_refresh_default_mode,
+            "include_h2h_default": settings.odds_include_h2h_default,
+            "min_requests_remaining": settings.odds_min_requests_remaining,
+            "allow_all_mode": settings.odds_allow_all_mode,
+            "daily_credit_budget": settings.odds_daily_credit_budget,
+        },
+    }
+
+
+def _assert_refresh_allowed(options: RefreshOptions, event_count: int | None = None) -> dict[str, Any]:
+    estimate_payload: dict[str, Any] = {
+        "market_mode": options.market_mode,
+        "include_h2h": options.include_h2h,
+        "force": options.force,
+        "custom_markets": list(options.custom_markets),
+    }
+    if event_count is not None:
+        estimate_payload["event_count"] = event_count
+    estimate = estimate_refresh(estimate_payload)
+    if estimate["no_op"]:
+        return estimate
+    if not options.force and not estimate["quota_safe"]:
+        raise RuntimeError("; ".join(estimate["warnings"]) or "Refresh blocked by quota guardrails.")
+    return estimate
 
 
 def _quota_from_headers(headers: httpx.Headers) -> dict[str, str | None]:
@@ -43,17 +256,19 @@ def _int_header(value: str | None) -> int | None:
 def _update_sync_quota(sync_run_id: int, headers: httpx.Headers) -> None:
     used = _int_header(headers.get("x-requests-used"))
     remaining = _int_header(headers.get("x-requests-remaining"))
-    if used is None and remaining is None:
+    last = _int_header(headers.get("x-requests-last"))
+    if used is None and remaining is None and last is None:
         return
     with connect() as conn:
         conn.execute(
             """
             UPDATE source_sync_runs
             SET requests_used = COALESCE(?, requests_used),
-                requests_remaining = COALESCE(?, requests_remaining)
+                requests_remaining = COALESCE(?, requests_remaining),
+                requests_last = COALESCE(?, requests_last)
             WHERE id = ?
             """,
-            (used, remaining, sync_run_id),
+            (used, remaining, last, sync_run_id),
         )
 
 
@@ -68,11 +283,26 @@ def _safe_headers(headers: httpx.Headers) -> dict[str, str]:
     return {key: value for key, value in headers.items() if key.lower() in allow}
 
 
-def _insert_sync_run(sync_type: str) -> int:
+def _insert_sync_run(sync_type: str, estimate: dict[str, Any] | None = None) -> int:
+    estimate = estimate or {}
     with connect() as conn:
         cur = conn.execute(
-            "INSERT INTO source_sync_runs(source, sync_type, status, metadata_json) VALUES (?, ?, ?, ?)",
-            (SOURCE, sync_type, "running", "{}"),
+            """
+            INSERT INTO source_sync_runs(
+              source, sync_type, status, estimated_credits, market_mode, market_count, event_count, metadata_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                SOURCE,
+                sync_type,
+                "running",
+                estimate.get("estimated_total_credits"),
+                estimate.get("market_mode"),
+                len(estimate.get("player_markets") or []) + len(estimate.get("game_markets") or []),
+                estimate.get("event_count"),
+                json_dumps({"estimate": estimate} if estimate else {}),
+            ),
         )
         return int(cur.lastrowid)
 
@@ -375,13 +605,27 @@ def _normalize_game_odds(payload: dict[str, Any], raw_response_id: int, sync_run
     return inserted
 
 
-async def refresh_today() -> dict[str, Any]:
+async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) -> dict[str, Any]:
+    options = _normalize_options(options)
+    plan = resolve_market_plan(options)
+    if options.dry_run or plan.no_op_reason:
+        estimate = estimate_refresh(
+            {
+                "market_mode": options.market_mode,
+                "include_h2h": options.include_h2h,
+                "force": options.force,
+                "custom_markets": list(options.custom_markets),
+            }
+        )
+        return {"status": "dry_run" if options.dry_run else "skipped", "planned": estimate, "warnings": estimate["warnings"]}
+
     settings = get_settings()
     if not settings.has_odds_key:
         raise RuntimeError("ODDS_API_KEY is missing. Add it to .env.local before refreshing data.")
 
     _seed_market_table()
-    sync_run_id = _insert_sync_run("today")
+    preflight = _assert_refresh_allowed(options)
+    sync_run_id = _insert_sync_run("today", preflight)
     events_inserted = 0
     props_inserted = 0
     game_odds_inserted = 0
@@ -397,36 +641,56 @@ async def refresh_today() -> dict[str, Any]:
                 _upsert_game(event)
                 events_inserted += 1
 
-            markets = ",".join(ALL_MARKETS)
+            actual_estimate = _assert_refresh_allowed(options, event_count=len(events))
+            with connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE source_sync_runs
+                    SET estimated_credits = ?, market_mode = ?, market_count = ?, event_count = ?, metadata_json = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        actual_estimate["estimated_total_credits"],
+                        actual_estimate["market_mode"],
+                        len(actual_estimate["player_markets"]) + len(actual_estimate["game_markets"]),
+                        len(events),
+                        json_dumps({"estimate": actual_estimate}),
+                        sync_run_id,
+                    ),
+                )
+
+            markets = ",".join(plan.player_markets)
             for event in events:
                 odds_url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events/{event['id']}/odds"
-                odds_params = {
-                    "apiKey": settings.odds_api_key,
-                    "regions": "us",
-                    "markets": markets,
-                    "oddsFormat": "american",
-                    "dateFormat": "iso",
-                }
-                response = await client.get(odds_url, params=odds_params)
-                raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
-                if response.status_code == 422:
-                    continue
-                response.raise_for_status()
-                props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
+                if markets:
+                    odds_params = {
+                        "apiKey": settings.odds_api_key,
+                        "regions": "us",
+                        "markets": markets,
+                        "oddsFormat": "american",
+                        "dateFormat": "iso",
+                    }
+                    response = await client.get(odds_url, params=odds_params)
+                    raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
+                    if response.status_code == 422:
+                        continue
+                    response.raise_for_status()
+                    props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
 
-                game_odds_params = {
-                    "apiKey": settings.odds_api_key,
-                    "regions": "us",
-                    "markets": ",".join(GAME_MARKETS),
-                    "oddsFormat": "american",
-                    "dateFormat": "iso",
-                }
-                game_odds_response = await client.get(odds_url, params=game_odds_params)
-                game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
-                if game_odds_response.status_code == 422:
-                    continue
-                game_odds_response.raise_for_status()
-                game_odds_inserted += _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
+                if plan.game_markets:
+                    game_odds_params = {
+                        "apiKey": settings.odds_api_key,
+                        "regions": "us",
+                        "markets": ",".join(plan.game_markets),
+                        "oddsFormat": "american",
+                        "dateFormat": "iso",
+                    }
+                    game_odds_response = await client.get(odds_url, params=game_odds_params)
+                    game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
+                    if game_odds_response.status_code == 422:
+                        continue
+                    game_odds_response.raise_for_status()
+                    game_odds_inserted += _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
 
         reconciliation = reconcile_games()
         _finish_sync_run(
@@ -437,6 +701,10 @@ async def refresh_today() -> dict[str, Any]:
                 "events_inserted": events_inserted,
                 "props_inserted": props_inserted,
                 "game_odds_inserted": game_odds_inserted,
+                "market_mode": plan.market_mode,
+                "player_markets": list(plan.player_markets),
+                "game_markets": list(plan.game_markets),
+                "estimated_credits": len(events) * plan.market_count,
                 "reconciliation": reconciliation,
             },
         )
@@ -445,6 +713,11 @@ async def refresh_today() -> dict[str, Any]:
             "events_inserted": events_inserted,
             "props_inserted": props_inserted,
             "game_odds_inserted": game_odds_inserted,
+            "market_mode": plan.market_mode,
+            "player_markets": list(plan.player_markets),
+            "game_markets": list(plan.game_markets),
+            "estimated_credits": len(events) * plan.market_count,
+            "warnings": list(plan.warnings),
             "reconciliation": reconciliation,
         }
     except Exception as exc:
@@ -452,7 +725,21 @@ async def refresh_today() -> dict[str, Any]:
         raise
 
 
-async def refresh_game(game_id: int) -> dict[str, Any]:
+async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | None = None) -> dict[str, Any]:
+    options = _normalize_options(options)
+    plan = resolve_market_plan(options)
+    if options.dry_run or plan.no_op_reason:
+        estimate = estimate_refresh(
+            {
+                "market_mode": options.market_mode,
+                "include_h2h": options.include_h2h,
+                "force": options.force,
+                "event_count": 1,
+                "custom_markets": list(options.custom_markets),
+            }
+        )
+        return {"status": "dry_run" if options.dry_run else "skipped", "planned": estimate, "warnings": estimate["warnings"]}
+
     settings = get_settings()
     if not settings.has_odds_key:
         raise RuntimeError("ODDS_API_KEY is missing. Add it to .env.local before refreshing data.")
@@ -461,49 +748,66 @@ async def refresh_game(game_id: int) -> dict[str, Any]:
     if game is None:
         raise ValueError("Game not found.")
 
-    sync_run_id = _insert_sync_run("game")
+    estimate = _assert_refresh_allowed(options, event_count=1)
+    sync_run_id = _insert_sync_run("game", estimate)
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             odds_url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events/{game['source_event_id']}/odds"
-            response = await client.get(
-                odds_url,
-                params={
-                    "apiKey": settings.odds_api_key,
-                    "regions": "us",
-                    "markets": ",".join(ALL_MARKETS),
-                    "oddsFormat": "american",
-                    "dateFormat": "iso",
-                },
-            )
-            raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
-            response.raise_for_status()
-            props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
-            game_odds_response = await client.get(
-                odds_url,
-                params={
-                    "apiKey": settings.odds_api_key,
-                    "regions": "us",
-                    "markets": ",".join(GAME_MARKETS),
-                    "oddsFormat": "american",
-                    "dateFormat": "iso",
-                },
-            )
-            game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
+            props_inserted = 0
+            if plan.player_markets:
+                response = await client.get(
+                    odds_url,
+                    params={
+                        "apiKey": settings.odds_api_key,
+                        "regions": "us",
+                        "markets": ",".join(plan.player_markets),
+                        "oddsFormat": "american",
+                        "dateFormat": "iso",
+                    },
+                )
+                raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
+                response.raise_for_status()
+                props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
             game_odds_inserted = 0
-            if game_odds_response.status_code != 422:
-                game_odds_response.raise_for_status()
-                game_odds_inserted = _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
+            if plan.game_markets:
+                game_odds_response = await client.get(
+                    odds_url,
+                    params={
+                        "apiKey": settings.odds_api_key,
+                        "regions": "us",
+                        "markets": ",".join(plan.game_markets),
+                        "oddsFormat": "american",
+                        "dateFormat": "iso",
+                    },
+                )
+                game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
+                if game_odds_response.status_code != 422:
+                    game_odds_response.raise_for_status()
+                    game_odds_inserted = _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
         reconciliation = reconcile_games()
         _finish_sync_run(
             sync_run_id,
             "success",
             f"Pulled {props_inserted} prop snapshots and {game_odds_inserted} game odds rows.",
-            {"props_inserted": props_inserted, "game_odds_inserted": game_odds_inserted, "reconciliation": reconciliation},
+            {
+                "props_inserted": props_inserted,
+                "game_odds_inserted": game_odds_inserted,
+                "market_mode": plan.market_mode,
+                "player_markets": list(plan.player_markets),
+                "game_markets": list(plan.game_markets),
+                "estimated_credits": plan.market_count,
+                "reconciliation": reconciliation,
+            },
         )
         return {
             "sync_run_id": sync_run_id,
             "props_inserted": props_inserted,
             "game_odds_inserted": game_odds_inserted,
+            "market_mode": plan.market_mode,
+            "player_markets": list(plan.player_markets),
+            "game_markets": list(plan.game_markets),
+            "estimated_credits": plan.market_count,
+            "warnings": list(plan.warnings),
             "reconciliation": reconciliation,
         }
     except Exception as exc:

@@ -329,6 +329,31 @@ def _grading_result(item: dict[str, Any]) -> dict[str, Any] | None:
     return row_to_dict(row)
 
 
+def _supplemental_offers(item: dict[str, Any]) -> list[dict[str, Any]]:
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT
+                  id, source, provider, bookmaker, prop_type, market_label, line_value,
+                  over_price, under_price, source_updated_at, fetched_at, confidence,
+                  parse_status
+                FROM supplemental_prop_offers
+                WHERE game_id = ?
+                  AND player_id = ?
+                  AND prop_type = ?
+                ORDER BY fetched_at DESC, confidence DESC, id DESC
+                LIMIT 10
+                """,
+                (item.get("game_id"), item.get("player_id"), item.get("prop_type")),
+            ).fetchall()
+        )
+    for row in rows:
+        row["trusted_level"] = "experimental"
+        row["used_for_recommendation"] = False
+    return rows
+
+
 def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, create_events: bool = False) -> dict[str, Any]:
     offers = _current_offers(item)
     best = _best_offer(offers)
@@ -378,6 +403,7 @@ def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, crea
         "latest_offers": offers,
         "movement": movement,
         "clv": clv,
+        "supplemental_offers": _supplemental_offers(item),
         "result": result,
         "recent_events": recent_events,
         "event_count": event_count,

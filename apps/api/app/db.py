@@ -166,6 +166,15 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         _add_column(conn, "player_prop_snapshots", definition)
 
     for definition in (
+        "requests_last INTEGER",
+        "estimated_credits INTEGER",
+        "market_mode TEXT",
+        "market_count INTEGER",
+        "event_count INTEGER",
+    ):
+        _add_column(conn, "source_sync_runs", definition)
+
+    for definition in (
         "raw_response_id INTEGER",
         "sync_run_id INTEGER",
     ):
@@ -393,6 +402,55 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(sync_run_id) REFERENCES source_sync_runs(id),
           UNIQUE(watchlist_item_id, prop_snapshot_id, sync_run_id)
         );
+
+        CREATE TABLE IF NOT EXISTS supplemental_source_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          status TEXT NOT NULL,
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          finished_at TEXT,
+          fetched_events INTEGER NOT NULL DEFAULT 0,
+          fetched_markets INTEGER NOT NULL DEFAULT 0,
+          parsed_offers INTEGER NOT NULL DEFAULT 0,
+          parse_failures INTEGER NOT NULL DEFAULT 0,
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS supplemental_prop_offers (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL,
+          provider TEXT NOT NULL,
+          sport TEXT NOT NULL DEFAULT 'basketball',
+          league TEXT NOT NULL DEFAULT 'WNBA',
+          source_event_id TEXT,
+          source_market_id TEXT,
+          source_selection_id TEXT,
+          game_id INTEGER,
+          player_id INTEGER,
+          player_name TEXT,
+          team_name TEXT,
+          opponent_name TEXT,
+          prop_type TEXT,
+          market_label TEXT,
+          line_value REAL,
+          over_price INTEGER,
+          under_price INTEGER,
+          bookmaker TEXT,
+          source_updated_at TEXT,
+          fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          confidence REAL NOT NULL DEFAULT 0.0,
+          parse_status TEXT NOT NULL DEFAULT 'parsed',
+          raw_ref_id INTEGER,
+          promoted_to_prop_snapshot_id INTEGER,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(game_id) REFERENCES games(id),
+          FOREIGN KEY(player_id) REFERENCES players(id),
+          FOREIGN KEY(raw_ref_id) REFERENCES raw_api_responses(id),
+          FOREIGN KEY(promoted_to_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+        );
         """
     )
 
@@ -444,6 +502,9 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_watchlist_offer_snapshots_item ON watchlist_offer_snapshots(watchlist_item_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_closing_line_snapshots_group ON closing_line_snapshots(game_id, player_id, prop_type, bookmaker);
         CREATE INDEX IF NOT EXISTS idx_closing_line_snapshots_snapshot ON closing_line_snapshots(closing_prop_snapshot_id);
+        CREATE INDEX IF NOT EXISTS idx_supplemental_runs_source ON supplemental_source_runs(source, provider, started_at);
+        CREATE INDEX IF NOT EXISTS idx_supplemental_offers_source ON supplemental_prop_offers(source, provider, fetched_at);
+        CREATE INDEX IF NOT EXISTS idx_supplemental_offers_match ON supplemental_prop_offers(game_id, player_id, prop_type);
         """
     )
     conn.execute(
@@ -470,6 +531,11 @@ CREATE TABLE IF NOT EXISTS source_sync_runs (
   message TEXT,
   requests_used INTEGER DEFAULT 0,
   requests_remaining INTEGER,
+  requests_last INTEGER,
+  estimated_credits INTEGER,
+  market_mode TEXT,
+  market_count INTEGER,
+  event_count INTEGER,
   metadata_json TEXT NOT NULL DEFAULT '{}'
 );
 
@@ -877,6 +943,55 @@ CREATE TABLE IF NOT EXISTS grading_skips (
   FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
   FOREIGN KEY(odds_game_id) REFERENCES games(id),
   FOREIGN KEY(espn_game_id) REFERENCES games(id)
+);
+
+CREATE TABLE IF NOT EXISTS supplemental_source_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  status TEXT NOT NULL,
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT,
+  fetched_events INTEGER NOT NULL DEFAULT 0,
+  fetched_markets INTEGER NOT NULL DEFAULT 0,
+  parsed_offers INTEGER NOT NULL DEFAULT 0,
+  parse_failures INTEGER NOT NULL DEFAULT 0,
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS supplemental_prop_offers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  sport TEXT NOT NULL DEFAULT 'basketball',
+  league TEXT NOT NULL DEFAULT 'WNBA',
+  source_event_id TEXT,
+  source_market_id TEXT,
+  source_selection_id TEXT,
+  game_id INTEGER,
+  player_id INTEGER,
+  player_name TEXT,
+  team_name TEXT,
+  opponent_name TEXT,
+  prop_type TEXT,
+  market_label TEXT,
+  line_value REAL,
+  over_price INTEGER,
+  under_price INTEGER,
+  bookmaker TEXT,
+  source_updated_at TEXT,
+  fetched_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  confidence REAL NOT NULL DEFAULT 0.0,
+  parse_status TEXT NOT NULL DEFAULT 'parsed',
+  raw_ref_id INTEGER,
+  promoted_to_prop_snapshot_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(game_id) REFERENCES games(id),
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(raw_ref_id) REFERENCES raw_api_responses(id),
+  FOREIGN KEY(promoted_to_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
 );
 
 CREATE TABLE IF NOT EXISTS identity_overrides (

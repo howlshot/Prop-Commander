@@ -19,6 +19,11 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `APP_TIMEZONE=America/Chicago`
    - `WNBA_INJURY_REPORT_URL=https://www.wnba.com/wnba-injury-report`
    - `PROP_COMMANDER_DB=data/app.db`
+   - `ODDS_REFRESH_DEFAULT_MODE=major`
+   - `ODDS_INCLUDE_H2H_DEFAULT=false`
+   - `ODDS_MIN_REQUESTS_REMAINING=50`
+   - `ODDS_ALLOW_ALL_MODE=false`
+   - `EXPERIMENTAL_BOVADA_ENABLED=false`
 4. Install dependencies:
 
 ```bash
@@ -68,13 +73,19 @@ curl -X POST http://127.0.0.1:8000/api/ops/daily-prep/run \
 
 Daily Prep reports current-board freshness, sync tagging, identity blockers, availability gaps, injury-report coverage, game-context coverage, ready edges, edges needing review, active watchlist count, the next recommended repair action, and readiness impact after repair runs.
 
-2. Refresh the current board and readiness state:
+2. Estimate and refresh the current board and readiness state:
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board
+curl -X POST http://127.0.0.1:8000/api/odds/estimate-refresh \
+  -H 'Content-Type: application/json' \
+  -d '{"market_mode":"major"}'
+
+curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board \
+  -H 'Content-Type: application/json' \
+  -d '{"market_mode":"major"}'
 ```
 
-This runs the current Odds refresh, checks ESPN stat freshness, reconciles games, attempts injury refresh, and returns current-board readiness metrics. Odds refresh is the critical step; ESPN and injury provider failures return warnings so the board remains usable.
+This runs a quota-aware Odds refresh, checks ESPN stat freshness, reconciles games, attempts injury refresh, and returns current-board readiness metrics. The default mode is `major`, which pulls the nine modelable player-prop markets plus `spreads` and `totals`. Odds refresh is the critical step; ESPN and injury provider failures return warnings so the board remains usable.
 
 3. Verify safe identity matches:
 
@@ -119,10 +130,16 @@ curl -X POST http://127.0.0.1:8000/api/watchlist/watch-ready-edges \
 ```
 
 10. Track movement on Watchlist and refresh as needed.
-11. If you need separate manual steps, refresh Odds data:
+11. If you need separate manual steps, refresh Odds data. Default to `major`; use `all` only with explicit force after reviewing the estimate:
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/refresh/today
+curl -X POST http://127.0.0.1:8000/api/refresh/today \
+  -H 'Content-Type: application/json' \
+  -d '{"market_mode":"major"}'
+
+curl -X POST http://127.0.0.1:8000/api/refresh/today \
+  -H 'Content-Type: application/json' \
+  -d '{"market_mode":"all","force":true}'
 ```
 
 12. Refresh ESPN stat history:
@@ -158,8 +175,11 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `POST /api/ops/repair-current-board-teams`
 - `GET /api/ops/daily-prep`
 - `POST /api/ops/daily-prep/run`
+- `POST /api/odds/estimate-refresh`
 - `POST /api/refresh/today`
 - `POST /api/refresh/game/{game_id}`
+- `GET /api/sources/coverage`
+- `POST /api/sources/bovada/probe`
 - `POST /api/stats/refresh/recent`
 - `POST /api/games/reconcile`
 - `GET /api/games/{game_id}`
@@ -246,6 +266,47 @@ Endpoints:
 Manual statuses default to stale after today’s game when the player is on the current board, otherwise after 24 hours unless `expires_at` or `report_date` is provided. Current-board review writes use `status_scope='game_day'` by default.
 
 Repair endpoints such as bulk safe identity verification, availability inference, and availability mark/clear return a `readiness_impact` block with `before`, `after`, `newly_ready_markets`, and `remaining_blockers`.
+
+## Odds Refresh Modes And Quota
+
+The Odds API quota cost scales by `market count × region count`. Prop Commander uses `regions=us`, so each market requested for each event is roughly one credit. The app now estimates cost before refreshes and defaults to quota-safe major-market ingestion.
+
+Refresh payload:
+
+```json
+{
+  "market_mode": "major",
+  "include_h2h": false,
+  "force": false,
+  "dry_run": false,
+  "custom_markets": []
+}
+```
+
+Modes:
+
+- `major`: points, rebounds, assists, threes, PRA, PR, PA, RA, fantasy, plus `spreads` and `totals`. This is the default.
+- `all`: every supported player prop plus game context. This requires `force=true` unless `ODDS_ALLOW_ALL_MODE=true`.
+- `game_context_only`: only `spreads` and `totals`, with optional `h2h`.
+- `watchlist_only`: active watched prop types only; no-ops when no active watchlist markets exist.
+- `secondary_only`: steals, blocks, stocks, turnovers, field goals, free throws, double-double, and triple-double markets.
+- `custom`: backend/API mode for exact supported market lists.
+
+Use dry runs to avoid spending quota:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board \
+  -H 'Content-Type: application/json' \
+  -d '{"market_mode":"major","dry_run":true}'
+```
+
+Settings and Daily Prep show latest quota used/remaining, last refresh mode, estimated cost for common modes, and warnings when a mode is not quota-safe. Future scheduled jobs should use `major` or `watchlist_only` by default, run `POST /api/odds/estimate-refresh` first, and skip when the remaining quota is below `ODDS_MIN_REQUESTS_REMAINING`.
+
+## Supplemental Sources
+
+The Odds API remains the trusted primary source. Supplemental providers are isolated from `player_prop_snapshots` and do not affect projections, readiness, grading, CLV, or recommendations unless explicitly promoted in a future version.
+
+`GET /api/sources/coverage` reports source coverage and overlap. `POST /api/sources/bovada/probe` is disabled by default through `EXPERIMENTAL_BOVADA_ENABLED=false`. The Bovada provider currently records a safe disabled/no-coverage status rather than scraping. Any future source probe must use public unauthenticated pages or structured endpoints only, must not bypass login/paywall/CAPTCHA/access controls, must avoid stealth/proxy tactics, must rate-limit conservatively, and must store raw responses for audit.
 
 ## Current-Board Readiness
 
