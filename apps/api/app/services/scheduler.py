@@ -18,6 +18,7 @@ from .grading_audit import grading_coverage
 from .injuries import injuries_status, refresh_injuries
 from .model_quality import model_quality_status
 from .model_quality_activation import activate_model_quality
+from .notifications import create_notification, list_notifications
 from .odds_api import estimate_refresh, refresh_today
 from .ops import refresh_current_board
 from .queries import latest_sync
@@ -27,6 +28,9 @@ from .watchlist import list_watchlist_items, refresh_watchlist_items
 
 
 ODDS_JOBS = {"trusted_major_board_refresh", "trusted_game_context_refresh", "trusted_watchlist_refresh", "secondary_markets_refresh"}
+SUPPLEMENTAL_JOBS = {"bovada_source_capture"}
+EXTERNAL_JOBS = ODDS_JOBS | {"bovada_source_capture", "injury_refresh", "stats_refresh"}
+LOCAL_JOBS = {"watchlist_summary_refresh", "closing_line_compute", "grade_final_games", "model_quality_activation"}
 NO_FORCE_JOBS = ODDS_JOBS
 RUNNING_TASK: asyncio.Task[None] | None = None
 STOP_EVENT: asyncio.Event | None = None
@@ -122,6 +126,65 @@ def _run_row(row: dict[str, Any]) -> dict[str, Any]:
     row["warnings"] = _loads(row.pop("warnings_json", None), [])
     row["dry_run"] = bool(row.get("dry_run"))
     return row
+
+
+def _execution_flags(job_name: str, *, dry_run: bool, status: str, summary: dict[str, Any]) -> dict[str, Any]:
+    skipped = status == "skipped"
+    external = job_name in EXTERNAL_JOBS and not dry_run and not skipped
+    trusted = job_name in ODDS_JOBS and not dry_run and not skipped
+    supplemental = job_name in SUPPLEMENTAL_JOBS and not dry_run and not skipped
+    local_mutation = job_name in LOCAL_JOBS and not dry_run and not skipped
+    if job_name == "trusted_watchlist_refresh" and not dry_run and not skipped:
+        local_mutation = True
+    if job_name == "injury_refresh" and not dry_run and not skipped:
+        local_mutation = True
+    if job_name == "stats_refresh" and not dry_run and not skipped:
+        local_mutation = True
+    return {
+        "external_calls_attempted": external,
+        "trusted_odds_calls_attempted": trusted,
+        "supplemental_calls_attempted": supplemental,
+        "db_mutations_performed": local_mutation or bool(summary.get("db_mutations_performed")),
+    }
+
+
+def _quota_actual() -> dict[str, Any]:
+    latest_odds = latest_sync("the_odds_api")
+    return {
+        "requests_used": (latest_odds or {}).get("requests_used"),
+        "requests_remaining": (latest_odds or {}).get("requests_remaining"),
+        "requests_last": (latest_odds or {}).get("requests_last"),
+        "latest_sync_run_id": (latest_odds or {}).get("id"),
+    }
+
+
+def _enrich_summary(job_name: str, status: str, dry_run: bool, summary: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
+    enriched = dict(summary or {})
+    if "quota_estimate" not in enriched and job_name in ODDS_JOBS:
+        planned = enriched.get("planned") or ((enriched.get("steps") or {}).get("odds") or {}).get("planned") or (enriched.get("odds") or {}).get("planned")
+        if planned:
+            enriched["quota_estimate"] = planned
+    enriched["quota_actual"] = _quota_actual()
+    enriched["warnings"] = list(dict.fromkeys([*(enriched.get("warnings") or []), *warnings]))
+    enriched["skipped_jobs"] = enriched.get("skipped_jobs") or ([{"job_name": job_name, "reason": enriched.get("reason") or "skipped"}] if status == "skipped" else [])
+    enriched["next_recommended_action"] = enriched.get("next_recommended_action") or _next_action_for_job(job_name, status, enriched)
+    enriched.update(_execution_flags(job_name, dry_run=dry_run, status=status, summary=enriched))
+    return enriched
+
+
+def _next_action_for_job(job_name: str, status: str, summary: dict[str, Any]) -> str:
+    reason = str(summary.get("reason") or "")
+    if status == "failed":
+        return "Open scheduler run history and inspect the failure details."
+    if reason in {"unknown_quota", "quota_guard"}:
+        return "Check latest Odds API quota or run a dry-run estimate before spending credits."
+    if job_name == "bovada_source_capture" and status in {"warning", "skipped"}:
+        return "Confirm experimental Bovada flags before running supplemental captures."
+    if job_name == "closing_line_compute":
+        return "Review Model Quality CLV coverage after closing proxies are computed."
+    if job_name == "grade_final_games":
+        return "Open Results or Model Quality to inspect new grading coverage."
+    return "Review scheduler status and continue the daily workflow."
 
 
 def seed_scheduler_jobs() -> None:
@@ -294,6 +357,7 @@ def scheduler_status() -> dict[str, Any]:
             "latest_slots": _latest_source_slots(),
             "next_suggested_capture": _next_capture_slot(validation),
         },
+        "notifications": list_notifications(limit=10),
         "freshness": freshness_indicators(),
         "storage": storage_usage(),
         "warnings": [] if get_settings().scheduler_enabled else ["Scheduler background loop is disabled by default."],
@@ -422,10 +486,93 @@ def _insert_run(job_name: str, trigger_type: str, dry_run: bool) -> int:
         )
 
 
-def _finish_run(run_id: int, job_name: str, status: str, started: float, summary: dict[str, Any], warnings: list[str], error: str | None = None) -> dict[str, Any]:
+def _notify_for_run(run_id: int, job_name: str, status: str, dry_run: bool, summary: dict[str, Any], warnings: list[str], error: str | None) -> None:
+    if dry_run and status not in {"failed"}:
+        return
+    reason = str(summary.get("reason") or "")
+    if status == "failed":
+        create_notification(
+            level="error",
+            category="scheduler",
+            title=f"{job_name} failed",
+            message=error or "Scheduler job failed.",
+            source="scheduler",
+            related_job_run_id=run_id,
+            action_label="Open Settings",
+            action_href="/settings",
+            dedupe_key=f"scheduler:failed:{job_name}:{error}",
+        )
+    elif status == "skipped" and reason in {"unknown_quota", "quota_guard"}:
+        create_notification(
+            level="warning",
+            category="quota",
+            title=f"{job_name} skipped",
+            message="Scheduler skipped an Odds job because quota was unknown or unsafe.",
+            source="scheduler",
+            related_job_run_id=run_id,
+            action_label="Open Settings",
+            action_href="/settings",
+            dedupe_key=f"scheduler:quota:{job_name}:{reason}",
+        )
+    elif status == "warning" and warnings:
+        create_notification(
+            level="warning",
+            category="scheduler",
+            title=f"{job_name} warning",
+            message=warnings[0],
+            source="scheduler",
+            related_job_run_id=run_id,
+            action_label="Open Settings",
+            action_href="/settings",
+            dedupe_key=f"scheduler:warning:{job_name}:{warnings[0]}",
+        )
+    elif status == "success" and job_name == "closing_line_compute" and not dry_run:
+        create_notification(
+            level="success",
+            category="model_quality",
+            title="Closing lines computed",
+            message=f"Processed {summary.get('processed', 0)} closing-line groups.",
+            source="scheduler",
+            related_job_run_id=run_id,
+            action_label="Open Model Quality",
+            action_href="/model-quality",
+            dedupe_key=f"scheduler:closing:{summary.get('processed', 0)}",
+            dedupe_minutes=15,
+        )
+    elif status == "success" and job_name == "grade_final_games" and not dry_run and int(summary.get("graded") or 0) > 0:
+        create_notification(
+            level="success",
+            category="model_quality",
+            title="Final games graded",
+            message=f"Graded {summary.get('graded')} prop results.",
+            source="scheduler",
+            related_job_run_id=run_id,
+            action_label="Open Results",
+            action_href="/results",
+            dedupe_key=f"scheduler:graded:{summary.get('graded')}",
+            dedupe_minutes=15,
+        )
+    elif status == "success" and job_name == "model_quality_activation" and not dry_run:
+        clv = (summary.get("clv_readiness") or {}) if isinstance(summary.get("clv_readiness"), dict) else {}
+        if int(clv.get("graded_with_closing") or 0) == 0:
+            create_notification(
+                level="warning",
+                category="model_quality",
+                title="CLV still unavailable",
+                message="Model Quality activation completed, but graded rows with closing-line proxies are still missing.",
+                source="scheduler",
+                related_job_run_id=run_id,
+                action_label="Open Model Quality",
+                action_href="/model-quality",
+                dedupe_key="scheduler:model_quality:clv_unavailable",
+            )
+
+
+def _finish_run(run_id: int, job_name: str, status: str, started: float, summary: dict[str, Any], warnings: list[str], error: str | None = None, dry_run: bool = False) -> dict[str, Any]:
     latest_odds = latest_sync("the_odds_api")
     duration_ms = int((time.perf_counter() - started) * 1000)
     next_run_at = _next_run_at({**(_job(job_name) or {}), "last_run_at": _iso()})
+    summary = _enrich_summary(job_name, status, dry_run, summary, warnings)
     with connect() as conn:
         conn.execute(
             """
@@ -460,6 +607,7 @@ def _finish_run(run_id: int, job_name: str, status: str, started: float, summary
             (status, error, json_dumps(warnings), next_run_at, job_name),
         )
         row = row_to_dict(conn.execute("SELECT * FROM scheduler_job_runs WHERE id = ?", (run_id,)).fetchone()) or {}
+    _notify_for_run(run_id, job_name, status, dry_run, summary, warnings, error)
     return _run_row(row)
 
 
@@ -501,7 +649,7 @@ async def run_scheduler_job(
     run_id = _insert_run(job_name, trigger_type, dry_run)
     started = time.perf_counter()
     if not locked:
-        return _finish_run(run_id, job_name, "skipped", started, {"reason": "already_running"}, ["Job already has an active lock."])
+        return _finish_run(run_id, job_name, "skipped", started, {"reason": "already_running"}, ["Job already has an active lock."], dry_run=dry_run)
     try:
         manual_force = force and trigger_type in {"manual", "daily_cycle"}
         if dry_run and job_name in ODDS_JOBS:
@@ -511,15 +659,15 @@ async def run_scheduler_job(
         else:
             quota_skipped, quota_summary, quota_warnings = _quota_skip(job_name, config, force=manual_force)
         if quota_skipped:
-            return _finish_run(run_id, job_name, "skipped", started, quota_summary, quota_warnings)
+            return _finish_run(run_id, job_name, "skipped", started, quota_summary, quota_warnings, dry_run=dry_run)
         summary = await _execute_job(job_name, config, force=manual_force, dry_run=dry_run)
         warnings = list(dict.fromkeys([*quota_warnings, *(summary.get("warnings") or [])]))
         status = str(summary.get("status") or ("warning" if warnings else "success"))
         if summary.get("ok") is False and status == "success":
             status = "warning"
-        return _finish_run(run_id, job_name, status, started, summary, warnings)
+        return _finish_run(run_id, job_name, status, started, summary, warnings, dry_run=dry_run)
     except Exception as exc:
-        return _finish_run(run_id, job_name, "failed", started, {"error": str(exc)}, [], str(exc))
+        return _finish_run(run_id, job_name, "failed", started, {"error": str(exc)}, [], str(exc), dry_run=dry_run)
     finally:
         _release_lock(job_name, owner)
 
@@ -609,20 +757,43 @@ def _capture_exists_today(cadence_slot: str) -> bool:
 async def run_daily_cycle(
     *,
     dry_run: bool = True,
+    mode: str = "standard",
+    no_paid_calls: bool = False,
     include_trusted_odds: bool = False,
-    include_bovada_capture: bool = False,
+    include_supplemental_sources: bool = False,
+    include_local_jobs: bool = True,
     force: bool = False,
 ) -> dict[str, Any]:
+    no_paid_calls = bool(no_paid_calls or mode == "no_paid_calls")
     steps: list[dict[str, Any]] = []
     warnings: list[str] = []
     repair_steps: dict[str, Any] = {}
-    order = ["stats_refresh"]
-    if include_trusted_odds:
-        order.append("trusted_major_board_refresh")
-    order.extend(["injury_refresh", "trusted_watchlist_refresh"])
-    if include_bovada_capture:
-        order.append("bovada_source_capture")
-    order.extend(["closing_line_compute", "grade_final_games", "model_quality_activation"])
+    skipped_jobs: list[dict[str, Any]] = []
+    planned_jobs = [
+        "stats_refresh",
+        "trusted_major_board_refresh",
+        "injury_refresh",
+        "trusted_watchlist_refresh",
+        "bovada_source_capture",
+        "watchlist_summary_refresh",
+        "closing_line_compute",
+        "grade_final_games",
+        "model_quality_activation",
+    ]
+    order: list[str] = []
+    for job_name in planned_jobs:
+        reason = _daily_cycle_skip_reason(
+            job_name,
+            dry_run=dry_run,
+            no_paid_calls=no_paid_calls,
+            include_trusted_odds=include_trusted_odds,
+            include_supplemental_sources=include_supplemental_sources,
+            include_local_jobs=include_local_jobs,
+        )
+        if reason:
+            skipped_jobs.append({"job_name": job_name, "reason": reason})
+        else:
+            order.append(job_name)
     for job_name in order:
         run = await run_scheduler_job(job_name, trigger_type="daily_cycle", dry_run=dry_run, force=force)
         steps.append({"job_name": job_name, "run": run})
@@ -639,16 +810,87 @@ async def run_daily_cycle(
                 repair_steps["team_repair"] = repair_current_board_teams()
             except Exception as exc:
                 repair_steps["team_repair"] = {"status": "warning", "error": str(exc)}
+                warnings.append(f"Team repair failed: {exc}")
+    external_calls = any(bool((step.get("run", {}).get("summary") or {}).get("external_calls_attempted")) for step in steps)
+    trusted_calls = any(bool((step.get("run", {}).get("summary") or {}).get("trusted_odds_calls_attempted")) for step in steps)
+    supplemental_calls = any(bool((step.get("run", {}).get("summary") or {}).get("supplemental_calls_attempted")) for step in steps)
+    db_mutations = any(bool((step.get("run", {}).get("summary") or {}).get("db_mutations_performed")) for step in steps) or bool(repair_steps)
+    quota_estimates = [
+        (step.get("run", {}).get("summary") or {}).get("quota_estimate")
+        for step in steps
+        if (step.get("run", {}).get("summary") or {}).get("quota_estimate")
+    ]
+    if warnings:
+        create_notification(
+            level="warning",
+            category="scheduler",
+            title="Daily cycle completed with warnings",
+            message=warnings[0],
+            source="scheduler",
+            action_label="Open Settings",
+            action_href="/settings",
+            dedupe_key=f"scheduler:daily_cycle:warning:{warnings[0]}",
+        )
     return {
         "ok": not any((step.get("run") or {}).get("status") == "failed" for step in steps),
         "dry_run": dry_run,
+        "mode": "no_paid_calls" if no_paid_calls else mode,
+        "no_paid_calls": no_paid_calls,
         "include_trusted_odds": include_trusted_odds,
-        "include_bovada_capture": include_bovada_capture,
+        "include_supplemental_sources": include_supplemental_sources,
+        "include_local_jobs": include_local_jobs,
+        "planned_jobs": planned_jobs,
+        "executed_jobs": order,
+        "skipped_jobs": skipped_jobs,
+        "external_calls_attempted": external_calls,
+        "trusted_odds_calls_attempted": trusted_calls,
+        "supplemental_calls_attempted": supplemental_calls,
+        "db_mutations_performed": db_mutations,
+        "quota_estimate": quota_estimates,
+        "quota_actual": _quota_actual(),
         "steps": steps,
         "repair_steps": repair_steps,
         "warnings": list(dict.fromkeys(warnings)),
+        "next_recommended_action": _daily_cycle_next_action(skipped_jobs, warnings),
         "scheduler": scheduler_status(),
     }
+
+
+def _daily_cycle_skip_reason(
+    job_name: str,
+    *,
+    dry_run: bool,
+    no_paid_calls: bool,
+    include_trusted_odds: bool,
+    include_supplemental_sources: bool,
+    include_local_jobs: bool,
+) -> str | None:
+    if job_name in ODDS_JOBS and not include_trusted_odds:
+        return "trusted_odds_excluded"
+    if job_name in ODDS_JOBS and no_paid_calls:
+        return "no_paid_calls"
+    if job_name in SUPPLEMENTAL_JOBS and not include_supplemental_sources:
+        return "supplemental_sources_excluded"
+    if job_name in SUPPLEMENTAL_JOBS and (no_paid_calls or dry_run):
+        return "no_live_supplemental_fetches"
+    if job_name in {"stats_refresh", "injury_refresh"} and no_paid_calls:
+        return "no_external_provider_calls"
+    if job_name in {"stats_refresh", "injury_refresh"} and dry_run:
+        return "dry_run_external_provider"
+    if job_name in LOCAL_JOBS and not include_local_jobs:
+        return "local_jobs_excluded"
+    return None
+
+
+def _daily_cycle_next_action(skipped_jobs: list[dict[str, Any]], warnings: list[str]) -> str:
+    reasons = {str(row.get("reason")) for row in skipped_jobs}
+    if warnings:
+        return "Review scheduler warnings and notifications before running live automation."
+    if "trusted_odds_excluded" in reasons:
+        return "Run a trusted Odds cycle only when you intentionally want to spend API quota."
+    if "no_paid_calls" in reasons:
+        return "No-paid-calls cycle finished; live odds and supplemental sources were intentionally skipped."
+    return "Review scheduler status and continue the daily workflow."
 
 
 async def _scheduler_loop() -> None:

@@ -132,6 +132,42 @@ input {
   @apply mb-3 text-sm font-black uppercase text-white/60;
 }
 
+.compact-heading {
+  @apply mb-3;
+}
+
+.notification-list {
+  @apply grid gap-2;
+}
+
+.notification-item {
+  @apply flex min-w-0 flex-col gap-2 rounded-md border border-white/10 bg-black/20 p-3 sm:flex-row sm:items-start sm:justify-between;
+}
+
+.notification-item strong {
+  @apply block text-sm font-black text-white;
+}
+
+.notification-item span {
+  @apply mt-1 block text-xs text-white/45;
+}
+
+.notification-item p {
+  @apply mt-1 text-sm text-white/65;
+}
+
+.notification-warning {
+  @apply border-command-amber/30;
+}
+
+.notification-error {
+  @apply border-command-pink/40;
+}
+
+.notification-success {
+  @apply border-command-mint/30;
+}
+
 .panel-heading,
 .board-toolbar {
   @apply mb-4 flex flex-wrap items-center gap-2;

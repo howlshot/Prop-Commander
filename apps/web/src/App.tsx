@@ -41,16 +41,19 @@ import type {
   ModelQualityCalibration,
   ModelQualityActivation,
   ModelQualityPerformance,
+  NotificationsData,
   OddsRefreshEstimate,
   OddsRefreshPayload,
   ProbabilityCoverage,
   ProjectionAudit,
   ReconciliationAudit,
+  RetentionPlan,
   ResultsCoverage,
   PropDetail,
   PropRow,
   ResultsData,
   SchedulerStatus,
+  SchedulerDailyCyclePayload,
   SourceCoverage,
   SourceValidation,
   WatchlistData,
@@ -369,6 +372,7 @@ function Dashboard() {
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
   const summary = groupedData?.summary;
   const boardFreshness = scheduler?.freshness?.trusted_board;
+  const schedulerWarning = scheduler?.notifications?.notifications?.find((item) => ["warning", "error"].includes(item.level));
   const nextReadyBlocker = asText(edgesNeedingReview[0]?.readiness?.reasons?.[0], "Clear identity, availability, and game-context blockers to create ready edges.");
 
   return (
@@ -391,6 +395,7 @@ function Dashboard() {
       {watchMessage && <Alert tone={watchMessage.includes("failed") || watchMessage.includes("not") ? "danger" : "warning"} text={watchMessage} />}
       {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
       {boardFreshness && <Alert tone="info" text={`Latest scheduled board refresh: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.started_at)}.`} />}
+      {schedulerWarning && <Alert tone={schedulerWarning.level === "error" ? "danger" : "warning"} text={`${schedulerWarning.title}: ${schedulerWarning.message}`} />}
       {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
       <section className="metric-grid">
@@ -1287,6 +1292,7 @@ function WatchlistPage() {
   if (loading) return <LoadingBlock label="Loading watchlist" />;
   const summary = data?.summary;
   const watchlistFreshness = scheduler?.freshness?.watchlist;
+  const watchlistWarning = scheduler?.notifications?.notifications?.find((item) => ["watchlist", "quota", "scheduler"].includes(item.category) && ["warning", "error"].includes(item.level));
   return (
     <div className="space-y-5">
       <section className="hero-band">
@@ -1303,6 +1309,7 @@ function WatchlistPage() {
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
       {watchlistFreshness && <Alert tone="info" text={`Latest scheduled watchlist refresh: ${asText(watchlistFreshness.status)} at ${fmtDate(watchlistFreshness.started_at)}.`} />}
+      {watchlistWarning && <Alert tone={watchlistWarning.level === "error" ? "danger" : "warning"} text={`${watchlistWarning.title}: ${watchlistWarning.message}`} />}
       <section className="metric-grid">
         <Metric title="Active" value={String(summary?.active ?? 0)} detail="Watched items" icon={Bookmark} />
         <Metric title="Actionable" value={String(summary?.actionable ?? 0)} detail="Ready right now" icon={Sparkles} />
@@ -1574,10 +1581,12 @@ function ModelQualityPage() {
   const closingSummary = closing?.summary ?? {};
   const reconciliationSummary = reconciliation?.summary ?? {};
   const modelFreshness = scheduler?.freshness ?? {};
+  const modelWarning = scheduler?.notifications?.notifications?.find((item) => item.category === "model_quality" && ["warning", "error"].includes(item.level));
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
+      {modelWarning && <Alert tone={modelWarning.level === "error" ? "danger" : "warning"} text={`${modelWarning.title}: ${modelWarning.message}`} />}
       {(modelFreshness.model_quality_activation || modelFreshness.closing_lines || modelFreshness.grading) && (
         <Alert
           tone="info"
@@ -1856,6 +1865,8 @@ function SettingsPage() {
   const [sourceCoverage, setSourceCoverage] = useState<SourceCoverage | null>(null);
   const [sourceValidation, setSourceValidation] = useState<SourceValidation | null>(null);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
+  const [notifications, setNotifications] = useState<NotificationsData | null>(null);
+  const [retention, setRetention] = useState<RetentionPlan | null>(null);
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
@@ -1863,7 +1874,7 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus, nextNotifications, retentionPlan] = await Promise.all([
       api.settings(),
       api.dailyPrep(),
       api.matchingStatus(),
@@ -1873,7 +1884,9 @@ function SettingsPage() {
       api.injuriesReviewQueue(),
       api.sourceCoverage(),
       api.sourceValidation(),
-      api.schedulerStatus()
+      api.schedulerStatus(),
+      api.notifications(),
+      api.retentionPlan()
     ]);
     setData(settings);
     setDailyPrep(prepStatus);
@@ -1885,6 +1898,8 @@ function SettingsPage() {
     setSourceCoverage(sources);
     setSourceValidation(validation);
     setScheduler(schedulerStatus);
+    setNotifications(nextNotifications);
+    setRetention(retentionPlan);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1988,18 +2003,31 @@ function SettingsPage() {
       setError(err instanceof Error ? err.message : "Scheduler update failed");
     }
   }
-  async function runSchedulerDailyCycle(dryRun: boolean) {
+  async function runSchedulerDailyCycle(payload: SchedulerDailyCyclePayload) {
     setRefreshingCurrent(true);
     setError(null);
     try {
-      if (!dryRun && !window.confirm("Run the daily automation cycle now? This can refresh trusted Odds data if selected in the request.")) return;
-      setRefreshResult(await api.runSchedulerDailyCycle({ dry_run: dryRun, include_trusted_odds: !dryRun, include_bovada_capture: false }));
+      const canSpend = payload.include_trusted_odds || payload.include_supplemental_sources || payload.include_bovada_capture;
+      if (!payload.dry_run && canSpend && !window.confirm("Run an automation cycle that can call external sources?")) return;
+      setRefreshResult(await api.runSchedulerDailyCycle(payload));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Scheduler daily cycle failed");
     } finally {
       setRefreshingCurrent(false);
     }
+  }
+  async function readNotification(id: number) {
+    await api.markNotificationRead(id);
+    await load();
+  }
+  async function dismissNotification(id: number) {
+    await api.dismissNotification(id);
+    await load();
+  }
+  async function readAllNotifications() {
+    await api.markAllNotificationsRead();
+    await load();
   }
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
@@ -2060,6 +2088,11 @@ function SettingsPage() {
           onRunJob={runSchedulerJob}
           onToggleJob={toggleSchedulerJob}
           onRunDailyCycle={runSchedulerDailyCycle}
+          notifications={notifications}
+          retention={retention}
+          onReadNotification={readNotification}
+          onDismissNotification={dismissNotification}
+          onReadAllNotifications={readAllNotifications}
         />
       )}
       <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
@@ -2572,17 +2605,28 @@ function SchedulerAutomationSection({
   busy,
   onRunJob,
   onToggleJob,
-  onRunDailyCycle
+  onRunDailyCycle,
+  notifications,
+  retention,
+  onReadNotification,
+  onDismissNotification,
+  onReadAllNotifications
 }: {
   scheduler: SchedulerStatus;
   busy: boolean;
   onRunJob: (jobName: string, dryRun?: boolean) => Promise<void>;
   onToggleJob: (jobName: string, enabled: boolean) => Promise<void>;
-  onRunDailyCycle: (dryRun: boolean) => Promise<void>;
+  onRunDailyCycle: (payload: SchedulerDailyCyclePayload) => Promise<void>;
+  notifications: NotificationsData | null;
+  retention: RetentionPlan | null;
+  onReadNotification: (id: number) => Promise<void>;
+  onDismissNotification: (id: number) => Promise<void>;
+  onReadAllNotifications: () => Promise<void>;
 }) {
   const storageCounts = (scheduler.storage?.counts as Record<string, unknown> | undefined) ?? {};
   const sourceSummary = (scheduler.source_validation?.summary as Record<string, unknown> | undefined) ?? {};
   const freshness = scheduler.freshness ?? {};
+  const retentionRows = retention?.candidates ?? [];
   return (
     <section className="panel automation-panel">
       <div className="panel-heading">
@@ -2601,19 +2645,78 @@ function SchedulerAutomationSection({
         <Stat label="Next capture" value={asText(scheduler.source_validation?.next_suggested_capture, "manual").replace(/_/g, " ")} compact />
       </div>
       <div className="button-row">
-        <button className="primary-button" onClick={() => onRunDailyCycle(true)} disabled={busy}>
+        <button className="primary-button" onClick={() => onRunDailyCycle({ dry_run: true, include_trusted_odds: false, include_supplemental_sources: false, include_local_jobs: true })} disabled={busy}>
           {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
           <span>Daily cycle dry run</span>
         </button>
-        <button className="ghost-button danger-text" onClick={() => onRunDailyCycle(false)} disabled={busy}>
+        <button className="ghost-button" onClick={() => onRunDailyCycle({ dry_run: false, no_paid_calls: true, mode: "no_paid_calls", include_local_jobs: true })} disabled={busy}>
+          <ShieldCheck size={16} />
+          <span>No paid calls cycle</span>
+        </button>
+        <button className="ghost-button danger-text" onClick={() => onRunDailyCycle({ dry_run: false, include_trusted_odds: true, include_supplemental_sources: false, include_local_jobs: true })} disabled={busy}>
           <RefreshCcw size={16} />
-          <span>Run daily cycle now</span>
+          <span>Trusted odds cycle</span>
         </button>
       </div>
       <div className="note">
-        Scheduled jobs are opt-in. Trusted Odds jobs use major, watchlist-only, game-context-only, or secondary-only modes; Bovada remains supplemental and experimental.
+        Dry run records scheduler history only. No paid calls skips The Odds API and live supplemental fetches. Trusted odds cycle may spend quota.
       </div>
       {scheduler.warnings?.length ? <Alert tone="warning" text={scheduler.warnings[0]} /> : null}
+      <div className="layout-grid">
+        <div className="subpanel">
+          <div className="panel-heading compact-heading">
+            <h3>Notification digest</h3>
+            <span className="status-chip">{notifications?.unread_count ?? 0} unread</span>
+            <button className="ghost-button ml-auto" onClick={onReadAllNotifications} disabled={!notifications?.unread_count}>
+              Mark all read
+            </button>
+          </div>
+          <div className="notification-list">
+            {(notifications?.notifications ?? []).slice(0, 6).map((item) => (
+              <div className={`notification-item notification-${item.level}`} key={item.id}>
+                <div>
+                  <strong>{item.title}</strong>
+                  <span>{item.category} · {fmtDate(item.created_at)}</span>
+                  <p>{item.message}</p>
+                </div>
+                <div className="button-row table-actions">
+                  {!item.read && <button className="ghost-button" onClick={() => onReadNotification(item.id)}>Read</button>}
+                  <button className="ghost-button" onClick={() => onDismissNotification(item.id)}>Dismiss</button>
+                </div>
+              </div>
+            ))}
+            {!(notifications?.notifications ?? []).length && <div className="empty-state">No active notifications.</div>}
+          </div>
+        </div>
+        <div className="subpanel">
+          <h3>Retention dry run</h3>
+          <div className="stat-grid readiness-grid">
+            <Stat label="DB size" value={`${fmtNum(Number(retention?.db_size_bytes ?? scheduler.storage?.db_size_bytes ?? 0) / 1024 / 1024, 2)} MB`} compact />
+            <Stat label="Candidate rows" value={String(retentionRows.reduce((sum, row) => sum + asNumber(row.rows_older_than_cutoff), 0))} compact />
+          </div>
+          <div className="mini-table-wrap">
+            <table className="mini-table settings-table">
+              <thead>
+                <tr>
+                  <th>Table</th>
+                  <th>Rows</th>
+                  <th>Cutoff</th>
+                </tr>
+              </thead>
+              <tbody>
+                {retentionRows.map((row) => (
+                  <tr key={asText(row.table)}>
+                    <td>{asText(row.table)}</td>
+                    <td>{asText(row.rows_older_than_cutoff, "0")}</td>
+                    <td>{fmtDate(row.cutoff as string | undefined)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="note">Report only. v0.6.1 does not delete rows.</div>
+        </div>
+      </div>
       <div className="mini-table-wrap">
         <table className="mini-table settings-table">
           <thead>
@@ -2708,6 +2811,9 @@ function SchedulerAutomationSection({
                 <th>Trigger</th>
                 <th>Status</th>
                 <th>Dry</th>
+                <th>External</th>
+                <th>DB</th>
+                <th>Skipped</th>
                 <th>Warnings</th>
                 <th>Quota left</th>
               </tr>
@@ -2720,13 +2826,16 @@ function SchedulerAutomationSection({
                   <td>{run.trigger_type}</td>
                   <td>{run.status}</td>
                   <td>{run.dry_run ? "Yes" : "No"}</td>
+                  <td>{run.summary?.external_calls_attempted ? "Yes" : "No"}</td>
+                  <td>{run.summary?.db_mutations_performed ? "Yes" : "No"}</td>
+                  <td>{Array.isArray(run.summary?.skipped_jobs) ? run.summary.skipped_jobs.length : 0}</td>
                   <td>{run.warnings?.length ?? 0}</td>
                   <td>{run.quota_remaining ?? "-"}</td>
                 </tr>
               ))}
               {!scheduler.recent_runs.length && (
                 <tr>
-                  <td colSpan={7}>No scheduler runs yet.</td>
+                  <td colSpan={10}>No scheduler runs yet.</td>
                 </tr>
               )}
             </tbody>

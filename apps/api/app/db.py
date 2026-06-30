@@ -530,6 +530,26 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           owner TEXT NOT NULL,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS notifications (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          level TEXT NOT NULL,
+          category TEXT NOT NULL,
+          title TEXT NOT NULL,
+          message TEXT NOT NULL,
+          source TEXT,
+          related_job_run_id INTEGER,
+          related_entity_type TEXT,
+          related_entity_id INTEGER,
+          action_label TEXT,
+          action_href TEXT,
+          read_at TEXT,
+          dismissed_at TEXT,
+          dedupe_key TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(related_job_run_id) REFERENCES scheduler_job_runs(id)
+        );
         """
     )
 
@@ -603,6 +623,9 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_scheduler_job_runs_job_time ON scheduler_job_runs(job_name, started_at);
         CREATE INDEX IF NOT EXISTS idx_scheduler_job_runs_status ON scheduler_job_runs(status, started_at);
         CREATE INDEX IF NOT EXISTS idx_scheduler_locks_expiry ON scheduler_locks(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_notifications_visible ON notifications(dismissed_at, created_at);
+        CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(read_at, dismissed_at);
+        CREATE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key, created_at);
         """
     )
     conn.execute(
@@ -1169,6 +1192,26 @@ CREATE TABLE IF NOT EXISTS scheduler_locks (
   expires_at TEXT NOT NULL,
   owner TEXT NOT NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  level TEXT NOT NULL,
+  category TEXT NOT NULL,
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  source TEXT,
+  related_job_run_id INTEGER,
+  related_entity_type TEXT,
+  related_entity_id INTEGER,
+  action_label TEXT,
+  action_href TEXT,
+  read_at TEXT,
+  dismissed_at TEXT,
+  dedupe_key TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(related_job_run_id) REFERENCES scheduler_job_runs(id)
 );
 
 CREATE TABLE IF NOT EXISTS identity_overrides (

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -29,7 +30,17 @@ class SPAStaticFiles(StaticFiles):
             return await super().get_response("index.html", scope)
 
 
-app = FastAPI(title="Prop Commander API", version="0.1.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()
+    start_scheduler_loop()
+    try:
+        yield
+    finally:
+        await stop_scheduler_loop()
+
+
+app = FastAPI(title="Prop Commander API", version="0.1.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,17 +49,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.on_event("startup")
-async def startup() -> None:
-    init_db()
-    start_scheduler_loop()
-
-
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    await stop_scheduler_loop()
 
 
 app.include_router(router, prefix="/api")

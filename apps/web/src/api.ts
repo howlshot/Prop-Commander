@@ -17,14 +17,17 @@ import type {
   ModelQualityPerformance,
   OddsRefreshEstimate,
   OddsRefreshPayload,
+  NotificationsData,
   ProbabilityCoverage,
   ReconciliationAudit,
+  RetentionPlan,
   ResultsCoverage,
   SourceCaptureHistory,
   SourceCapturePayload,
   SourceCoverage,
   SourceValidation,
   SchedulerJobPatch,
+  SchedulerDailyCyclePayload,
   SchedulerRunPayload,
   SchedulerStatus,
   ProjectionAudit,
@@ -85,8 +88,14 @@ export const api = {
   runSchedulerJob: (jobName: string, payload: SchedulerRunPayload = {}) =>
     request<Record<string, unknown>>(`/scheduler/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST", body: JSON.stringify(payload) }),
   schedulerRuns: (limit = 50) => request<{ runs: SchedulerStatus["recent_runs"] }>(`/scheduler/runs?limit=${limit}`),
-  runSchedulerDailyCycle: (payload: { dry_run?: boolean; include_trusted_odds?: boolean; include_bovada_capture?: boolean; force?: boolean } = {}) =>
+  runSchedulerDailyCycle: (payload: SchedulerDailyCyclePayload = {}) =>
     request<Record<string, unknown>>("/scheduler/run-daily-cycle", { method: "POST", body: JSON.stringify(payload) }),
+  notifications: () => request<NotificationsData>("/notifications"),
+  markNotificationRead: (id: number) => request<Record<string, unknown>>(`/notifications/${id}/read`, { method: "POST" }),
+  markAllNotificationsRead: () => request<Record<string, unknown>>("/notifications/read-all", { method: "POST" }),
+  dismissNotification: (id: number) => request<Record<string, unknown>>(`/notifications/${id}/dismiss`, { method: "POST" }),
+  dismissAllNotifications: () => request<Record<string, unknown>>("/notifications/dismiss-all", { method: "POST" }),
+  retentionPlan: () => request<RetentionPlan>("/storage/retention-plan"),
   probeBovada: (payload: BovadaProbePayload = {}) =>
     request<Record<string, unknown>>("/sources/bovada/probe", { method: "POST", body: JSON.stringify(payload) }),
   createGameLink: (payload: { odds_game_id: number; espn_game_id: number; confidence?: number; notes?: string | null; linked_by?: string | null }) =>

@@ -607,6 +607,37 @@ export type SchedulerRun = {
   dry_run: boolean;
 };
 
+export type NotificationItem = {
+  id: number;
+  level: string;
+  category: string;
+  title: string;
+  message: string;
+  source?: string | null;
+  action_label?: string | null;
+  action_href?: string | null;
+  read_at?: string | null;
+  dismissed_at?: string | null;
+  created_at: string;
+  read: boolean;
+  dismissed: boolean;
+};
+
+export type NotificationsData = {
+  unread_count: number;
+  visible_count: number;
+  notifications: NotificationItem[];
+};
+
+export type RetentionPlan = {
+  dry_run: boolean;
+  db_path: string;
+  db_size_bytes: number;
+  params: Record<string, unknown>;
+  candidates: Array<Record<string, unknown>>;
+  warnings: string[];
+};
+
 export type SchedulerStatus = {
   enabled: boolean;
   mode: string;
@@ -617,6 +648,7 @@ export type SchedulerStatus = {
   source_validation: Record<string, unknown>;
   freshness: Record<string, SchedulerRun | null>;
   storage: Record<string, unknown>;
+  notifications?: NotificationsData;
   warnings: string[];
 };
 
@@ -633,6 +665,17 @@ export type SchedulerRunPayload = {
   force?: boolean;
   dry_run?: boolean;
   config_override?: Record<string, unknown>;
+};
+
+export type SchedulerDailyCyclePayload = {
+  dry_run?: boolean;
+  mode?: "standard" | "no_paid_calls" | string;
+  no_paid_calls?: boolean;
+  include_trusted_odds?: boolean;
+  include_supplemental_sources?: boolean;
+  include_bovada_capture?: boolean;
+  include_local_jobs?: boolean;
+  force?: boolean;
 };
 
 export type ModelQualityActivation = {

@@ -6,6 +6,7 @@ from typing import Any
 
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
 from .clv import clv_block
+from .notifications import create_notification
 from .queries import latest_sync, prop_detail, prop_evidence
 
 
@@ -277,6 +278,21 @@ def _insert_event(
                 severity,
                 json_dumps(payload or {}),
             ),
+        )
+    if event_type in {"recommendation_changed", "readiness_changed", "availability_changed", "graded"}:
+        level = "warning" if severity in {"warning", "important"} else "info"
+        create_notification(
+            level=level,
+            category="watchlist",
+            title="Watchlist changed",
+            message=message,
+            source="watchlist",
+            related_entity_type="watchlist_item",
+            related_entity_id=item_id,
+            action_label="Open watchlist",
+            action_href="/watchlist",
+            dedupe_key=f"watchlist:{item_id}:{event_type}:{sync_run_id or 'none'}:{new_value}",
+            dedupe_minutes=120,
         )
 
 

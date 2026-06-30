@@ -4,8 +4,11 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.db import connect, init_db
+from app.main import app
+from app.services.notifications import create_notification, dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
 from app.services.scheduler import (
     _acquire_lock,
     _release_lock,
@@ -16,6 +19,7 @@ from app.services.scheduler import (
     scheduler_status,
     update_scheduler_job,
 )
+from app.services.storage import retention_plan
 
 
 @pytest.fixture()
@@ -106,7 +110,88 @@ def test_update_job_and_run_history(temp_db: Path) -> None:
 
 
 def test_daily_cycle_dry_run_shape(temp_db: Path) -> None:
-    result = asyncio.run(run_daily_cycle(dry_run=True, include_trusted_odds=True, include_bovada_capture=True))
+    result = asyncio.run(run_daily_cycle(dry_run=True, include_trusted_odds=True, include_supplemental_sources=True))
     assert result["dry_run"] is True
-    assert [step["job_name"] for step in result["steps"]][:2] == ["stats_refresh", "trusted_major_board_refresh"]
+    assert result["trusted_odds_calls_attempted"] is False
+    assert result["supplemental_calls_attempted"] is False
+    assert "trusted_major_board_refresh" in result["executed_jobs"]
     assert any(step["job_name"] == "model_quality_activation" for step in result["steps"])
+
+
+def test_daily_cycle_excludes_trusted_odds_when_not_requested(temp_db: Path) -> None:
+    result = asyncio.run(run_daily_cycle(dry_run=True, include_trusted_odds=False, include_supplemental_sources=False))
+    assert not any(job in result["executed_jobs"] for job in {"trusted_major_board_refresh", "trusted_watchlist_refresh", "trusted_game_context_refresh", "secondary_markets_refresh"})
+    skipped = {row["job_name"]: row["reason"] for row in result["skipped_jobs"]}
+    assert skipped["trusted_major_board_refresh"] == "trusted_odds_excluded"
+    assert skipped["trusted_watchlist_refresh"] == "trusted_odds_excluded"
+    assert result["trusted_odds_calls_attempted"] is False
+
+
+def test_daily_cycle_no_paid_calls_allows_local_jobs_only(temp_db: Path) -> None:
+    result = asyncio.run(
+        run_daily_cycle(
+            dry_run=False,
+            no_paid_calls=True,
+            include_trusted_odds=True,
+            include_supplemental_sources=True,
+            include_local_jobs=True,
+        )
+    )
+    assert result["no_paid_calls"] is True
+    assert set(result["executed_jobs"]) == {"watchlist_summary_refresh", "closing_line_compute", "grade_final_games", "model_quality_activation"}
+    assert result["external_calls_attempted"] is False
+    assert result["trusted_odds_calls_attempted"] is False
+    assert result["supplemental_calls_attempted"] is False
+
+
+def test_scheduler_summary_fields_and_quota_notification(temp_db: Path) -> None:
+    result = asyncio.run(run_scheduler_job("trusted_game_context_refresh", trigger_type="scheduled", dry_run=False))
+    assert result["status"] == "skipped"
+    assert result["summary"]["external_calls_attempted"] is False
+    assert result["summary"]["trusted_odds_calls_attempted"] is False
+    assert result["summary"]["quota_actual"]["latest_sync_run_id"] is None
+    notifications = list_notifications()["notifications"]
+    assert any(item["category"] == "quota" and "skipped" in item["title"] for item in notifications)
+
+
+def test_notifications_crud_and_dedupe(temp_db: Path) -> None:
+    first = create_notification(level="warning", category="scheduler", title="Quota", message="Unknown", dedupe_key="quota-test")
+    second = create_notification(level="warning", category="scheduler", title="Quota", message="Unknown", dedupe_key="quota-test")
+    assert first["id"] == second["id"]
+    listed = list_notifications(unread_only=True)
+    assert listed["unread_count"] == 1
+    assert mark_notification_read(first["id"])["read"] is True
+    assert mark_all_read()["updated"] == 0
+    assert dismiss_notification(first["id"])["dismissed"] is True
+    assert dismiss_all()["updated"] == 0
+
+
+def test_retention_plan_is_report_only(temp_db: Path) -> None:
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO raw_api_responses(source, endpoint, request_url_redacted, response_body, ingested_at)
+            VALUES ('test', 'fixture', 'http://example.test', '{}', '2020-01-01T00:00:00Z')
+            """
+        )
+    plan = retention_plan(keep_raw_days=1, keep_supplemental_days=1, keep_scheduler_runs_days=1)
+    assert plan["dry_run"] is True
+    raw = next(row for row in plan["candidates"] if row["table"] == "raw_api_responses")
+    assert raw["rows_older_than_cutoff"] == 1
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM raw_api_responses").fetchone()[0] == 1
+
+
+def test_lifespan_initializes_db_and_scheduler_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROP_COMMANDER_DB", str(tmp_path / "lifespan.db"))
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    with TestClient(app) as client:
+        assert client.get("/api/health").status_code == 200
+        status = client.get("/api/scheduler/status").json()
+        assert status["enabled"] is False
+        assert len(status["jobs"]) >= 11
+        notifications = client.get("/api/notifications").json()
+        assert notifications["unread_count"] == 0
+        assert client.post("/api/notifications/read-all").json()["updated"] == 0
+        retention = client.get("/api/storage/retention-plan").json()
+        assert retention["dry_run"] is True

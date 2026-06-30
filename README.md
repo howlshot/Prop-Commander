@@ -365,7 +365,7 @@ Settings shows seven-day captures, events with player props, offers parsed, trus
 
 ## Scheduled Refresh And Capture Automation
 
-v0.6 adds an opt-in local scheduler. It is disabled by default and only runs while the FastAPI backend is running. It does not install an OS daemon, keep a laptop awake, send notifications, or automate Cloudflare. Manual job runs work even when the background loop is disabled.
+v0.6 adds an opt-in local scheduler. v0.6.1 hardens scheduler safety and adds an in-app notification digest. The scheduler is disabled by default and only runs while the FastAPI backend is running. It does not install an OS daemon, keep a laptop awake, send external push notifications, or automate Cloudflare. Manual job runs work even when the background loop is disabled. FastAPI startup/shutdown uses lifespan to initialize SQLite and start/stop the scheduler cleanly.
 
 Scheduler status and controls:
 
@@ -384,7 +384,15 @@ curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/trusted_major_board_refres
 
 curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
   -H 'Content-Type: application/json' \
-  -d '{"dry_run":true,"include_trusted_odds":false,"include_bovada_capture":false}'
+  -d '{"dry_run":true,"include_trusted_odds":false,"include_supplemental_sources":false,"include_local_jobs":true}'
+```
+
+Run local-only automation with no paid or live source calls:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":false,"mode":"no_paid_calls","no_paid_calls":true,"include_local_jobs":true}'
 ```
 
 Enable or configure a job:
@@ -412,6 +420,9 @@ Available jobs:
 Scheduler quota policy:
 
 - Scheduled trusted Odds jobs never use `all` mode.
+- `include_trusted_odds=false` excludes all The Odds API jobs, including watchlist-only and game-context refreshes.
+- `include_supplemental_sources=false` excludes Bovada/source captures.
+- `no_paid_calls=true` excludes The Odds API and live supplemental fetches while allowing local DB-only jobs.
 - `trusted_major_board_refresh` uses `major`.
 - `trusted_watchlist_refresh` uses `watchlist_only`.
 - `trusted_game_context_refresh` uses `game_context_only`.
@@ -419,6 +430,8 @@ Scheduler quota policy:
 - Conservative mode skips scheduled Odds jobs when latest quota is unknown or below guardrails.
 - `force=true` is for explicit manual runs and is logged.
 - Dry runs do not call paid Odds endpoints.
+
+Every scheduler run and daily cycle reports whether external calls, trusted Odds calls, supplemental calls, or DB mutations were attempted. Run summaries also include skipped jobs, quota estimates, latest quota fields, warnings, and next recommended action.
 
 Bovada scheduler policy:
 
@@ -428,6 +441,29 @@ Bovada scheduler policy:
 - Bovada never mutates `player_prop_snapshots`, projections, labels, readiness, grading, CLV, or Model Quality truth.
 
 Recommended capture cadence remains morning, midday, pre-tip, and final pre-tip. Recommended Odds cadence is sparse major refreshes, watchlist-only refreshes once you have active watches, game-context-only refreshes for spread/total updates, and manual/rare secondary-only refreshes.
+
+### Notification Digest
+
+Notifications are local in-app records only. There are no external push notifications. Scheduler failures, quota skips, daily-cycle warnings, source-capture warnings, closing-line/grading/model-quality highlights, and selected stale-state warnings can create notifications with dedupe to avoid repeated noise.
+
+```bash
+curl http://127.0.0.1:8000/api/notifications
+curl -X POST http://127.0.0.1:8000/api/notifications/read-all
+curl -X POST http://127.0.0.1:8000/api/notifications/{id}/read
+curl -X POST http://127.0.0.1:8000/api/notifications/{id}/dismiss
+```
+
+Settings shows unread count, recent notifications, mark-read, dismiss, and mark-all-read controls. Dashboard, Watchlist, and Model Quality surface compact scheduler/notification warnings when relevant.
+
+### Storage Retention Dry Run
+
+v0.6.1 adds report-only storage retention planning. It does not delete rows.
+
+```bash
+curl 'http://127.0.0.1:8000/api/storage/retention-plan?keep_raw_days=14&keep_supplemental_days=30&keep_scheduler_runs_days=30'
+```
+
+The report includes candidate row counts and rough storage estimates for raw API responses, supplemental offers, source coverage snapshots, and scheduler job runs.
 
 ## Current-Board Readiness
 
@@ -578,5 +614,7 @@ pnpm build
 - Closing-line and CLV analytics depend on refresh frequency and overlap between watched/graded rows and stored closing proxies.
 - Calibration remains directional until probability coverage is high and buckets have enough graded rows.
 - The local scheduler only runs while the backend process is running and does not keep the machine awake.
-- No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, push notifications, or real Codex-login analyst bridge replacement yet.
+- No-paid-calls mode does not refresh live odds or live supplemental source data.
+- Retention is report-only; there is no destructive cleanup endpoint.
+- No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, external push notifications, or real Codex-login analyst bridge replacement yet.
 - The app is private tooling and does not place bets.

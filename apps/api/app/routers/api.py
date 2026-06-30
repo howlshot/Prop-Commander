@@ -45,6 +45,7 @@ from ..services.projections import distribution_stub, project_prop
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import calibration, clv_readiness, model_quality_status, performance, probability_coverage
 from ..services.model_quality_activation import activate_model_quality
+from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
 from ..services.source_validation import capture_history, capture_sources, source_validation
@@ -56,6 +57,7 @@ from ..services.scheduler import (
     scheduler_status,
     update_scheduler_job,
 )
+from ..services.storage import retention_plan
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
 from ..services.odds_providers import BovadaExperimentalProvider
@@ -203,8 +205,12 @@ class SchedulerJobRunIn(BaseModel):
 
 class SchedulerDailyCycleIn(BaseModel):
     dry_run: bool = True
+    mode: str | None = None
+    no_paid_calls: bool = False
     include_trusted_odds: bool = False
+    include_supplemental_sources: bool | None = None
     include_bovada_capture: bool = False
+    include_local_jobs: bool = True
     force: bool = False
 
 
@@ -384,9 +390,61 @@ async def post_scheduler_daily_cycle(payload: SchedulerDailyCycleIn | None = Non
     payload = payload or SchedulerDailyCycleIn()
     return await run_daily_cycle(
         dry_run=payload.dry_run,
+        mode=payload.mode or "standard",
+        no_paid_calls=payload.no_paid_calls,
         include_trusted_odds=payload.include_trusted_odds,
-        include_bovada_capture=payload.include_bovada_capture,
+        include_supplemental_sources=payload.include_supplemental_sources if payload.include_supplemental_sources is not None else payload.include_bovada_capture,
+        include_local_jobs=payload.include_local_jobs,
         force=payload.force,
+    )
+
+
+@router.get("/notifications")
+async def get_notifications(
+    unread_only: bool = Query(False),
+    category: str | None = Query(None),
+    level: str | None = Query(None),
+    limit: int = Query(50),
+) -> dict[str, Any]:
+    return list_notifications(unread_only=unread_only, category=category, level=level, limit=limit)
+
+
+@router.post("/notifications/{notification_id}/read")
+async def post_notification_read(notification_id: int) -> dict[str, Any]:
+    notification = mark_notification_read(notification_id)
+    if not notification:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"notification": notification}
+
+
+@router.post("/notifications/read-all")
+async def post_notifications_read_all() -> dict[str, Any]:
+    return mark_all_read()
+
+
+@router.post("/notifications/{notification_id}/dismiss")
+async def post_notification_dismiss(notification_id: int) -> dict[str, Any]:
+    notification = dismiss_notification(notification_id)
+    if not notification:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"notification": notification}
+
+
+@router.post("/notifications/dismiss-all")
+async def post_notifications_dismiss_all() -> dict[str, Any]:
+    return dismiss_all()
+
+
+@router.get("/storage/retention-plan")
+async def get_storage_retention_plan(
+    keep_raw_days: int = Query(14),
+    keep_supplemental_days: int = Query(30),
+    keep_scheduler_runs_days: int = Query(30),
+) -> dict[str, Any]:
+    return retention_plan(
+        keep_raw_days=keep_raw_days,
+        keep_supplemental_days=keep_supplemental_days,
+        keep_scheduler_runs_days=keep_scheduler_runs_days,
     )
 
 
