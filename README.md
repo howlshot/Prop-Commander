@@ -28,6 +28,13 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `BOVADA_REQUEST_TIMEOUT_SECONDS=15`
    - `BOVADA_MAX_EVENTS_PER_PROBE=12`
    - `BOVADA_MIN_SECONDS_BETWEEN_REQUESTS=2`
+   - `SCHEDULER_ENABLED=false`
+   - `SCHEDULER_MODE=conservative`
+   - `SCHEDULER_TIMEZONE=America/Chicago`
+   - `SCHEDULER_RUN_ON_STARTUP=false`
+   - `SCHEDULER_MIN_ODDS_REQUESTS_REMAINING=50`
+   - `SCHEDULER_DAILY_ODDS_REQUEST_BUDGET=` optional
+   - `SCHEDULER_ENABLE_BOVADA_CAPTURES=false`
 4. Install dependencies:
 
 ```bash
@@ -354,7 +361,73 @@ curl http://127.0.0.1:8000/api/sources/validation
 curl http://127.0.0.1:8000/api/sources/capture-history
 ```
 
-Settings shows seven-day captures, events with player props, offers parsed, trusted overlap, matched-player rate, current recommendation, and capture history. Recommendations are conservative: Bovada cannot become a promotion candidate until at least three capture days and meaningful trusted overlap exist. There is no scheduler in v0.5.5; captures are manual buttons/API calls.
+Settings shows seven-day captures, events with player props, offers parsed, trusted overlap, matched-player rate, current recommendation, and capture history. Recommendations are conservative: Bovada cannot become a promotion candidate until at least three capture days and meaningful trusted overlap exist.
+
+## Scheduled Refresh And Capture Automation
+
+v0.6 adds an opt-in local scheduler. It is disabled by default and only runs while the FastAPI backend is running. It does not install an OS daemon, keep a laptop awake, send notifications, or automate Cloudflare. Manual job runs work even when the background loop is disabled.
+
+Scheduler status and controls:
+
+```bash
+curl http://127.0.0.1:8000/api/scheduler/status
+curl http://127.0.0.1:8000/api/scheduler/jobs
+curl http://127.0.0.1:8000/api/scheduler/runs
+```
+
+Run a safe dry run:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/trusted_major_board_refresh/run \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true}'
+
+curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true,"include_trusted_odds":false,"include_bovada_capture":false}'
+```
+
+Enable or configure a job:
+
+```bash
+curl -X PATCH http://127.0.0.1:8000/api/scheduler/jobs/watchlist_summary_refresh \
+  -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"schedule_type":"interval","interval_minutes":60}'
+```
+
+Available jobs:
+
+- `trusted_major_board_refresh`: The Odds API major props plus spreads/totals.
+- `trusted_game_context_refresh`: spreads/totals only.
+- `trusted_watchlist_refresh`: active watchlist markets only, then watchlist movement refresh.
+- `secondary_markets_refresh`: secondary/noisy prop markets only.
+- `bovada_source_capture`: experimental supplemental Bovada capture only.
+- `injury_refresh`: injury report refresh, optionally safe inference.
+- `stats_refresh`: ESPN recent player logs.
+- `watchlist_summary_refresh`: recompute watchlist summaries/events from stored data.
+- `closing_line_compute`: idempotent closing-line proxy computation.
+- `grade_final_games`: grade final games.
+- `model_quality_activation`: update Model Quality analytics without refreshing board by default.
+
+Scheduler quota policy:
+
+- Scheduled trusted Odds jobs never use `all` mode.
+- `trusted_major_board_refresh` uses `major`.
+- `trusted_watchlist_refresh` uses `watchlist_only`.
+- `trusted_game_context_refresh` uses `game_context_only`.
+- `secondary_markets_refresh` is opt-in and should be used sparingly.
+- Conservative mode skips scheduled Odds jobs when latest quota is unknown or below guardrails.
+- `force=true` is for explicit manual runs and is logged.
+- Dry runs do not call paid Odds endpoints.
+
+Bovada scheduler policy:
+
+- Bovada remains supplemental and experimental.
+- Scheduled live Bovada captures require both `EXPERIMENTAL_BOVADA_ENABLED=true` and `SCHEDULER_ENABLE_BOVADA_CAPTURES=true`.
+- Captures write raw/supplemental/source-validation rows only.
+- Bovada never mutates `player_prop_snapshots`, projections, labels, readiness, grading, CLV, or Model Quality truth.
+
+Recommended capture cadence remains morning, midday, pre-tip, and final pre-tip. Recommended Odds cadence is sparse major refreshes, watchlist-only refreshes once you have active watches, game-context-only refreshes for spread/total updates, and manual/rare secondary-only refreshes.
 
 ## Current-Board Readiness
 
@@ -398,7 +471,7 @@ Watchlist movement compares the original watched state to the current latest boa
 - Same-book movement is tracked separately from best-market movement.
 - Recommendation, confidence, readiness, availability, book changes, disappeared offers, and grading results are stored as watchlist events.
 
-There is no scheduler or push notification system yet. Use Watchlist's Refresh Board + Watchlist button to run the current-board refresh and then recompute watchlist movement summaries.
+The v0.6 scheduler can run trusted watchlist-market refreshes and watchlist summary refreshes while the backend is running. There is still no push notification system; use the Watchlist page or Settings Automation panel to inspect freshness and movement.
 
 Ready Edge actions can watch selected ready grouped markets or all ready grouped markets. Duplicate active watches are skipped by the same group/side/book rules as normal Watchlist creation.
 
@@ -501,8 +574,9 @@ pnpm build
 - WNBA injury parsing is best effort; manual availability entry is the reliable fallback.
 - Opponent context is team-level from ESPN logs only.
 - Game spread/total context only appears when stored game odds snapshots include those markets.
-- Watchlist movement uses stored Odds sync snapshots; no paid historical odds feed or background scheduler is included yet.
+- Watchlist movement uses stored Odds sync snapshots; no paid historical odds feed is included.
 - Closing-line and CLV analytics depend on refresh frequency and overlap between watched/graded rows and stored closing proxies.
 - Calibration remains directional until probability coverage is high and buckets have enough graded rows.
-- No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, or real Codex-login analyst bridge replacement yet.
+- The local scheduler only runs while the backend process is running and does not keep the machine awake.
+- No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, push notifications, or real Codex-login analyst bridge replacement yet.
 - The app is private tooling and does not place bets.

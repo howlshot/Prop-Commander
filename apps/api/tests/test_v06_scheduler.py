@@ -1,0 +1,112 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+
+from app.db import connect, init_db
+from app.services.scheduler import (
+    _acquire_lock,
+    _release_lock,
+    list_scheduler_jobs,
+    list_scheduler_runs,
+    run_daily_cycle,
+    run_scheduler_job,
+    scheduler_status,
+    update_scheduler_job,
+)
+
+
+@pytest.fixture()
+def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    db_path = tmp_path / "prop_commander_v06.db"
+    monkeypatch.setenv("PROP_COMMANDER_DB", str(db_path))
+    monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("SCHEDULER_MODE", "conservative")
+    monkeypatch.setenv("SCHEDULER_ENABLE_BOVADA_CAPTURES", "false")
+    monkeypatch.setenv("ODDS_REFRESH_DEFAULT_MODE", "major")
+    monkeypatch.setenv("ODDS_INCLUDE_H2H_DEFAULT", "false")
+    init_db()
+    return db_path
+
+
+def test_scheduler_schema_and_defaults(temp_db: Path) -> None:
+    status = scheduler_status()
+    assert status["enabled"] is False
+    assert status["mode"] == "conservative"
+    assert any("disabled" in warning for warning in status["warnings"])
+    jobs = list_scheduler_jobs()["jobs"]
+    assert {job["job_name"] for job in jobs} >= {
+        "trusted_major_board_refresh",
+        "trusted_watchlist_refresh",
+        "bovada_source_capture",
+        "model_quality_activation",
+    }
+    assert all(job["enabled"] is False for job in jobs)
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM scheduler_jobs").fetchone()[0] >= 11
+
+
+def test_manual_dry_run_logs_without_domain_mutation(temp_db: Path) -> None:
+    result = asyncio.run(run_scheduler_job("trusted_major_board_refresh", dry_run=True))
+    assert result["status"] in {"dry_run", "warning", "success"}
+    assert result["dry_run"] is True
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM player_prop_snapshots").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM scheduler_job_runs WHERE dry_run = 1").fetchone()[0] == 1
+
+
+def test_quota_unknown_skips_live_scheduled_odds_job(temp_db: Path) -> None:
+    result = asyncio.run(run_scheduler_job("trusted_game_context_refresh", trigger_type="scheduled", dry_run=False))
+    assert result["status"] == "skipped"
+    assert result["summary"]["reason"] == "unknown_quota"
+
+
+def test_scheduler_lock_prevents_overlap(temp_db: Path) -> None:
+    locked, owner = _acquire_lock("trusted_major_board_refresh")
+    assert locked is True
+    try:
+        result = asyncio.run(run_scheduler_job("trusted_major_board_refresh", dry_run=True))
+        assert result["status"] == "skipped"
+        assert result["summary"]["reason"] == "already_running"
+    finally:
+        _release_lock("trusted_major_board_refresh", owner)
+
+
+def test_scheduler_never_honors_all_mode_override(temp_db: Path) -> None:
+    result = asyncio.run(
+        run_scheduler_job(
+            "trusted_major_board_refresh",
+            dry_run=True,
+            config_override={"market_mode": "all", "include_h2h": True},
+        )
+    )
+    planned = result["summary"]["steps"]["odds"]["planned"]
+    assert planned["market_mode"] == "major"
+
+
+def test_bovada_capture_dry_run_works_when_scheduled_live_capture_disabled(temp_db: Path) -> None:
+    result = asyncio.run(run_scheduler_job("bovada_source_capture", dry_run=True))
+    assert result["status"] in {"success", "warning", "disabled"}
+    assert result["summary"]["dry_run"] is True
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM source_coverage_snapshots").fetchone()[0] == 0
+
+
+def test_update_job_and_run_history(temp_db: Path) -> None:
+    updated = update_scheduler_job("watchlist_summary_refresh", {"enabled": True, "schedule_type": "interval", "interval_minutes": 30})
+    assert updated["enabled"] is True
+    assert updated["schedule_type"] == "interval"
+    assert updated["next_run_at"]
+    asyncio.run(run_scheduler_job("watchlist_summary_refresh", dry_run=True))
+    runs = list_scheduler_runs(job_name="watchlist_summary_refresh")["runs"]
+    assert runs
+    assert runs[0]["job_name"] == "watchlist_summary_refresh"
+
+
+def test_daily_cycle_dry_run_shape(temp_db: Path) -> None:
+    result = asyncio.run(run_daily_cycle(dry_run=True, include_trusted_odds=True, include_bovada_capture=True))
+    assert result["dry_run"] is True
+    assert [step["job_name"] for step in result["steps"]][:2] == ["stats_refresh", "trusted_major_board_refresh"]
+    assert any(step["job_name"] == "model_quality_activation" for step in result["steps"])

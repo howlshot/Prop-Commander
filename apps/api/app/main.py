@@ -12,6 +12,7 @@ from starlette.types import Scope
 
 from .db import init_db
 from .routers.api import router
+from .services.scheduler import start_scheduler_loop, stop_scheduler_loop
 
 
 class SPAStaticFiles(StaticFiles):
@@ -40,8 +41,14 @@ app.add_middleware(
 
 
 @app.on_event("startup")
-def startup() -> None:
+async def startup() -> None:
     init_db()
+    start_scheduler_loop()
+
+
+@app.on_event("shutdown")
+async def shutdown() -> None:
+    await stop_scheduler_loop()
 
 
 app.include_router(router, prefix="/api")

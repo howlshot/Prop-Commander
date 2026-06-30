@@ -24,6 +24,9 @@ import type {
   SourceCapturePayload,
   SourceCoverage,
   SourceValidation,
+  SchedulerJobPatch,
+  SchedulerRunPayload,
+  SchedulerStatus,
   ProjectionAudit,
   PropDetail,
   ResultsData,
@@ -75,6 +78,15 @@ export const api = {
   sourceCaptureHistory: () => request<SourceCaptureHistory>("/sources/capture-history"),
   sourceCapture: (payload: SourceCapturePayload = {}) =>
     request<Record<string, unknown>>("/sources/capture", { method: "POST", body: JSON.stringify(payload) }),
+  schedulerStatus: () => request<SchedulerStatus>("/scheduler/status"),
+  schedulerJobs: () => request<{ jobs: SchedulerStatus["jobs"] }>("/scheduler/jobs"),
+  updateSchedulerJob: (jobName: string, payload: SchedulerJobPatch) =>
+    request<Record<string, unknown>>(`/scheduler/jobs/${encodeURIComponent(jobName)}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  runSchedulerJob: (jobName: string, payload: SchedulerRunPayload = {}) =>
+    request<Record<string, unknown>>(`/scheduler/jobs/${encodeURIComponent(jobName)}/run`, { method: "POST", body: JSON.stringify(payload) }),
+  schedulerRuns: (limit = 50) => request<{ runs: SchedulerStatus["recent_runs"] }>(`/scheduler/runs?limit=${limit}`),
+  runSchedulerDailyCycle: (payload: { dry_run?: boolean; include_trusted_odds?: boolean; include_bovada_capture?: boolean; force?: boolean } = {}) =>
+    request<Record<string, unknown>>("/scheduler/run-daily-cycle", { method: "POST", body: JSON.stringify(payload) }),
   probeBovada: (payload: BovadaProbePayload = {}) =>
     request<Record<string, unknown>>("/sources/bovada/probe", { method: "POST", body: JSON.stringify(payload) }),
   createGameLink: (payload: { odds_game_id: number; espn_game_id: number; confidence?: number; notes?: string | null; linked_by?: string | null }) =>

@@ -572,6 +572,69 @@ export type SourceCaptureHistory = {
   snapshots: Array<Record<string, unknown>>;
 };
 
+export type SchedulerJob = {
+  id: number;
+  job_name: string;
+  label: string;
+  description?: string | null;
+  enabled: boolean;
+  schedule_type: string;
+  interval_minutes?: number | null;
+  run_window_start?: string | null;
+  run_window_end?: string | null;
+  timezone: string;
+  config: Record<string, unknown>;
+  last_run_at?: string | null;
+  next_run_at?: string | null;
+  last_status?: string | null;
+  last_error?: string | null;
+  last_warnings: string[];
+};
+
+export type SchedulerRun = {
+  id: number;
+  job_name: string;
+  trigger_type: string;
+  status: string;
+  started_at: string;
+  finished_at?: string | null;
+  duration_ms?: number | null;
+  summary: Record<string, unknown>;
+  warnings: string[];
+  error_message?: string | null;
+  quota_used?: number | null;
+  quota_remaining?: number | null;
+  dry_run: boolean;
+};
+
+export type SchedulerStatus = {
+  enabled: boolean;
+  mode: string;
+  timezone: string;
+  jobs: SchedulerJob[];
+  recent_runs: SchedulerRun[];
+  quota: Record<string, unknown>;
+  source_validation: Record<string, unknown>;
+  freshness: Record<string, SchedulerRun | null>;
+  storage: Record<string, unknown>;
+  warnings: string[];
+};
+
+export type SchedulerJobPatch = {
+  enabled?: boolean;
+  schedule_type?: "manual" | "interval" | "daily_slots" | string;
+  interval_minutes?: number | null;
+  run_window_start?: string | null;
+  run_window_end?: string | null;
+  config?: Record<string, unknown>;
+};
+
+export type SchedulerRunPayload = {
+  force?: boolean;
+  dry_run?: boolean;
+  config_override?: Record<string, unknown>;
+};
+
 export type ModelQualityActivation = {
   ok: boolean;
   steps: Array<Record<string, unknown>>;

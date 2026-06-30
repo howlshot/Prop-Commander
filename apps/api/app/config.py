@@ -48,6 +48,13 @@ class Settings:
     bovada_request_timeout_seconds: int
     bovada_max_events_per_probe: int
     bovada_min_seconds_between_requests: float
+    scheduler_enabled: bool
+    scheduler_mode: str
+    scheduler_timezone: str
+    scheduler_run_on_startup: bool
+    scheduler_min_odds_requests_remaining: int
+    scheduler_daily_odds_request_budget: int | None
+    scheduler_enable_bovada_captures: bool
     db_path: Path
     codex_bridge_url: str
     injury_report_url: str
@@ -64,6 +71,7 @@ def get_settings() -> Settings:
     if not db_path.is_absolute():
         db_path = ROOT / db_path
     daily_budget = os.getenv("ODDS_DAILY_CREDIT_BUDGET")
+    scheduler_budget = os.getenv("SCHEDULER_DAILY_ODDS_REQUEST_BUDGET")
     return Settings(
         odds_api_key=os.getenv("ODDS_API_KEY", ""),
         odds_api_base_url=os.getenv("ODDS_API_BASE_URL", "https://api.the-odds-api.com").rstrip("/"),
@@ -78,6 +86,13 @@ def get_settings() -> Settings:
         bovada_request_timeout_seconds=int(os.getenv("BOVADA_REQUEST_TIMEOUT_SECONDS", "15") or "15"),
         bovada_max_events_per_probe=int(os.getenv("BOVADA_MAX_EVENTS_PER_PROBE", "12") or "12"),
         bovada_min_seconds_between_requests=float(os.getenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "2") or "2"),
+        scheduler_enabled=os.getenv("SCHEDULER_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
+        scheduler_mode=os.getenv("SCHEDULER_MODE", "conservative"),
+        scheduler_timezone=os.getenv("SCHEDULER_TIMEZONE", "America/Chicago"),
+        scheduler_run_on_startup=os.getenv("SCHEDULER_RUN_ON_STARTUP", "false").lower() in {"1", "true", "yes", "on"},
+        scheduler_min_odds_requests_remaining=int(os.getenv("SCHEDULER_MIN_ODDS_REQUESTS_REMAINING", "50") or "50"),
+        scheduler_daily_odds_request_budget=int(scheduler_budget) if scheduler_budget and scheduler_budget.isdigit() else None,
+        scheduler_enable_bovada_captures=os.getenv("SCHEDULER_ENABLE_BOVADA_CAPTURES", "false").lower() in {"1", "true", "yes", "on"},
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),

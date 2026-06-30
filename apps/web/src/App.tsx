@@ -50,6 +50,7 @@ import type {
   PropDetail,
   PropRow,
   ResultsData,
+  SchedulerStatus,
   SourceCoverage,
   SourceValidation,
   WatchlistData,
@@ -192,17 +193,20 @@ function Dashboard() {
   const [watchedKeys, setWatchedKeys] = useState<Set<string>>(new Set());
   const [watchMessage, setWatchMessage] = useState<string | null>(null);
   const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     setFallbackMessage(null);
     try {
-      const [grouped, watchlist] = await Promise.all([
+      const [grouped, watchlist, schedulerStatus] = await Promise.all([
         api.dashboardGrouped(includeSecondary),
-        api.watchlist().catch(() => null)
+        api.watchlist().catch(() => null),
+        api.schedulerStatus().catch(() => null)
       ]);
       setGroupedData(grouped);
       setRawData(null);
+      setScheduler(schedulerStatus);
       if (watchlist) {
         setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
       }
@@ -364,6 +368,7 @@ function Dashboard() {
 
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
   const summary = groupedData?.summary;
+  const boardFreshness = scheduler?.freshness?.trusted_board;
   const nextReadyBlocker = asText(edgesNeedingReview[0]?.readiness?.reasons?.[0], "Clear identity, availability, and game-context blockers to create ready edges.");
 
   return (
@@ -385,6 +390,7 @@ function Dashboard() {
       {error && <Alert tone="danger" text={error} />}
       {watchMessage && <Alert tone={watchMessage.includes("failed") || watchMessage.includes("not") ? "danger" : "warning"} text={watchMessage} />}
       {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
+      {boardFreshness && <Alert tone="info" text={`Latest scheduled board refresh: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.started_at)}.`} />}
       {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
       <section className="metric-grid">
@@ -1219,13 +1225,16 @@ function PlayerPage() {
 function WatchlistPage() {
   const [data, setData] = useState<WatchlistData | null>(null);
   const [history, setHistory] = useState<WatchlistHistory | null>(null);
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    setData(await api.watchlist());
+    const [watchlist, schedulerStatus] = await Promise.all([api.watchlist(), api.schedulerStatus().catch(() => null)]);
+    setData(watchlist);
+    setScheduler(schedulerStatus);
   }, []);
 
   useEffect(() => {
@@ -1277,6 +1286,7 @@ function WatchlistPage() {
 
   if (loading) return <LoadingBlock label="Loading watchlist" />;
   const summary = data?.summary;
+  const watchlistFreshness = scheduler?.freshness?.watchlist;
   return (
     <div className="space-y-5">
       <section className="hero-band">
@@ -1292,6 +1302,7 @@ function WatchlistPage() {
       </section>
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
+      {watchlistFreshness && <Alert tone="info" text={`Latest scheduled watchlist refresh: ${asText(watchlistFreshness.status)} at ${fmtDate(watchlistFreshness.started_at)}.`} />}
       <section className="metric-grid">
         <Metric title="Active" value={String(summary?.active ?? 0)} detail="Watched items" icon={Bookmark} />
         <Metric title="Actionable" value={String(summary?.actionable ?? 0)} detail="Ready right now" icon={Sparkles} />
@@ -1450,20 +1461,22 @@ function ModelQualityPage() {
   const [reconciliation, setReconciliation] = useState<ReconciliationAudit | null>(null);
   const [probabilityCoverage, setProbabilityCoverage] = useState<ProbabilityCoverage | null>(null);
   const [clvReadiness, setClvReadiness] = useState<ClvReadiness | null>(null);
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [activation, setActivation] = useState<ModelQualityActivation | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.resultsCoverage(),
       api.closingLines(),
       api.reconciliationAudit(),
       api.modelQualityProbabilityCoverage(),
-      api.modelQualityClvReadiness()
+      api.modelQualityClvReadiness(),
+      api.schedulerStatus().catch(() => null)
     ]);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
@@ -1472,6 +1485,7 @@ function ModelQualityPage() {
     setReconciliation(nextReconciliation);
     setProbabilityCoverage(nextProbability);
     setClvReadiness(nextClv);
+    setScheduler(schedulerStatus);
   }, []);
   useEffect(() => {
     setLoading(true);
@@ -1559,10 +1573,17 @@ function ModelQualityPage() {
   const coverageSummary = coverage?.summary ?? {};
   const closingSummary = closing?.summary ?? {};
   const reconciliationSummary = reconciliation?.summary ?? {};
+  const modelFreshness = scheduler?.freshness ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
+      {(modelFreshness.model_quality_activation || modelFreshness.closing_lines || modelFreshness.grading) && (
+        <Alert
+          tone="info"
+          text={`Latest automation: activation ${fmtDate(modelFreshness.model_quality_activation?.started_at)}, closing ${fmtDate(modelFreshness.closing_lines?.started_at)}, grading ${fmtDate(modelFreshness.grading?.started_at)}.`}
+        />
+      )}
       <section className="hero-band">
         <div>
           <div className="eyebrow">Model Quality</div>
@@ -1834,6 +1855,7 @@ function SettingsPage() {
   const [availabilityReview, setAvailabilityReview] = useState<AvailabilityReviewQueue | null>(null);
   const [sourceCoverage, setSourceCoverage] = useState<SourceCoverage | null>(null);
   const [sourceValidation, setSourceValidation] = useState<SourceValidation | null>(null);
+  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
@@ -1841,7 +1863,7 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus] = await Promise.all([
       api.settings(),
       api.dailyPrep(),
       api.matchingStatus(),
@@ -1850,7 +1872,8 @@ function SettingsPage() {
       api.injuriesStatus(),
       api.injuriesReviewQueue(),
       api.sourceCoverage(),
-      api.sourceValidation()
+      api.sourceValidation(),
+      api.schedulerStatus()
     ]);
     setData(settings);
     setDailyPrep(prepStatus);
@@ -1861,6 +1884,7 @@ function SettingsPage() {
     setAvailabilityReview(availabilityQueue);
     setSourceCoverage(sources);
     setSourceValidation(validation);
+    setScheduler(schedulerStatus);
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -1943,6 +1967,40 @@ function SettingsPage() {
       setProbingBovada(false);
     }
   }
+  async function runSchedulerJob(jobName: string, dryRun = false) {
+    setRefreshingCurrent(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.runSchedulerJob(jobName, { dry_run: dryRun }));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Scheduler job failed");
+    } finally {
+      setRefreshingCurrent(false);
+    }
+  }
+  async function toggleSchedulerJob(jobName: string, enabled: boolean) {
+    setError(null);
+    try {
+      await api.updateSchedulerJob(jobName, { enabled });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Scheduler update failed");
+    }
+  }
+  async function runSchedulerDailyCycle(dryRun: boolean) {
+    setRefreshingCurrent(true);
+    setError(null);
+    try {
+      if (!dryRun && !window.confirm("Run the daily automation cycle now? This can refresh trusted Odds data if selected in the request.")) return;
+      setRefreshResult(await api.runSchedulerDailyCycle({ dry_run: dryRun, include_trusted_odds: !dryRun, include_bovada_capture: false }));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Scheduler daily cycle failed");
+    } finally {
+      setRefreshingCurrent(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
@@ -1993,6 +2051,15 @@ function SettingsPage() {
           busy={probingBovada}
           onCapture={(slot) => captureSource(slot, false)}
           onDryRun={() => captureSource("manual", true)}
+        />
+      )}
+      {scheduler && (
+        <SchedulerAutomationSection
+          scheduler={scheduler}
+          busy={refreshingCurrent}
+          onRunJob={runSchedulerJob}
+          onToggleJob={toggleSchedulerJob}
+          onRunDailyCycle={runSchedulerDailyCycle}
         />
       )}
       <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
@@ -2496,6 +2563,176 @@ function SourceValidationSection({
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+function SchedulerAutomationSection({
+  scheduler,
+  busy,
+  onRunJob,
+  onToggleJob,
+  onRunDailyCycle
+}: {
+  scheduler: SchedulerStatus;
+  busy: boolean;
+  onRunJob: (jobName: string, dryRun?: boolean) => Promise<void>;
+  onToggleJob: (jobName: string, enabled: boolean) => Promise<void>;
+  onRunDailyCycle: (dryRun: boolean) => Promise<void>;
+}) {
+  const storageCounts = (scheduler.storage?.counts as Record<string, unknown> | undefined) ?? {};
+  const sourceSummary = (scheduler.source_validation?.summary as Record<string, unknown> | undefined) ?? {};
+  const freshness = scheduler.freshness ?? {};
+  return (
+    <section className="panel automation-panel">
+      <div className="panel-heading">
+        <History size={18} />
+        <h2>Automation / Scheduled Jobs</h2>
+        <span className={`status-chip ${scheduler.enabled ? "status-chip-live" : ""}`}>
+          {scheduler.enabled ? "Background on" : "Background off"}
+        </span>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Mode" value={asText(scheduler.mode, "conservative")} compact />
+        <Stat label="Timezone" value={asText(scheduler.timezone, "America/Chicago")} compact />
+        <Stat label="Quota left" value={asText(scheduler.quota?.requests_remaining, "-")} compact />
+        <Stat label="Recent runs" value={String(scheduler.recent_runs?.length ?? 0)} compact />
+        <Stat label="Source captures" value={asText(sourceSummary.captures, "0")} compact />
+        <Stat label="Next capture" value={asText(scheduler.source_validation?.next_suggested_capture, "manual").replace(/_/g, " ")} compact />
+      </div>
+      <div className="button-row">
+        <button className="primary-button" onClick={() => onRunDailyCycle(true)} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
+          <span>Daily cycle dry run</span>
+        </button>
+        <button className="ghost-button danger-text" onClick={() => onRunDailyCycle(false)} disabled={busy}>
+          <RefreshCcw size={16} />
+          <span>Run daily cycle now</span>
+        </button>
+      </div>
+      <div className="note">
+        Scheduled jobs are opt-in. Trusted Odds jobs use major, watchlist-only, game-context-only, or secondary-only modes; Bovada remains supplemental and experimental.
+      </div>
+      {scheduler.warnings?.length ? <Alert tone="warning" text={scheduler.warnings[0]} /> : null}
+      <div className="mini-table-wrap">
+        <table className="mini-table settings-table">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Enabled</th>
+              <th>Schedule</th>
+              <th>Last</th>
+              <th>Next</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scheduler.jobs.map((job) => (
+              <tr key={job.job_name}>
+                <td>
+                  <strong>{job.label}</strong>
+                  <span>{job.description}</span>
+                </td>
+                <td>
+                  <label className="toggle-inline">
+                    <input
+                      type="checkbox"
+                      checked={job.enabled}
+                      onChange={(event) => void onToggleJob(job.job_name, event.currentTarget.checked)}
+                    />
+                    <span>{job.enabled ? "On" : "Off"}</span>
+                  </label>
+                </td>
+                <td>{job.schedule_type}{job.interval_minutes ? ` / ${job.interval_minutes}m` : ""}</td>
+                <td>{job.last_status ? `${job.last_status} ${fmtDate(job.last_run_at)}` : "-"}</td>
+                <td>{fmtDate(job.next_run_at)}</td>
+                <td>
+                  <div className="button-row table-actions">
+                    <button className="ghost-button" onClick={() => onRunJob(job.job_name, true)} disabled={busy}>
+                      Dry
+                    </button>
+                    <button
+                      className="ghost-button"
+                      onClick={() => {
+                        if (window.confirm(`Run ${job.label} now?`)) void onRunJob(job.job_name, false);
+                      }}
+                      disabled={busy}
+                    >
+                      Run
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="layout-grid">
+        <div className="subpanel">
+          <h3>Freshness</h3>
+          <div className="stat-grid readiness-grid">
+            {[
+              ["Board", freshness.trusted_board],
+              ["Watchlist", freshness.watchlist],
+              ["Closing", freshness.closing_lines],
+              ["Grading", freshness.grading],
+              ["Model Quality", freshness.model_quality_activation],
+              ["Source capture", freshness.source_capture]
+            ].map(([label, run]) => {
+              const value = run as Record<string, unknown> | null;
+              return <Stat key={String(label)} label={String(label)} value={value ? `${asText(value.status)} ${fmtDate(value.started_at as string | undefined)}` : "-"} compact />;
+            })}
+          </div>
+        </div>
+        <div className="subpanel">
+          <h3>Storage</h3>
+          <div className="stat-grid readiness-grid">
+            <Stat label="Props" value={asText(storageCounts.player_prop_snapshots, "0")} compact />
+            <Stat label="Supp offers" value={asText(storageCounts.supplemental_prop_offers, "0")} compact />
+            <Stat label="Raw rows" value={asText(storageCounts.raw_api_responses, "0")} compact />
+            <Stat label="Captures" value={asText(storageCounts.source_coverage_snapshots, "0")} compact />
+            <Stat label="Closing" value={asText(storageCounts.closing_line_snapshots, "0")} compact />
+            <Stat label="Job runs" value={asText(storageCounts.scheduler_job_runs, "0")} compact />
+          </div>
+          <div className="note">DB size: {fmtNum(Number(scheduler.storage?.db_size_bytes ?? 0) / 1024 / 1024, 2)} MB. v0.6 shows growth only; it does not delete data automatically.</div>
+        </div>
+      </div>
+      <details className="debug-details">
+        <summary>Recent scheduler runs</summary>
+        <div className="mini-table-wrap">
+          <table className="mini-table settings-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Job</th>
+                <th>Trigger</th>
+                <th>Status</th>
+                <th>Dry</th>
+                <th>Warnings</th>
+                <th>Quota left</th>
+              </tr>
+            </thead>
+            <tbody>
+              {scheduler.recent_runs.slice(0, 12).map((run) => (
+                <tr key={run.id}>
+                  <td>{fmtDate(run.started_at)}</td>
+                  <td>{run.job_name}</td>
+                  <td>{run.trigger_type}</td>
+                  <td>{run.status}</td>
+                  <td>{run.dry_run ? "Yes" : "No"}</td>
+                  <td>{run.warnings?.length ?? 0}</td>
+                  <td>{run.quota_remaining ?? "-"}</td>
+                </tr>
+              ))}
+              {!scheduler.recent_runs.length && (
+                <tr>
+                  <td colSpan={7}>No scheduler runs yet.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
   );
 }

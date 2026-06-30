@@ -74,6 +74,22 @@ input {
   @apply flex flex-wrap items-center gap-2;
 }
 
+.table-actions .ghost-button {
+  @apply h-9 px-3;
+}
+
+.status-chip {
+  @apply inline-flex h-8 items-center rounded-md border border-white/10 bg-white/[0.055] px-3 text-xs font-black uppercase text-white/60;
+}
+
+.status-chip-live {
+  @apply border-command-mint/50 bg-command-mint/15 text-command-mint;
+}
+
+.toggle-inline {
+  @apply inline-flex items-center gap-2 text-xs font-bold text-white/70;
+}
+
 .metric-grid {
   @apply grid min-w-0 grid-cols-2 gap-3 lg:grid-cols-4;
 }
@@ -106,6 +122,14 @@ input {
 .panel,
 .board-shell {
   @apply min-w-0 rounded-lg border border-white/10 bg-command-panel p-4;
+}
+
+.subpanel {
+  @apply min-w-0 rounded-lg border border-white/10 bg-white/[0.035] p-3;
+}
+
+.subpanel h3 {
+  @apply mb-3 text-sm font-black uppercase text-white/60;
 }
 
 .panel-heading,

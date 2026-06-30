@@ -48,6 +48,14 @@ from ..services.model_quality_activation import activate_model_quality
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
 from ..services.source_validation import capture_history, capture_sources, source_validation
+from ..services.scheduler import (
+    list_scheduler_jobs,
+    list_scheduler_runs,
+    run_daily_cycle,
+    run_scheduler_job,
+    scheduler_status,
+    update_scheduler_job,
+)
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
 from ..services.odds_providers import BovadaExperimentalProvider
@@ -178,6 +186,28 @@ class SourceCaptureIn(BaseModel):
     notes: str | None = None
 
 
+class SchedulerJobPatchIn(BaseModel):
+    enabled: bool | None = None
+    schedule_type: str | None = None
+    interval_minutes: int | None = None
+    run_window_start: str | None = None
+    run_window_end: str | None = None
+    config: dict[str, Any] | None = None
+
+
+class SchedulerJobRunIn(BaseModel):
+    force: bool = False
+    dry_run: bool = False
+    config_override: dict[str, Any] | None = None
+
+
+class SchedulerDailyCycleIn(BaseModel):
+    dry_run: bool = True
+    include_trusted_odds: bool = False
+    include_bovada_capture: bool = False
+    force: bool = False
+
+
 class VerifySelectedIn(BaseModel):
     prop_player_ids: list[int]
     verified_by: str | None = "settings"
@@ -306,6 +336,58 @@ async def post_daily_prep_run(payload: DailyPrepRunIn) -> dict[str, Any]:
 @router.post("/ops/repair-current-board-teams")
 async def post_repair_current_board_teams() -> dict[str, Any]:
     return repair_current_board_teams()
+
+
+@router.get("/scheduler/status")
+async def get_scheduler_status() -> dict[str, Any]:
+    return scheduler_status()
+
+
+@router.get("/scheduler/jobs")
+async def get_scheduler_jobs() -> dict[str, Any]:
+    return list_scheduler_jobs()
+
+
+@router.patch("/scheduler/jobs/{job_name}")
+async def patch_scheduler_job(job_name: str, payload: SchedulerJobPatchIn) -> dict[str, Any]:
+    try:
+        return update_scheduler_job(job_name, payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/scheduler/jobs/{job_name}/run")
+async def post_scheduler_job_run(job_name: str, payload: SchedulerJobRunIn | None = None) -> dict[str, Any]:
+    payload = payload or SchedulerJobRunIn()
+    try:
+        return await run_scheduler_job(
+            job_name,
+            force=payload.force,
+            dry_run=payload.dry_run,
+            config_override=payload.config_override,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/scheduler/runs")
+async def get_scheduler_runs(
+    job_name: str | None = Query(None),
+    status: str | None = Query(None),
+    limit: int = Query(50),
+) -> dict[str, Any]:
+    return list_scheduler_runs(job_name=job_name, status=status, limit=limit)
+
+
+@router.post("/scheduler/run-daily-cycle")
+async def post_scheduler_daily_cycle(payload: SchedulerDailyCycleIn | None = None) -> dict[str, Any]:
+    payload = payload or SchedulerDailyCycleIn()
+    return await run_daily_cycle(
+        dry_run=payload.dry_run,
+        include_trusted_odds=payload.include_trusted_odds,
+        include_bovada_capture=payload.include_bovada_capture,
+        force=payload.force,
+    )
 
 
 @router.post("/odds/estimate-refresh")

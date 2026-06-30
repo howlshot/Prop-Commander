@@ -480,6 +480,56 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id)
         );
+
+        CREATE TABLE IF NOT EXISTS scheduler_jobs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          job_name TEXT NOT NULL UNIQUE,
+          label TEXT NOT NULL,
+          description TEXT,
+          enabled INTEGER NOT NULL DEFAULT 0,
+          schedule_type TEXT NOT NULL DEFAULT 'manual',
+          interval_minutes INTEGER,
+          cron_expression TEXT,
+          run_window_start TEXT,
+          run_window_end TEXT,
+          timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+          sport TEXT NOT NULL DEFAULT 'basketball',
+          league TEXT NOT NULL DEFAULT 'WNBA',
+          config_json TEXT NOT NULL DEFAULT '{}',
+          last_run_at TEXT,
+          next_run_at TEXT,
+          last_status TEXT,
+          last_error TEXT,
+          last_warnings_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS scheduler_job_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          job_name TEXT NOT NULL,
+          trigger_type TEXT NOT NULL DEFAULT 'manual',
+          status TEXT NOT NULL,
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          finished_at TEXT,
+          duration_ms INTEGER,
+          summary_json TEXT NOT NULL DEFAULT '{}',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          error_message TEXT,
+          quota_used INTEGER,
+          quota_remaining INTEGER,
+          dry_run INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS scheduler_locks (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          lock_name TEXT NOT NULL UNIQUE,
+          acquired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          expires_at TEXT NOT NULL,
+          owner TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         """
     )
 
@@ -549,6 +599,10 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_supplemental_offers_match ON supplemental_prop_offers(game_id, player_id, prop_type);
         CREATE INDEX IF NOT EXISTS idx_source_coverage_snapshots_source ON source_coverage_snapshots(source, provider, created_at);
         CREATE INDEX IF NOT EXISTS idx_source_coverage_snapshots_slot ON source_coverage_snapshots(cadence_slot, created_at);
+        CREATE INDEX IF NOT EXISTS idx_scheduler_jobs_name ON scheduler_jobs(job_name);
+        CREATE INDEX IF NOT EXISTS idx_scheduler_job_runs_job_time ON scheduler_job_runs(job_name, started_at);
+        CREATE INDEX IF NOT EXISTS idx_scheduler_job_runs_status ON scheduler_job_runs(status, started_at);
+        CREATE INDEX IF NOT EXISTS idx_scheduler_locks_expiry ON scheduler_locks(expires_at);
         """
     )
     conn.execute(
@@ -1065,6 +1119,56 @@ CREATE TABLE IF NOT EXISTS source_coverage_snapshots (
   notes TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id)
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_jobs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_name TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL,
+  description TEXT,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  schedule_type TEXT NOT NULL DEFAULT 'manual',
+  interval_minutes INTEGER,
+  cron_expression TEXT,
+  run_window_start TEXT,
+  run_window_end TEXT,
+  timezone TEXT NOT NULL DEFAULT 'America/Chicago',
+  sport TEXT NOT NULL DEFAULT 'basketball',
+  league TEXT NOT NULL DEFAULT 'WNBA',
+  config_json TEXT NOT NULL DEFAULT '{}',
+  last_run_at TEXT,
+  next_run_at TEXT,
+  last_status TEXT,
+  last_error TEXT,
+  last_warnings_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_job_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  job_name TEXT NOT NULL,
+  trigger_type TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL,
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT,
+  duration_ms INTEGER,
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  error_message TEXT,
+  quota_used INTEGER,
+  quota_remaining INTEGER,
+  dry_run INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS scheduler_locks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  lock_name TEXT NOT NULL UNIQUE,
+  acquired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  expires_at TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS identity_overrides (
