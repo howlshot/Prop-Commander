@@ -900,8 +900,8 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
     stat_key = (evidence.get("rates") or {}).get("stat_key") or prop_type_to_stat_key(str(detail.get("prop_type")))
     logs = evidence.get("recent_logs") or player_logs(int(detail["player_id"]), limit=10)
     provenance = match_provenance(int(detail["player_id"]))
-    availability = evidence.get("availability") or context.get("availability")
-    game_context_block = evidence.get("game_context") or context.get("game_context")
+    availability = context.get("availability") or evidence.get("availability")
+    game_context_block = context.get("game_context") or evidence.get("game_context")
     readiness = market_readiness(
         match={
             "matched": provenance.get("matched"),

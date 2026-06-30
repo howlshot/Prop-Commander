@@ -10,6 +10,7 @@ from app.main import app
 from app.services.entity_matching import ensure_player, ensure_team
 from app.services.injuries import manual_status
 from app.services.notifications import list_notifications
+from app.services.queries import prop_evidence
 from app.services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
 
 
@@ -176,3 +177,20 @@ def test_readiness_watch_ready_edges_wrapper_duplicate_safe(temp_db: Path) -> No
     second = watch_ready_edges_from_readiness(all_ready=True)
     assert first["created_count"] == 1
     assert second["duplicate_count"] == 1
+
+
+def test_prop_evidence_prefers_current_availability_over_stale_evidence(temp_db: Path) -> None:
+    _ready_fixture()
+    with connect() as conn:
+        row = conn.execute("SELECT pps.id, pp.id AS projection_id FROM player_prop_snapshots pps JOIN prop_projections pp ON pp.prop_snapshot_id = pps.id LIMIT 1").fetchone()
+        conn.execute(
+            "UPDATE prop_projections SET evidence_json = ? WHERE id = ?",
+            (
+                '{"availability":{"player_status":"unknown","freshness_status":"missing","warnings":["stale fixture"]}}',
+                row["projection_id"],
+            ),
+        )
+    evidence = prop_evidence(int(row["id"]))
+    assert evidence is not None
+    assert evidence["availability"]["player_status"] == "available"
+    assert evidence["readiness"]["actionable"] is True
