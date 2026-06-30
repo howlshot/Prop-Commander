@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
@@ -136,3 +137,141 @@ def test_bovada_provider_disabled_and_stub_probe(temp_db: Path) -> None:
 
     stub = asyncio.run(ExperimentalProviderStub().probe())
     assert stub.status == "disabled"
+
+
+def _bovada_fixture() -> tuple[dict[str, object], dict[str, object]]:
+    league = {
+        "path": [{"description": "WNBA"}],
+        "events": [
+            {
+                "id": "bovada-game-1",
+                "description": "Las Vegas Aces @ New York Liberty",
+                "link": "/basketball/wnba/las-vegas-aces-new-york-liberty-202606302000",
+                "startTime": 1782864000000,
+                "lastModified": 1782790349993,
+                "competitors": [
+                    {"name": "New York Liberty", "home": True},
+                    {"name": "Las Vegas Aces", "home": False},
+                ],
+                "displayGroups": [{"description": "Game Lines", "markets": []}],
+            }
+        ],
+    }
+    markets = [
+        ("Total Points - A'ja Wilson (LVA)", "player_points", "24.5"),
+        ("Total Rebounds - A'ja Wilson (LVA)", "player_rebounds", "10.5"),
+        ("Total Assists - Chelsea Gray (LVA)", "player_assists", "5.5"),
+        ("Total Made 3 Points Shots - Sabrina Ionescu (NYL)", "player_threes", "3.5"),
+        ("Total Points and Assists - A'ja Wilson (LVA)", "player_points_assists", "29.5"),
+        ("Total Points and Rebounds - A'ja Wilson (LVA)", "player_points_rebounds", "34.5"),
+        ("Total Rebounds and Assists - Breanna Stewart (NYL)", "player_rebounds_assists", "12.5"),
+        ("Total Points, Rebounds and Assists - Breanna Stewart (NYL)", "player_points_rebounds_assists", "32.5"),
+        ("Points Milestones - A'ja Wilson (LVA)", "ignored", "20.0"),
+    ]
+    detail_markets = []
+    for index, (description, _prop_type, line) in enumerate(markets, start=1):
+        detail_markets.append(
+            {
+                "id": f"market-{index}",
+                "description": description,
+                "descriptionKey": description.replace(" - ", " O/U - "),
+                "status": "O",
+                "marketTypeId": "fixture",
+                "outcomes": [
+                    {"id": f"over-{index}", "description": "Over", "type": "O", "status": "O", "price": {"handicap": line, "american": "-110"}},
+                    {"id": f"under-{index}", "description": "Under", "type": "U", "status": "O", "price": {"handicap": line, "american": "-120"}},
+                ],
+            }
+        )
+    detail = {
+        "events": [
+            {
+                **league["events"][0],
+                "displayGroups": [
+                    {"description": "Game Lines", "markets": [{"description": "Point Spread"}, {"description": "Total"}]},
+                    {"description": "Player Props", "markets": detail_markets},
+                ],
+            }
+        ]
+    }
+    return league, detail
+
+
+def _fixture_fetcher(league: dict[str, object], detail: dict[str, object]):
+    def fetcher(url: str, _timeout: int) -> tuple[int, str, dict[str, str]]:
+        if "las-vegas-aces-new-york-liberty" in url:
+            return 200, json.dumps([detail]), {"content-type": "application/json"}
+        return 200, json.dumps([league]), {"content-type": "application/json"}
+
+    return fetcher
+
+
+def test_bovada_dry_run_parses_fixture_without_writes(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXPERIMENTAL_BOVADA_ENABLED", "true")
+    monkeypatch.setenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "0")
+    league, detail = _bovada_fixture()
+    provider = BovadaExperimentalProvider(fetcher=_fixture_fetcher(league, detail), sleeper=lambda _seconds: None)
+
+    result = asyncio.run(provider.probe(dry_run=True, max_events=1, store_raw=False))
+
+    assert result.status == "dry_run"
+    assert result.offers_found == 8
+    assert result.metadata["events_with_player_props"] == 1
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM supplemental_source_runs").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM supplemental_prop_offers").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM raw_api_responses WHERE source = 'bovada_experimental'").fetchone()[0] == 0
+
+
+def test_bovada_live_probe_writes_raw_and_supplemental_offers(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EXPERIMENTAL_BOVADA_ENABLED", "true")
+    monkeypatch.setenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "0")
+    league, detail = _bovada_fixture()
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO games(source, source_event_id, sport, commence_time, home_team, away_team, status)
+            VALUES ('the_odds_api', 'odds-game-1', 'WNBA', '2026-07-01T00:00:00+00:00', 'New York Liberty', 'Las Vegas Aces', 'scheduled')
+            """
+        )
+        conn.execute("INSERT INTO teams(name, abbreviation, sport, normalized_name) VALUES ('Las Vegas Aces', 'LVA', 'WNBA', 'las vegas aces')")
+        team_id = conn.execute("SELECT id FROM teams WHERE name = 'Las Vegas Aces'").fetchone()["id"]
+        conn.execute("INSERT INTO players(name, team_id, sport, normalized_name) VALUES (\"A'ja Wilson\", ?, 'WNBA', 'aja wilson')", (team_id,))
+
+    provider = BovadaExperimentalProvider(fetcher=_fixture_fetcher(league, detail), sleeper=lambda _seconds: None)
+    result = asyncio.run(provider.probe(dry_run=False, max_events=1, store_raw=True))
+
+    assert result.status == "success"
+    assert result.offers_found == 8
+    assert result.raw_responses_stored == 2
+    with connect() as conn:
+        run = conn.execute("SELECT * FROM supplemental_source_runs WHERE source = 'bovada_experimental'").fetchone()
+        assert run["status"] == "success"
+        assert run["fetched_events"] == 1
+        assert run["parsed_offers"] == 8
+        assert conn.execute("SELECT COUNT(*) FROM raw_api_responses WHERE source = 'bovada_experimental'").fetchone()[0] == 2
+        rows = conn.execute("SELECT prop_type, game_id, player_id, line_value FROM supplemental_prop_offers ORDER BY prop_type").fetchall()
+        prop_types = {row["prop_type"] for row in rows}
+        assert {
+            "player_points",
+            "player_rebounds",
+            "player_assists",
+            "player_threes",
+            "player_points_assists",
+            "player_points_rebounds",
+            "player_rebounds_assists",
+            "player_points_rebounds_assists",
+        } == prop_types
+        points = conn.execute("SELECT * FROM supplemental_prop_offers WHERE prop_type = 'player_points'").fetchone()
+        assert points["bookmaker"] == "Bovada"
+        assert points["line_value"] == 24.5
+        assert points["over_price"] == -110
+        assert points["under_price"] == -120
+        assert points["game_id"] is not None
+        assert points["player_id"] is not None
+
+    coverage = source_coverage()
+    bovada = next(source for source in coverage["sources"] if source["source"] == "bovada_experimental")
+    assert bovada["offers"] == 8
+    assert bovada["events_with_player_props"] == 1
+    assert coverage["overlap"]["unmatched_examples"]

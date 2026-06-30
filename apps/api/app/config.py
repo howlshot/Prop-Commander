@@ -44,6 +44,10 @@ class Settings:
     odds_allow_all_mode: bool
     odds_daily_credit_budget: int | None
     experimental_bovada_enabled: bool
+    bovada_base_url: str
+    bovada_request_timeout_seconds: int
+    bovada_max_events_per_probe: int
+    bovada_min_seconds_between_requests: float
     db_path: Path
     codex_bridge_url: str
     injury_report_url: str
@@ -70,6 +74,10 @@ def get_settings() -> Settings:
         odds_allow_all_mode=os.getenv("ODDS_ALLOW_ALL_MODE", "false").lower() in {"1", "true", "yes", "on"},
         odds_daily_credit_budget=int(daily_budget) if daily_budget and daily_budget.isdigit() else None,
         experimental_bovada_enabled=os.getenv("EXPERIMENTAL_BOVADA_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
+        bovada_base_url=os.getenv("BOVADA_BASE_URL", "https://www.bovada.lv").rstrip("/"),
+        bovada_request_timeout_seconds=int(os.getenv("BOVADA_REQUEST_TIMEOUT_SECONDS", "15") or "15"),
+        bovada_max_events_per_probe=int(os.getenv("BOVADA_MAX_EVENTS_PER_PROBE", "12") or "12"),
+        bovada_min_seconds_between_requests=float(os.getenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "2") or "2"),
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),

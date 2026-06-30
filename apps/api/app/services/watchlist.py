@@ -336,8 +336,8 @@ def _supplemental_offers(item: dict[str, Any]) -> list[dict[str, Any]]:
                 """
                 SELECT
                   id, source, provider, bookmaker, prop_type, market_label, line_value,
-                  over_price, under_price, source_updated_at, fetched_at, confidence,
-                  parse_status
+                  over_price, under_price, source_updated_at, source_start_time,
+                  source_home_team, source_away_team, fetched_at, confidence, parse_status
                 FROM supplemental_prop_offers
                 WHERE game_id = ?
                   AND player_id = ?

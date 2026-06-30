@@ -1,6 +1,7 @@
 import type {
   DashboardData,
   AvailabilityReviewQueue,
+  BovadaProbePayload,
   EvidencePacket,
   GroupedDashboardData,
   InjuryStatusData,
@@ -67,7 +68,7 @@ export const api = {
   reconcileGames: () => request<Record<string, unknown>>("/games/reconcile", { method: "POST" }),
   reconciliationAudit: () => request<ReconciliationAudit>("/reconciliation/audit"),
   sourceCoverage: () => request<SourceCoverage>("/sources/coverage"),
-  probeBovada: (payload: { sport?: string; dry_run?: boolean } = {}) =>
+  probeBovada: (payload: BovadaProbePayload = {}) =>
     request<Record<string, unknown>>("/sources/bovada/probe", { method: "POST", body: JSON.stringify(payload) }),
   createGameLink: (payload: { odds_game_id: number; espn_game_id: number; confidence?: number; notes?: string | null; linked_by?: string | null }) =>
     request<Record<string, unknown>>("/reconciliation/link", { method: "POST", body: JSON.stringify(payload) }),

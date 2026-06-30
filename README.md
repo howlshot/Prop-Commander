@@ -24,6 +24,10 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `ODDS_MIN_REQUESTS_REMAINING=50`
    - `ODDS_ALLOW_ALL_MODE=false`
    - `EXPERIMENTAL_BOVADA_ENABLED=false`
+   - `BOVADA_BASE_URL=https://www.bovada.lv`
+   - `BOVADA_REQUEST_TIMEOUT_SECONDS=15`
+   - `BOVADA_MAX_EVENTS_PER_PROBE=12`
+   - `BOVADA_MIN_SECONDS_BETWEEN_REQUESTS=2`
 4. Install dependencies:
 
 ```bash
@@ -306,7 +310,23 @@ Settings and Daily Prep show latest quota used/remaining, last refresh mode, est
 
 The Odds API remains the trusted primary source. Supplemental providers are isolated from `player_prop_snapshots` and do not affect projections, readiness, grading, CLV, or recommendations unless explicitly promoted in a future version.
 
-`GET /api/sources/coverage` reports source coverage and overlap. `POST /api/sources/bovada/probe` is disabled by default through `EXPERIMENTAL_BOVADA_ENABLED=false`. The Bovada provider currently records a safe disabled/no-coverage status rather than scraping. Any future source probe must use public unauthenticated pages or structured endpoints only, must not bypass login/paywall/CAPTCHA/access controls, must avoid stealth/proxy tactics, must rate-limit conservatively, and must store raw responses for audit.
+`GET /api/sources/coverage` reports source coverage and overlap. `POST /api/sources/bovada/probe` is disabled by default through `EXPERIMENTAL_BOVADA_ENABLED=false`. When enabled, Bovada uses public unauthenticated WNBA JSON endpoints, fetches the league coupon plus a capped number of event detail payloads, stores raw responses, and writes only to `supplemental_prop_offers`.
+
+Bovada probe payload:
+
+```json
+{
+  "sport": "wnba",
+  "dry_run": true,
+  "max_events": 6,
+  "detail_events_only": false,
+  "store_raw": true
+}
+```
+
+Mapped supplemental markets are points, rebounds, assists, threes, PRA, PR, PA, and RA. Milestones, first basket, alternate lines, score props, squares, and ambiguous markets are ignored. Supplemental rows are labeled experimental in Settings/Watchlist and are not used for recommendations, projections, CLV, grading, or trusted dashboard rows.
+
+The intended coverage spike workflow is 3-5 manual probes per day: morning slate check, midday check, 2-3 hours before first tip, 30-60 minutes before first tip, and optional final pre-tip snapshot. Any source probe must use public unauthenticated pages or structured endpoints only, must not bypass login/paywall/CAPTCHA/access controls, must avoid stealth/proxy tactics, must rate-limit conservatively, and must fail cleanly with warnings if coverage disappears.
 
 ## Current-Board Readiness
 

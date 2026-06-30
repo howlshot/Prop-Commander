@@ -1381,8 +1381,12 @@ function WatchlistCard({
       {!clv?.available && clv?.missing_reason && <p className="watch-note">CLV unavailable: {clv.missing_reason}</p>}
       {Boolean(item.supplemental_offers?.length) && (
         <p className="watch-note">
-          Experimental source: {item.supplemental_offers?.[0]?.source} {item.supplemental_offers?.[0]?.bookmaker ?? ""}
-          {" "}line {asText(item.supplemental_offers?.[0]?.line_value)} · not used for recommendations
+          Experimental {item.supplemental_offers?.[0]?.bookmaker ?? "source"}:
+          {" "}line {asText(item.supplemental_offers?.[0]?.line_value)}
+          {" "}O {asText(item.supplemental_offers?.[0]?.over_price, "-")}
+          {" "}U {asText(item.supplemental_offers?.[0]?.under_price, "-")}
+          {" "}· fetched {fmtDate(item.supplemental_offers?.[0]?.fetched_at)}
+          {" "}· not used for recommendations
         </p>
       )}
       {item.notes && <p className="watch-note">{item.notes}</p>}
@@ -1831,6 +1835,7 @@ function SettingsPage() {
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
   const [refreshingStats, setRefreshingStats] = useState(false);
   const [refreshingInjuries, setRefreshingInjuries] = useState(false);
+  const [probingBovada, setProbingBovada] = useState(false);
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -1904,6 +1909,18 @@ function SettingsPage() {
       setRefreshingCurrent(false);
     }
   }
+  async function probeBovada(payload: { dry_run?: boolean; max_events?: number; store_raw?: boolean }) {
+    setProbingBovada(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.probeBovada({ sport: "wnba", ...payload }));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bovada probe failed");
+    } finally {
+      setProbingBovada(false);
+    }
+  }
   if (!data) return <LoadingBlock label="Checking settings" />;
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
@@ -1940,7 +1957,14 @@ function SettingsPage() {
       </section>
       {coverage && <CoverageSection coverage={coverage} />}
       {quality && <ModelQualityReadiness quality={quality} />}
-      {sourceCoverage && <SourceCoverageSection coverage={sourceCoverage} />}
+      {sourceCoverage && (
+        <SourceCoverageSection
+          coverage={sourceCoverage}
+          busy={probingBovada}
+          onDryRun={() => probeBovada({ dry_run: true, max_events: 6, store_raw: false })}
+          onProbe={() => probeBovada({ dry_run: false, max_events: 6, store_raw: true })}
+        />
+      )}
       <BlockerSummaryCard blockers={(dailyPrep?.blockers as BlockerSummary | undefined) ?? (audit?.blockers as BlockerSummary | undefined)} />
       {matching && <IdentityMatchingSection matching={matching} reviewQueue={matchingReview} onChanged={load} />}
       {injuries && (
@@ -2265,12 +2289,48 @@ function ModelQualityReadiness({ quality }: { quality: Record<string, unknown> }
   );
 }
 
-function SourceCoverageSection({ coverage }: { coverage: SourceCoverage }) {
+function SourceCoverageSection({
+  coverage,
+  busy,
+  onDryRun,
+  onProbe
+}: {
+  coverage: SourceCoverage;
+  busy: boolean;
+  onDryRun: () => Promise<void>;
+  onProbe: () => Promise<void>;
+}) {
+  const bovada = coverage.sources.find((source) => asText(source.source) === "bovada_experimental") ?? {};
+  const sevenDay = (bovada.seven_day as Record<string, unknown> | undefined) ?? {};
+  const overlap = coverage.overlap ?? {};
+  const enabled = bovada.enabled !== false;
   return (
     <section className="panel">
       <div className="panel-heading">
         <Database size={18} />
         <h2>Odds sources</h2>
+        <button className="ghost-button ml-auto" onClick={onDryRun} disabled={busy || !enabled}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
+          <span>Bovada dry run</span>
+        </button>
+        <button
+          className="ghost-button"
+          onClick={() => {
+            if (window.confirm("Run an experimental Bovada public-source probe? It writes only supplemental rows.")) void onProbe();
+          }}
+          disabled={busy || !enabled}
+        >
+          <RefreshCcw size={16} />
+          <span>Probe Bovada</span>
+        </button>
+      </div>
+      <div className="stat-grid readiness-grid">
+        <Stat label="Bovada events" value={asText(bovada.events, "0")} compact />
+        <Stat label="Prop events" value={asText(bovada.events_with_player_props, "0")} compact />
+        <Stat label="Supp offers" value={asText(bovada.offers, "0")} compact />
+        <Stat label="Matched players" value={asText(bovada.matched_players, "0")} compact />
+        <Stat label="Trusted overlap" value={asText(overlap.offer_overlap, "0")} compact />
+        <Stat label="7d probes" value={asText(sevenDay.probes, "0")} compact />
       </div>
       <div className="mini-table-wrap">
         <table className="mini-table settings-table">
@@ -2299,8 +2359,33 @@ function SourceCoverageSection({ coverage }: { coverage: SourceCoverage }) {
         </table>
       </div>
       <div className="note">
-        Supplemental sources are isolated from projections and trusted board data.
+        Bovada is experimental and isolated from projections, CLV, grading, and trusted board data.
+        {enabled ? " Use dry-run first, then live probe only when you want supplemental rows." : " Set EXPERIMENTAL_BOVADA_ENABLED=true to enable probes."}
       </div>
+      {Array.isArray(bovada.warnings) && bovada.warnings.length ? <Alert tone="warning" text={asText(bovada.warnings[0])} /> : null}
+      {Array.isArray(bovada.offers_by_market) && bovada.offers_by_market.length ? (
+        <details className="debug-details">
+          <summary>Bovada market coverage</summary>
+          <div className="mini-table-wrap">
+            <table className="mini-table settings-table">
+              <thead>
+                <tr>
+                  <th>Market</th>
+                  <th>Offers</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(bovada.offers_by_market as Array<Record<string, unknown>>).map((row) => (
+                  <tr key={asText(row.prop_type)}>
+                    <td>{asText(row.prop_type)}</td>
+                    <td>{asText(row.offers, "0")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      ) : null}
     </section>
   );
 }

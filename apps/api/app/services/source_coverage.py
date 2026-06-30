@@ -30,6 +30,40 @@ def _overlap() -> dict[str, Any]:
             WHERE spo.prop_type IN (SELECT DISTINCT prop_type FROM player_prop_snapshots)
             """
         ).fetchone()[0]
+        offer_overlap = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM supplemental_prop_offers spo
+            WHERE spo.game_id IS NOT NULL
+              AND spo.player_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                FROM player_prop_snapshots pps
+                WHERE pps.game_id = spo.game_id
+                  AND pps.player_id = spo.player_id
+                  AND pps.prop_type = spo.prop_type
+              )
+            """
+        ).fetchone()[0]
+        unmatched = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT source, player_name, team_name, source_away_team, source_home_team,
+                       prop_type, market_label,
+                       CASE
+                         WHEN game_id IS NULL AND player_id IS NULL THEN 'missing_game_and_player_match'
+                         WHEN game_id IS NULL THEN 'missing_game_match'
+                         WHEN player_id IS NULL THEN 'missing_player_match'
+                         ELSE 'matched'
+                       END AS reason
+                FROM supplemental_prop_offers
+                WHERE source = 'bovada_experimental'
+                  AND (game_id IS NULL OR player_id IS NULL)
+                ORDER BY fetched_at DESC, id DESC
+                LIMIT 25
+                """
+            ).fetchall()
+        )
         disagreements = rows_to_dicts(
             conn.execute(
                 """
@@ -59,6 +93,8 @@ def _overlap() -> dict[str, Any]:
         "game_overlap": int(game_overlap or 0),
         "player_overlap": int(player_overlap or 0),
         "market_overlap": int(market_overlap or 0),
+        "offer_overlap": int(offer_overlap or 0),
+        "unmatched_examples": unmatched,
         "line_disagreements": disagreements,
     }
 

@@ -163,6 +163,9 @@ class OddsEstimateIn(BaseModel):
 class SourceProbeIn(BaseModel):
     sport: str = "wnba"
     dry_run: bool = False
+    max_events: int | None = None
+    detail_events_only: bool = False
+    store_raw: bool = True
 
 
 class VerifySelectedIn(BaseModel):
@@ -343,7 +346,13 @@ async def get_sources_coverage() -> dict[str, Any]:
 @router.post("/sources/bovada/probe")
 async def post_bovada_probe(payload: SourceProbeIn | None = None) -> dict[str, Any]:
     payload = payload or SourceProbeIn()
-    result = await BovadaExperimentalProvider().probe(sport=payload.sport, dry_run=payload.dry_run)
+    result = await BovadaExperimentalProvider().probe(
+        sport=payload.sport,
+        dry_run=payload.dry_run,
+        max_events=payload.max_events,
+        detail_events_only=payload.detail_events_only,
+        store_raw=payload.store_raw,
+    )
     return result.to_dict()
 
 

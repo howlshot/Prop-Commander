@@ -538,6 +538,14 @@ export type SourceCoverage = {
   policy: Record<string, unknown>;
 };
 
+export type BovadaProbePayload = {
+  sport?: string;
+  dry_run?: boolean;
+  max_events?: number | null;
+  detail_events_only?: boolean;
+  store_raw?: boolean;
+};
+
 export type ModelQualityActivation = {
   ok: boolean;
   steps: Array<Record<string, unknown>>;
@@ -606,6 +614,9 @@ export type SupplementalOffer = {
   over_price: number | null;
   under_price: number | null;
   source_updated_at: string | null;
+  source_start_time?: string | null;
+  source_home_team?: string | null;
+  source_away_team?: string | null;
   fetched_at: string;
   confidence: number;
   parse_status: string;

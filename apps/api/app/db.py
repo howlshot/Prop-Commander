@@ -415,6 +415,7 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           parsed_offers INTEGER NOT NULL DEFAULT 0,
           parse_failures INTEGER NOT NULL DEFAULT 0,
           warnings_json TEXT NOT NULL DEFAULT '[]',
+          metadata_json TEXT NOT NULL DEFAULT '{}',
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -427,6 +428,9 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           source_event_id TEXT,
           source_market_id TEXT,
           source_selection_id TEXT,
+          source_start_time TEXT,
+          source_home_team TEXT,
+          source_away_team TEXT,
           game_id INTEGER,
           player_id INTEGER,
           player_name TEXT,
@@ -443,6 +447,7 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           confidence REAL NOT NULL DEFAULT 0.0,
           parse_status TEXT NOT NULL DEFAULT 'parsed',
           raw_ref_id INTEGER,
+          metadata_json TEXT NOT NULL DEFAULT '{}',
           promoted_to_prop_snapshot_id INTEGER,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -453,6 +458,19 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+
+    for definition in (
+        "metadata_json TEXT NOT NULL DEFAULT '{}'",
+    ):
+        _add_column(conn, "supplemental_source_runs", definition)
+
+    for definition in (
+        "source_start_time TEXT",
+        "source_home_team TEXT",
+        "source_away_team TEXT",
+        "metadata_json TEXT NOT NULL DEFAULT '{}'",
+    ):
+        _add_column(conn, "supplemental_prop_offers", definition)
 
     for definition in (
         "active INTEGER NOT NULL DEFAULT 1",
@@ -957,6 +975,7 @@ CREATE TABLE IF NOT EXISTS supplemental_source_runs (
   parsed_offers INTEGER NOT NULL DEFAULT 0,
   parse_failures INTEGER NOT NULL DEFAULT 0,
   warnings_json TEXT NOT NULL DEFAULT '[]',
+  metadata_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -969,6 +988,9 @@ CREATE TABLE IF NOT EXISTS supplemental_prop_offers (
   source_event_id TEXT,
   source_market_id TEXT,
   source_selection_id TEXT,
+  source_start_time TEXT,
+  source_home_team TEXT,
+  source_away_team TEXT,
   game_id INTEGER,
   player_id INTEGER,
   player_name TEXT,
@@ -985,6 +1007,7 @@ CREATE TABLE IF NOT EXISTS supplemental_prop_offers (
   confidence REAL NOT NULL DEFAULT 0.0,
   parse_status TEXT NOT NULL DEFAULT 'parsed',
   raw_ref_id INTEGER,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
   promoted_to_prop_snapshot_id INTEGER,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
