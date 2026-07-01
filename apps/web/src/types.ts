@@ -289,6 +289,7 @@ export type GroupedOffer = {
   conviction?: CompactConvictionBlock;
   context_review?: ContextReviewBlock;
   hermes_edge_analysis?: HermesEdgeAnalysis | null;
+  role_matchup_context?: RoleMatchupContextBlock;
 };
 
 export type AvailabilityBlock = {
@@ -307,6 +308,41 @@ export type AvailabilityBlock = {
 export type ContextChip = {
   tone: "info" | "warning" | "danger" | string;
   text: string;
+};
+
+export type RoleMatchupContextBlock = {
+  player_role?: {
+    role?: string;
+    label?: string;
+    sample_size?: number;
+    rates?: Record<string, number | null>;
+    reasons?: string[];
+    warnings?: string[];
+  };
+  opponent?: {
+    id?: number | null;
+    name?: string | null;
+    abbreviation?: string | null;
+  } | null;
+  stat_family?: string;
+  stat_label?: string;
+  rating?: "favorable" | "neutral" | "tough" | "unknown" | string;
+  direction?: string;
+  allowance?: {
+    season_avg?: number | null;
+    last_10_avg?: number | null;
+    last_5_avg?: number | null;
+    season_sample_size?: number;
+    last_10_sample_size?: number;
+    last_5_sample_size?: number;
+    rank_high_allowed?: number | null;
+    percentile_high_allowed?: number | null;
+    teams_ranked?: number;
+  };
+  fact?: string;
+  notes?: string[];
+  warnings?: string[];
+  confidence_adjustment?: number;
 };
 
 export type GameContextBlock = {
@@ -371,6 +407,7 @@ export type GroupedMarket = {
   conviction?: CompactConvictionBlock;
   context_review?: ContextReviewBlock;
   hermes_edge_analysis?: HermesEdgeAnalysis | null;
+  role_matchup_context?: RoleMatchupContextBlock;
   projection_summary: GroupedOfferProjection;
   match: {
     matched: boolean;
@@ -506,6 +543,7 @@ export type EvidencePacket = {
   availability?: AvailabilityBlock;
   teammate_context?: Record<string, unknown>;
   opponent_context?: Record<string, unknown>;
+  role_matchup_context?: RoleMatchupContextBlock;
   game_context?: GameContextBlock;
   readiness?: ReadinessBlock;
   context_adjustments?: Record<string, unknown>;

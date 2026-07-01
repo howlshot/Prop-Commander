@@ -40,6 +40,7 @@ def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> 
     availability = evidence.get("availability") or {}
     teammate = evidence.get("teammate_context") or {}
     opponent = evidence.get("opponent_context") or {}
+    role_matchup = evidence.get("role_matchup_context") or {}
     game = evidence.get("game_context") or {}
     readiness = evidence.get("readiness") or {}
     side = market_vs_model.get("model_side")
@@ -104,6 +105,50 @@ def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> 
         signals.append(_signal("opponent_context", "Opponent Context", "neutral", "weak", 2, str(opponent_notes[0]) + " Team-level context only.", {"notes": opponent_notes[:3]}))
     else:
         signals.append(_signal("opponent_context", "Opponent Context", "missing", "none", -3, "Opponent context is unavailable or too broad.", {}, ["No team-level opponent note."]))
+
+    role_rating = role_matchup.get("rating")
+    role_direction = role_matchup.get("direction")
+    if role_rating in {"favorable", "tough", "neutral"}:
+        supports_model = (side == "MORE" and role_direction == "supports_more") or (side == "LESS" and role_direction == "supports_less")
+        conflicts_model = (side == "MORE" and role_direction == "supports_less") or (side == "LESS" and role_direction == "supports_more")
+        direction = "neutral"
+        score = 1
+        strength = "weak"
+        if supports_model:
+            direction = str(role_direction)
+            score = 4
+        elif conflicts_model:
+            direction = "conflicting"
+            score = -5
+        signals.append(
+            _signal(
+                "role_matchup_context",
+                "Role Matchup",
+                direction,
+                strength,
+                score,
+                str(role_matchup.get("fact") or "Role matchup context is available."),
+                {
+                    "rating": role_rating,
+                    "role": (role_matchup.get("player_role") or {}).get("label"),
+                    "allowance": role_matchup.get("allowance"),
+                },
+                list(role_matchup.get("warnings") or [])[:3],
+            )
+        )
+    else:
+        signals.append(
+            _signal(
+                "role_matchup_context",
+                "Role Matchup",
+                "missing",
+                "none",
+                -3,
+                str(role_matchup.get("fact") or "Role matchup context is unavailable."),
+                {},
+                list(role_matchup.get("warnings") or [])[:3],
+            )
+        )
 
     if game.get("spread") is None or game.get("total") is None:
         signals.append(_signal("game_environment", "Game Environment", "missing", "none", -8, "Spread/total game context is missing.", game))

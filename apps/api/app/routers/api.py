@@ -39,6 +39,7 @@ from ..services.injuries import (
     refresh_injuries,
     update_status_snapshot,
 )
+from ..services.matchup_context import matchup_context_for_prop
 from ..services.odds_api import estimate_refresh, refresh_game, refresh_today
 from ..services.ops import daily_prep_status, refresh_current_board, run_daily_prep
 from ..services.player_splits import player_logs, player_splits
@@ -436,6 +437,14 @@ async def post_readiness_watch_ready_edges(payload: WatchReadyEdgesIn) -> dict[s
 @router.get("/context/status")
 async def get_context_status() -> dict[str, Any]:
     return context_status()
+
+
+@router.get("/context/matchup/{prop_snapshot_id}")
+async def get_matchup_context(prop_snapshot_id: int) -> dict[str, Any]:
+    detail = prop_detail(prop_snapshot_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Prop not found.")
+    return matchup_context_for_prop(detail)
 
 
 @router.get("/hermes/status")

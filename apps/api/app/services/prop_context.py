@@ -5,6 +5,7 @@ from typing import Any
 from ..db import connect, row_to_dict, rows_to_dicts
 from .entity_matching import match_provenance
 from .injuries import UNAVAILABLE_STATUSES, UNRESOLVED_STATUSES, latest_availability
+from .matchup_context import matchup_context_for_prop
 from .stat_math import prop_type_to_stat_key
 from .team_context import game_context, opponent_context_for_prop
 from .team_repair import team_assignment_provenance
@@ -136,6 +137,9 @@ def _context_chips(context: dict[str, Any]) -> list[dict[str, str]]:
     opponent_notes = context["opponent_context"].get("notes") or []
     if opponent_notes:
         chips.append({"tone": "info", "text": opponent_notes[0]})
+    role_matchup = context.get("role_matchup_context") or {}
+    if role_matchup.get("rating") and role_matchup.get("rating") != "unknown":
+        chips.append({"tone": "info", "text": f"matchup {role_matchup['rating']}"})
     return chips[:4]
 
 
@@ -160,6 +164,14 @@ def context_adjustments(context: dict[str, Any]) -> dict[str, Any]:
     opponent_adjustment = int(context["opponent_context"].get("confidence_adjustment") or 0)
     confidence += opponent_adjustment
     notes.extend((context["opponent_context"].get("notes") or [])[:2])
+    role_matchup = context.get("role_matchup_context") or {}
+    matchup_adjustment = int(role_matchup.get("confidence_adjustment") or 0)
+    if role_matchup.get("rating") == "favorable":
+        notes.append(role_matchup.get("fact") or "Role matchup is favorable.")
+        confidence += matchup_adjustment
+    elif role_matchup.get("rating") == "tough":
+        risks.append(role_matchup.get("fact") or "Role matchup is tough.")
+        confidence -= matchup_adjustment
     return {"confidence": confidence, "notes": notes, "risks": risks}
 
 
@@ -175,11 +187,13 @@ def prop_context(detail: dict[str, Any]) -> dict[str, Any]:
         availability = latest_availability(stats_id, game_id)
     teammate_context = teammate_context_for_prop(detail, stats_id)
     opponent_context = opponent_context_for_prop(detail, stats_id)
+    role_matchup_context = matchup_context_for_prop(detail, stats_id)
     game = game_context(int(detail["game_id"]), player_team_name) if detail.get("game_id") else {}
     context = {
         "availability": availability,
         "teammate_context": teammate_context,
         "opponent_context": opponent_context,
+        "role_matchup_context": role_matchup_context,
         "game_context": game,
     }
     context["context_adjustments"] = context_adjustments(context)

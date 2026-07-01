@@ -60,6 +60,7 @@ import type {
   ReconciliationAudit,
   RetentionPlan,
   ResultsCoverage,
+  RoleMatchupContextBlock,
   PropDetail,
   PropRow,
   ResultsData,
@@ -271,6 +272,26 @@ function marketHelp(label: string | null | undefined, propType?: string | null) 
     player_triple_double: "Triple-double"
   };
   return fullNames[key] || fullNames[text] || `${label || "Market"} prop market.`;
+}
+
+function matchupTone(rating: string | null | undefined) {
+  if (rating === "favorable") return "info";
+  if (rating === "tough") return "warning";
+  return "info";
+}
+
+function matchupLabel(context: RoleMatchupContextBlock | null | undefined) {
+  if (!context) return "matchup unknown";
+  const rating = context.rating && context.rating !== "unknown" ? context.rating : "matchup";
+  return `${rating}: ${context.player_role?.label ?? "role"}`;
+}
+
+function matchupHelp(context: RoleMatchupContextBlock | null | undefined) {
+  if (!context) return "Role matchup context is unavailable.";
+  const sample = context.allowance?.season_sample_size ?? 0;
+  const fact = context.fact || "Role matchup context compares this player's role bucket against what the opponent has allowed in stored logs.";
+  const warning = context.warnings?.[0] ? ` Warning: ${context.warnings[0]}` : "";
+  return `${fact} Sample: ${sample} player-games.${warning}`;
 }
 
 function sortValue(market: GroupedMarket, sortBy: string) {
@@ -1585,6 +1606,13 @@ function GroupedSpotlight({
                     </span>
                   </InfoTip>
                 )}
+                {market.role_matchup_context && (
+                  <InfoTip text={matchupHelp(market.role_matchup_context)}>
+                    <span className={`context-chip context-${matchupTone(market.role_matchup_context.rating)}`}>
+                      {matchupLabel(market.role_matchup_context)}
+                    </span>
+                  </InfoTip>
+                )}
                 {reviewMode && (
                   <InfoTip text={readinessHelp(market.readiness?.status)}>
                     <span className="risk-badge">{market.readiness?.status ?? "review"}</span>
@@ -1721,6 +1749,13 @@ function GroupedMarketCard({
               </span>
             </InfoTip>
           )}
+          {market.role_matchup_context && (
+            <InfoTip text={matchupHelp(market.role_matchup_context)}>
+              <span className={`context-chip context-${matchupTone(market.role_matchup_context.rating)}`}>
+                {matchupLabel(market.role_matchup_context)}
+              </span>
+            </InfoTip>
+          )}
           {market.conviction && (
             <InfoTip text={convictionHelp(market.conviction.label, market.conviction.score)}>
               <span className={convictionClass[market.conviction.label] ?? "label"}>
@@ -1794,6 +1829,11 @@ function GroupedMarketCard({
             {message}
           </span>
         ))}
+        {market.role_matchup_context?.fact && (
+          <InfoTip text={matchupHelp(market.role_matchup_context)}>
+            <span>{market.role_matchup_context.fact}</span>
+          </InfoTip>
+        )}
         {market.game_context?.spread !== null && market.game_context?.spread !== undefined && <span>Spread {fmtNum(market.game_context.spread)}</span>}
         {market.game_context?.total !== null && market.game_context?.total !== undefined && <span>Total {fmtNum(market.game_context.total)}</span>}
       </div>
@@ -2296,6 +2336,30 @@ function PropPage() {
         <Panel title="Teammate context" icon={Activity}>
           <FactList title="Notes" items={((evidence?.teammate_context?.notes as string[] | undefined) ?? [])} />
           <pre className="status-json compact-json">{JSON.stringify(evidence?.teammate_context ?? {}, null, 2)}</pre>
+        </Panel>
+        <Panel title="Matchup context" icon={ShieldCheck}>
+          <div className="stat-grid">
+            <Stat label="Role" value={String(evidence?.role_matchup_context?.player_role?.label ?? "-")} compact />
+            <Stat label="Rating" value={String(evidence?.role_matchup_context?.rating ?? "unknown")} compact />
+            <Stat label="Stat" value={String(evidence?.role_matchup_context?.stat_label ?? "-")} compact />
+            <Stat label="Opponent" value={String(evidence?.role_matchup_context?.opponent?.name ?? "-")} compact />
+            <Stat label="Season" value={fmtNum(evidence?.role_matchup_context?.allowance?.season_avg)} />
+            <Stat label="Last 10" value={fmtNum(evidence?.role_matchup_context?.allowance?.last_10_avg)} />
+            <Stat label="Last 5" value={fmtNum(evidence?.role_matchup_context?.allowance?.last_5_avg)} />
+            <Stat label="Sample" value={String(evidence?.role_matchup_context?.allowance?.season_sample_size ?? 0)} compact />
+            <Stat
+              label="Rank"
+              value={
+                evidence?.role_matchup_context?.allowance?.rank_high_allowed
+                  ? `${evidence.role_matchup_context.allowance.rank_high_allowed}/${evidence.role_matchup_context.allowance.teams_ranked ?? "-"}`
+                  : "-"
+              }
+              compact
+            />
+          </div>
+          {evidence?.role_matchup_context?.fact && <p className="note">{evidence.role_matchup_context.fact}</p>}
+          <FactList title="Role reasons" items={evidence?.role_matchup_context?.player_role?.reasons ?? []} />
+          <FactList title="Warnings" items={evidence?.role_matchup_context?.warnings ?? []} />
         </Panel>
         <Panel title="Opponent context" icon={ShieldCheck}>
           <FactList title="Notes" items={((evidence?.opponent_context?.notes as string[] | undefined) ?? [])} />
