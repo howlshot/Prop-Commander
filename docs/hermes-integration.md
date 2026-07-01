@@ -1,6 +1,6 @@
 # Hermes Local Analyst Integration
 
-Prop Commander v0.8 Phase 1 can call Hermes as a local-only analyst for pre-game context review. Hermes is advisory only. It does not replace The Odds API, write trusted board odds, update projections, or overwrite manual/official player availability.
+Prop Commander v0.8 can call Hermes as a local-only analyst for pre-game context review. Hermes is advisory only. It does not replace The Odds API, write trusted board odds, update projections, or overwrite manual/official player availability.
 
 ## Setup
 
@@ -13,6 +13,9 @@ HERMES_TIMEOUT_SECONDS=90
 HERMES_TOOLSETS=web,browser
 HERMES_MAX_PROMPT_CHARS=24000
 HERMES_REQUIRE_JSON=true
+HERMES_SCHEDULE_MAX_GAMES=6
+HERMES_REVIEW_BEFORE_TIP_MINUTES=90
+SCHEDULER_ENABLE_HERMES_REVIEWS=false
 ```
 
 To enable local review, set `HERMES_ENABLED=true` in `.env.local`. The browser never calls Hermes directly; FastAPI runs the local Hermes CLI subprocess.
@@ -23,6 +26,7 @@ To enable local review, set `HERMES_ENABLED=true` in `.env.local`. The browser n
 2. Run `Refresh Context` for deterministic availability and role-context notes.
 3. Run `Context + Hermes Review` when you want Hermes to check public sources for late status and role-shift context.
 4. Review Hermes findings on prop detail before watching ready edges.
+5. Optional: enable `hermes_context_review` as a scheduler job after manual reviews are stable.
 
 API examples:
 
@@ -89,6 +93,33 @@ Hermes must return JSON only:
 
 If Hermes times out, is disabled, is missing, or returns invalid JSON, Prop Commander stores warnings and keeps the regular board/context flow usable.
 
+## Scheduler
+
+Phase 2 adds an opt-in scheduler job named `hermes_context_review`.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/hermes_context_review/run \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true}'
+```
+
+Live scheduled Hermes reviews require `SCHEDULER_ENABLE_HERMES_REVIEWS=true` unless the job is run manually with `force=true`.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/hermes_context_review/run \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":false,"force":true}'
+```
+
+The job only targets today's current-board games, limited by `HERMES_SCHEDULE_MAX_GAMES`. Dry runs build the packet and scheduler history only; they do not call Hermes or write context rows.
+
+Recommended timing:
+
+1. Manual context refresh after board load.
+2. Hermes review 90 minutes before first tip.
+3. Hermes review again 30-60 minutes before tip when you are actively selecting ready edges.
+4. Review resulting prop impacts before adding evaluation/watchlist items.
+
 ## Limits
 
-Phase 1 is manual only. It does not add scheduler jobs, source promotion, trusted odds scraping, projection changes, or the full analyst bridge. If Phase 1 is stable, the next phase can add scheduled context checks and broader source probing while keeping trusted board data isolated.
+Hermes does not add source promotion, trusted odds scraping, projection changes, or the full analyst bridge. A later phase can evaluate broader source probing while keeping trusted board data isolated.

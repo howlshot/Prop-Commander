@@ -246,7 +246,11 @@ def test_context_refresh_with_hermes_stores_advisory_impacts_only(temp_db: Path,
     monkeypatch.setattr("app.services.pre_game_context.run_hermes_context_review", fake_hermes)
     result = asyncio.run(pre_game_context_refresh(include_ai=False, include_hermes=True, dry_run=False))
     assert result["hermes"]["status"] == "success"
+    assert result["hermes"]["summary"]["status_update_count"] == 1
+    assert result["hermes"]["summary"]["sources_checked_count"] == 1
     assert any(impact["impact_type"] == "hermes_status_update" for impact in result["prop_impacts"])
+    status = context_status()
+    assert status["hermes"]["status_update_count"] == 1
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM context_prop_impacts WHERE impact_type = 'hermes_status_update'").fetchone()[0] >= 1
         assert conn.execute("SELECT COUNT(*) FROM player_status_snapshots").fetchone()[0] == 1

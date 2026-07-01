@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import ROOT, get_settings
-from ..db import json_dumps
+from ..db import connect, json_dumps, row_to_dict
 
 
 HERMES_PROMPT_VERSION = "hermes_pre_game_context_v1"
@@ -66,6 +66,7 @@ async def hermes_status() -> dict[str, Any]:
         "model": None,
         "version": None,
         "detail": None,
+        "latest_review": latest_hermes_review_summary(),
     }
     if not settings.hermes_enabled:
         return {**base, "status": "disabled", "detail": "Set HERMES_ENABLED=true to enable local Hermes reviews."}
@@ -143,6 +144,8 @@ def _review_prompt(packet: dict[str, Any]) -> str:
 
 def _parse_json_stdout(stdout: str) -> dict[str, Any]:
     text = stdout.strip()
+    if not text:
+        raise ValueError("Hermes returned empty stdout.")
     if text.startswith("```"):
         text = text.strip("`")
         if text.lower().startswith("json"):
@@ -151,6 +154,68 @@ def _parse_json_stdout(stdout: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("Hermes response JSON must be an object.")
     return parsed
+
+
+def hermes_result_summary(result: dict[str, Any] | None) -> dict[str, Any]:
+    result = result or {}
+    output = result.get("output") or {}
+    if not isinstance(output, dict):
+        output = {}
+    status_updates = list(output.get("status_updates") or [])
+    role_notes = list(output.get("role_shift_notes") or [])
+    edge_warnings = list(output.get("ready_edge_warnings") or [])
+    sources = list(output.get("sources_checked") or [])
+    warnings = list(dict.fromkeys([*(result.get("warnings") or []), *(output.get("warnings") or [])]))
+    status = str(result.get("status") or "skipped")
+    return {
+        "status": status,
+        "available": result.get("available"),
+        "success": status == "success",
+        "sources_checked_count": len(sources),
+        "status_update_count": len(status_updates),
+        "role_note_count": len(role_notes),
+        "ready_edge_warning_count": len(edge_warnings),
+        "warning_count": len(warnings),
+        "warnings": warnings,
+        "last_successful_review_time": result.get("finished_at") if status == "success" else None,
+    }
+
+
+def latest_hermes_review_summary() -> dict[str, Any] | None:
+    try:
+        with connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, status, started_at, finished_at, metadata_json
+                FROM context_refresh_runs
+                ORDER BY datetime(started_at) DESC, id DESC
+                LIMIT 25
+                """
+            ).fetchall()
+    except Exception:
+        return None
+    latest: dict[str, Any] | None = None
+    last_success: str | None = None
+    for row in rows:
+        data = row_to_dict(row) or {}
+        try:
+            metadata = json.loads(data.get("metadata_json") or "{}")
+        except Exception:
+            metadata = {}
+        hermes = metadata.get("hermes")
+        summary = metadata.get("hermes_summary")
+        if not hermes and not summary:
+            continue
+        summary = dict(summary or hermes_result_summary(hermes if isinstance(hermes, dict) else {}))
+        summary["context_run_id"] = data.get("id")
+        summary["started_at"] = data.get("started_at")
+        summary["finished_at"] = data.get("finished_at")
+        if summary.get("success") and not last_success:
+            last_success = data.get("finished_at") or data.get("started_at")
+        latest = latest or summary
+    if latest and last_success:
+        latest["last_successful_review_time"] = last_success
+    return latest
 
 
 def _validate_output(payload: dict[str, Any]) -> dict[str, Any]:

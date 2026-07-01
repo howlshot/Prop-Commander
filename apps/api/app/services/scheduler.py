@@ -21,7 +21,8 @@ from .model_quality_activation import activate_model_quality
 from .notifications import create_notification, list_notifications
 from .odds_api import estimate_refresh, refresh_today
 from .ops import refresh_current_board
-from .queries import latest_sync
+from .pre_game_context import build_context_packet, pre_game_context_refresh
+from .queries import dashboard_grouped, latest_sync
 from .source_validation import capture_history, capture_sources, source_validation
 from .team_repair import repair_current_board_teams
 from .watchlist import list_watchlist_items, refresh_watchlist_items
@@ -29,7 +30,8 @@ from .watchlist import list_watchlist_items, refresh_watchlist_items
 
 ODDS_JOBS = {"trusted_major_board_refresh", "trusted_game_context_refresh", "trusted_watchlist_refresh", "secondary_markets_refresh"}
 SUPPLEMENTAL_JOBS = {"bovada_source_capture"}
-EXTERNAL_JOBS = ODDS_JOBS | {"bovada_source_capture", "injury_refresh", "stats_refresh"}
+HERMES_JOBS = {"hermes_context_review"}
+EXTERNAL_JOBS = ODDS_JOBS | {"bovada_source_capture", "injury_refresh", "stats_refresh", "hermes_context_review"}
 LOCAL_JOBS = {"watchlist_summary_refresh", "closing_line_compute", "grade_final_games", "model_quality_activation"}
 NO_FORCE_JOBS = ODDS_JOBS
 RUNNING_TASK: asyncio.Task[None] | None = None
@@ -61,6 +63,11 @@ JOB_DEFINITIONS: dict[str, dict[str, Any]] = {
         "label": "Bovada source capture",
         "description": "Capture experimental Bovada supplemental coverage without mutating trusted board rows.",
         "config": {"cadence_slot": "manual", "run_bovada": True, "store_raw": True},
+    },
+    "hermes_context_review": {
+        "label": "Hermes context review",
+        "description": "Run local Hermes analyst review for today's current-board context. Advisory notes only.",
+        "config": {"include_ai": False, "include_hermes": True},
     },
     "injury_refresh": {
         "label": "Injury refresh",
@@ -315,6 +322,7 @@ def _settings_status() -> dict[str, Any]:
         "min_odds_requests_remaining": settings.scheduler_min_odds_requests_remaining,
         "daily_odds_request_budget": settings.scheduler_daily_odds_request_budget,
         "bovada_captures_enabled": settings.scheduler_enable_bovada_captures,
+        "hermes_reviews_enabled": settings.scheduler_enable_hermes_reviews,
     }
 
 
@@ -377,6 +385,7 @@ def freshness_indicators() -> dict[str, Any]:
         "closing_lines": latest("closing_line_compute"),
         "grading": latest("grade_final_games"),
         "source_capture": latest("bovada_source_capture"),
+        "hermes_context": latest("hermes_context_review"),
     }
 
 
@@ -704,6 +713,44 @@ async def _execute_job(job_name: str, config: dict[str, Any], *, force: bool, dr
         if not dry_run and not force and _capture_exists_today(str(payload["cadence_slot"])):
             return {"status": "skipped", "reason": "capture_exists_today", "warnings": ["A live capture already exists for this slot today."]}
         return await capture_sources(payload)
+    if job_name == "hermes_context_review":
+        game_ids = _hermes_context_game_ids(max_games=int(config.get("max_games") or get_settings().hermes_schedule_max_games))
+        if dry_run:
+            packet = build_context_packet(game_ids)["packet"]
+            return {
+                "status": "dry_run",
+                "game_ids": game_ids,
+                "players_checked": len(packet.get("players_with_props") or []),
+                "warnings": [] if game_ids else ["No today games found for Hermes context review."],
+            }
+        settings = get_settings()
+        if not settings.scheduler_enable_hermes_reviews and not force:
+            return {
+                "status": "skipped",
+                "reason": "SCHEDULER_ENABLE_HERMES_REVIEWS is false.",
+                "warnings": ["Hermes scheduled reviews are disabled."],
+            }
+        if not game_ids:
+            return {"status": "skipped", "reason": "no_today_games", "warnings": ["No today games found for Hermes context review."]}
+        result = await pre_game_context_refresh(
+            game_ids=game_ids,
+            include_ai=False,
+            include_hermes=True,
+            dry_run=False,
+            refresh_injury_report=False,
+        )
+        return {
+            "status": result.get("status", "success"),
+            "context": {
+                "run_id": result.get("run_id"),
+                "games_checked": result.get("games_checked"),
+                "players_checked": result.get("players_checked"),
+                "affected_props": result.get("affected_props"),
+                "hermes": result.get("hermes"),
+            },
+            "warnings": result.get("warnings") or [],
+            "db_mutations_performed": True,
+        }
     if job_name == "injury_refresh":
         if dry_run:
             return {"status": "dry_run", "injuries": injuries_status(), "warnings": []}
@@ -735,6 +782,16 @@ async def _execute_job(job_name: str, config: dict[str, Any], *, force: bool, dr
             refresh_board=False,
         )
     raise ValueError(f"Unknown scheduler job: {job_name}")
+
+
+def _hermes_context_game_ids(max_games: int = 6) -> list[int]:
+    try:
+        board = dashboard_grouped(include_secondary=False)
+    except Exception:
+        return []
+    matchups = list(board.get("matchups") or [])
+    today = [int(row.get("game_id") or 0) for row in matchups if row.get("is_today")]
+    return [game_id for game_id in today if game_id][: max(1, max_games)]
 
 
 def _capture_exists_today(cadence_slot: str) -> bool:
@@ -873,6 +930,10 @@ def _daily_cycle_skip_reason(
         return "supplemental_sources_excluded"
     if job_name in SUPPLEMENTAL_JOBS and (no_paid_calls or dry_run):
         return "no_live_supplemental_fetches"
+    if job_name in HERMES_JOBS and no_paid_calls:
+        return "no_external_provider_calls"
+    if job_name in HERMES_JOBS and dry_run:
+        return "dry_run_external_provider"
     if job_name in {"stats_refresh", "injury_refresh"} and no_paid_calls:
         return "no_external_provider_calls"
     if job_name in {"stats_refresh", "injury_refresh"} and dry_run:

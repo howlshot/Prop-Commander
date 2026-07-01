@@ -55,6 +55,7 @@ class Settings:
     scheduler_min_odds_requests_remaining: int
     scheduler_daily_odds_request_budget: int | None
     scheduler_enable_bovada_captures: bool
+    scheduler_enable_hermes_reviews: bool
     db_path: Path
     codex_bridge_url: str
     hermes_enabled: bool
@@ -63,6 +64,8 @@ class Settings:
     hermes_toolsets: str
     hermes_max_prompt_chars: int
     hermes_require_json: bool
+    hermes_schedule_max_games: int
+    hermes_review_before_tip_minutes: int
     injury_report_url: str
     availability_default_policy: str
 
@@ -100,6 +103,7 @@ def get_settings() -> Settings:
         scheduler_min_odds_requests_remaining=int(os.getenv("SCHEDULER_MIN_ODDS_REQUESTS_REMAINING", "50") or "50"),
         scheduler_daily_odds_request_budget=int(scheduler_budget) if scheduler_budget and scheduler_budget.isdigit() else None,
         scheduler_enable_bovada_captures=os.getenv("SCHEDULER_ENABLE_BOVADA_CAPTURES", "false").lower() in {"1", "true", "yes", "on"},
+        scheduler_enable_hermes_reviews=os.getenv("SCHEDULER_ENABLE_HERMES_REVIEWS", "false").lower() in {"1", "true", "yes", "on"},
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
         hermes_enabled=os.getenv("HERMES_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
@@ -108,6 +112,8 @@ def get_settings() -> Settings:
         hermes_toolsets=os.getenv("HERMES_TOOLSETS", "web,browser"),
         hermes_max_prompt_chars=int(os.getenv("HERMES_MAX_PROMPT_CHARS", "24000") or "24000"),
         hermes_require_json=os.getenv("HERMES_REQUIRE_JSON", "true").lower() in {"1", "true", "yes", "on"},
+        hermes_schedule_max_games=int(os.getenv("HERMES_SCHEDULE_MAX_GAMES", "6") or "6"),
+        hermes_review_before_tip_minutes=int(os.getenv("HERMES_REVIEW_BEFORE_TIP_MINUTES", "90") or "90"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),
         availability_default_policy=os.getenv("AVAILABILITY_DEFAULT_POLICY", "assume_available_unless_listed"),
     )

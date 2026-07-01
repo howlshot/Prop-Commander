@@ -867,6 +867,9 @@ function PreGameContextCard({
   const metadata = latestRun?.metadata ?? {};
   const counts = result?.status_counts ?? ((metadata.status_counts as Record<string, number> | undefined) ?? {});
   const hermes = result?.hermes ?? ((metadata.hermes as PreGameContextResult["hermes"] | undefined) ?? null);
+  const hermesSummary =
+    result?.hermes?.summary ??
+    ((metadata.hermes_summary as Record<string, unknown> | undefined) ?? ((metadata.hermes as Record<string, unknown> | undefined)?.summary as Record<string, unknown> | undefined) ?? {});
   const hermesState = hermes?.status ?? hermesStatus?.status ?? "not run";
   return (
     <section className="context-refresh-card">
@@ -887,6 +890,9 @@ function PreGameContextCard({
           <Stat label="Unavailable" value={String(counts.unavailable ?? "-")} compact />
           <Stat label="AI" value={String(result?.ai?.status ?? latestRun?.ai_status ?? "not run")} compact />
           <Stat label="Hermes" value={String(hermesState)} compact />
+          <Stat label="Hermes role notes" value={asText(hermesSummary.role_note_count, "-")} compact />
+          <Stat label="Hermes warnings" value={asText(hermesSummary.warning_count, "-")} compact />
+          <Stat label="Hermes sources" value={asText(hermesSummary.sources_checked_count, "-")} compact />
         </div>
         {(result?.next_action || warnings[0]) && (
           <div className="context-refresh-note">
@@ -919,6 +925,7 @@ function PreGameContextCard({
 
 function HermesStatusCard({ hermes }: { hermes: HermesStatus | null }) {
   if (!hermes) return null;
+  const latest = hermes.latest_review ?? {};
   return (
     <section className="subpanel">
       <div className="panel-heading compact-heading">
@@ -932,6 +939,9 @@ function HermesStatusCard({ hermes }: { hermes: HermesStatus | null }) {
         <Stat label="Model" value={hermes.model ?? "-"} compact />
         <Stat label="Toolsets" value={hermes.toolsets ?? "-"} compact />
         <Stat label="Timeout" value={hermes.timeout_seconds ? `${hermes.timeout_seconds}s` : "-"} compact />
+        <Stat label="Last review" value={fmtDate(latest.finished_at as string | undefined)} compact />
+        <Stat label="Last success" value={fmtDate(latest.last_successful_review_time as string | undefined)} compact />
+        <Stat label="Last warnings" value={asText(latest.warning_count, "-")} compact />
       </div>
       <p className="note">
         Hermes is local-only and advisory. It can add sourced review notes to pre-game context, but it does not update

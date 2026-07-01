@@ -9,7 +9,7 @@ import httpx
 from ..config import get_settings
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
 from .ai_bridge import bridge_status
-from .hermes_agent import run_hermes_context_review
+from .hermes_agent import hermes_result_summary, latest_hermes_review_summary, run_hermes_context_review
 from .injuries import UNAVAILABLE_STATUSES, UNRESOLVED_STATUSES, latest_availability, refresh_injuries
 from .notifications import create_notification
 from .prop_context import teammate_context_for_prop
@@ -74,6 +74,7 @@ def context_status() -> dict[str, Any]:
     latest = _latest_context_run()
     return {
         "latestRun": latest,
+        "hermes": latest_hermes_review_summary(),
         "freshnessPolicy": {
             "recommended": "Run before selecting ready edges and again 30-60 minutes before tip.",
             "staleAfterMinutes": 90,
@@ -573,6 +574,7 @@ async def pre_game_context_refresh(
             "output": hermes_result.get("output"),
             "warnings": hermes_result.get("warnings") or [],
         },
+        "hermes_summary": hermes_result_summary(hermes_result),
     }
     run_id: int | None = None
     if not dry_run:
@@ -636,6 +638,7 @@ async def pre_game_context_refresh(
             "available": hermes_result.get("available"),
             "output": hermes_result.get("output"),
             "packet_hash": metadata["ai_packet_hash"],
+            "summary": metadata["hermes_summary"],
         },
         "warnings": warnings,
         "next_action": _next_action(unavailable, impacts, policy_default, ai_result),

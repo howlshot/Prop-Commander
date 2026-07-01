@@ -36,6 +36,12 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `SCHEDULER_MIN_ODDS_REQUESTS_REMAINING=50`
    - `SCHEDULER_DAILY_ODDS_REQUEST_BUDGET=` optional
    - `SCHEDULER_ENABLE_BOVADA_CAPTURES=false`
+   - `SCHEDULER_ENABLE_HERMES_REVIEWS=false`
+   - `HERMES_ENABLED=false`
+   - `HERMES_BIN=/Users/user/.local/bin/hermes`
+   - `HERMES_TOOLSETS=web,browser`
+   - `HERMES_SCHEDULE_MAX_GAMES=6`
+   - `HERMES_REVIEW_BEFORE_TIP_MINUTES=90`
 4. Install dependencies:
 
 ```bash
@@ -434,6 +440,7 @@ Available jobs:
 - `trusted_watchlist_refresh`: active watchlist markets only, then watchlist movement refresh.
 - `secondary_markets_refresh`: secondary/noisy prop markets only.
 - `bovada_source_capture`: experimental supplemental Bovada capture only.
+- `hermes_context_review`: local Hermes pre-game context review for today's board; advisory notes only.
 - `injury_refresh`: injury report refresh, optionally safe inference.
 - `stats_refresh`: ESPN recent player logs.
 - `watchlist_summary_refresh`: recompute watchlist summaries/events from stored data.
@@ -465,6 +472,13 @@ Bovada scheduler policy:
 - Bovada never mutates `player_prop_snapshots`, projections, labels, readiness, grading, CLV, or Model Quality truth.
 
 Recommended capture cadence remains morning, midday, pre-tip, and final pre-tip. Recommended Odds cadence is sparse major refreshes, watchlist-only refreshes once you have active watches, game-context-only refreshes for spread/total updates, and manual/rare secondary-only refreshes.
+
+Hermes scheduler policy:
+
+- Hermes remains local-only and advisory.
+- Scheduled live Hermes reviews require `SCHEDULER_ENABLE_HERMES_REVIEWS=true` or an explicit manual `force=true` run.
+- Dry runs build the context packet and write scheduler history only; they do not call Hermes or write context rows.
+- Hermes may add advisory context impacts but never overwrites manual/official availability, projections, recommendations, readiness, trusted odds, CLV, or grading.
 
 ### Notification Digest
 

@@ -29,6 +29,7 @@ def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("SCHEDULER_MODE", "conservative")
     monkeypatch.setenv("SCHEDULER_ENABLE_BOVADA_CAPTURES", "false")
+    monkeypatch.setenv("SCHEDULER_ENABLE_HERMES_REVIEWS", "false")
     monkeypatch.setenv("ODDS_REFRESH_DEFAULT_MODE", "major")
     monkeypatch.setenv("ODDS_INCLUDE_H2H_DEFAULT", "false")
     init_db()
@@ -45,11 +46,19 @@ def test_scheduler_schema_and_defaults(temp_db: Path) -> None:
         "trusted_major_board_refresh",
         "trusted_watchlist_refresh",
         "bovada_source_capture",
+        "hermes_context_review",
         "model_quality_activation",
     }
     assert all(job["enabled"] is False for job in jobs)
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM scheduler_jobs").fetchone()[0] >= 11
+
+
+def test_hermes_scheduler_job_seeded_disabled_by_default(temp_db: Path) -> None:
+    jobs = {job["job_name"]: job for job in list_scheduler_jobs()["jobs"]}
+    job = jobs["hermes_context_review"]
+    assert job["enabled"] is False
+    assert job["config"]["include_hermes"] is True
 
 
 def test_manual_dry_run_logs_without_domain_mutation(temp_db: Path) -> None:
@@ -96,6 +105,48 @@ def test_bovada_capture_dry_run_works_when_scheduled_live_capture_disabled(temp_
     assert result["summary"]["dry_run"] is True
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM source_coverage_snapshots").fetchone()[0] == 0
+
+
+def test_hermes_scheduler_dry_run_writes_no_context_rows(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.scheduler._hermes_context_game_ids", lambda max_games=6: [1])
+    result = asyncio.run(run_scheduler_job("hermes_context_review", dry_run=True))
+    assert result["status"] == "dry_run"
+    assert result["summary"]["game_ids"] == [1]
+    assert result["summary"]["external_calls_attempted"] is False
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM context_refresh_runs").fetchone()[0] == 0
+
+
+def test_hermes_scheduler_live_skip_requires_enable_or_force(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.scheduler._hermes_context_game_ids", lambda max_games=6: [1])
+    result = asyncio.run(run_scheduler_job("hermes_context_review", dry_run=False))
+    assert result["status"] == "skipped"
+    assert result["summary"]["reason"] == "SCHEDULER_ENABLE_HERMES_REVIEWS is false."
+
+
+def test_hermes_scheduler_manual_force_calls_context_refresh(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, object]] = []
+
+    async def fake_refresh(**kwargs):
+        calls.append(kwargs)
+        return {
+            "status": "success",
+            "run_id": 10,
+            "games_checked": 1,
+            "players_checked": 2,
+            "affected_props": 3,
+            "hermes": {"status": "success", "summary": {"sources_checked_count": 1}},
+            "warnings": [],
+        }
+
+    monkeypatch.setattr("app.services.scheduler._hermes_context_game_ids", lambda max_games=6: [123])
+    monkeypatch.setattr("app.services.scheduler.pre_game_context_refresh", fake_refresh)
+    result = asyncio.run(run_scheduler_job("hermes_context_review", dry_run=False, force=True))
+    assert result["status"] == "success"
+    assert calls[0]["game_ids"] == [123]
+    assert calls[0]["include_hermes"] is True
+    assert calls[0]["include_ai"] is False
+    assert result["summary"]["db_mutations_performed"] is True
 
 
 def test_update_job_and_run_history(temp_db: Path) -> None:

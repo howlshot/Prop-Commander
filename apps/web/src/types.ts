@@ -194,6 +194,7 @@ export type PreGameContextResult = {
     available?: boolean | null;
     output?: Record<string, unknown> | null;
     packet_hash?: string | null;
+    summary?: Record<string, unknown> | null;
   };
   warnings: string[];
   next_action: string;
@@ -201,6 +202,7 @@ export type PreGameContextResult = {
 
 export type ContextStatus = {
   latestRun: ContextRefreshRun | null;
+  hermes?: Record<string, unknown> | null;
   freshnessPolicy: Record<string, unknown>;
 };
 
@@ -216,6 +218,7 @@ export type HermesStatus = {
   provider?: string | null;
   model?: string | null;
   version?: string | null;
+  latest_review?: Record<string, unknown> | null;
   detail?: string | null;
 };
 
