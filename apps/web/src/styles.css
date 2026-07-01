@@ -274,15 +274,19 @@ input {
 }
 
 .spotlight-main {
-  @apply flex min-w-0 items-center gap-2;
+  @apply flex min-w-0 flex-col items-start gap-2;
+}
+
+.spotlight-tags {
+  @apply flex min-w-0 flex-wrap items-center gap-2;
 }
 
 .spotlight-main strong {
-  @apply truncate text-sm font-black text-white;
+  @apply max-w-full break-words text-sm font-black text-white;
 }
 
-.spotlight-main span:last-child {
-  @apply truncate text-xs text-white/55;
+.spotlight-market {
+  @apply max-w-full break-words rounded-md border border-command-cyan/20 bg-command-cyan/10 px-2 py-1 text-xs font-black text-command-cyan;
 }
 
 .spotlight-meta {
@@ -306,23 +310,29 @@ input {
 }
 
 .grouped-card-top {
-  @apply flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between;
+  @apply grid min-w-0 gap-3;
 }
 
 .grouped-kicker {
-  @apply truncate text-xs font-black uppercase text-command-mint;
+  @apply text-xs font-black uppercase text-command-mint;
 }
 
 .grouped-card h3 {
-  @apply mt-1 truncate text-xl font-black text-white;
+  @apply mt-1 max-w-full text-2xl font-black leading-tight text-white;
+  overflow-wrap: anywhere;
 }
 
 .grouped-card p {
-  @apply mt-1 text-xs text-white/55;
+  @apply mt-1 max-w-full text-xs text-white/55;
+  overflow-wrap: anywhere;
 }
 
 .grouped-labels {
-  @apply flex shrink-0 flex-wrap items-start gap-2;
+  @apply flex min-w-0 flex-wrap items-start gap-2;
+}
+
+.grouped-labels .info-tip {
+  @apply max-w-full;
 }
 
 .grouped-labels .risk-badge {
@@ -331,6 +341,40 @@ input {
 
 .grouped-stats {
   @apply mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5;
+}
+
+.market-focus {
+  @apply mt-4 grid gap-2 rounded-lg border border-command-cyan/30 bg-command-cyan/[0.075] p-3;
+  grid-template-columns: minmax(0, 1.6fr) repeat(3, minmax(8rem, 1fr));
+}
+
+.market-focus > div {
+  @apply min-w-0 rounded-md border border-white/10 bg-black/20 p-3;
+}
+
+.market-focus span {
+  @apply block text-xs font-black uppercase text-command-cyan/75;
+}
+
+.market-focus strong {
+  @apply mt-1 block text-base font-black leading-tight text-white;
+  overflow-wrap: anywhere;
+}
+
+.market-focus-primary strong {
+  @apply text-xl;
+}
+
+@media (max-width: 900px) {
+  .market-focus {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .market-focus {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .reason-row {
@@ -346,7 +390,23 @@ input {
 }
 
 .context-chip {
-  @apply inline-flex items-center rounded-md border px-2 py-1 text-xs font-black;
+  @apply inline-flex max-w-full items-center rounded-md border px-2 py-1 text-xs font-black;
+  overflow-wrap: anywhere;
+}
+
+.info-tip {
+  @apply relative inline-flex min-w-0;
+}
+
+.info-tip::after {
+  content: attr(data-tip);
+  @apply pointer-events-none absolute left-0 top-full z-30 mt-2 hidden w-64 rounded-md border border-command-cyan/30 bg-command-ink px-3 py-2 text-xs font-bold normal-case leading-snug text-white shadow-xl;
+}
+
+.info-tip:hover::after,
+.info-tip:focus::after,
+.info-tip:focus-within::after {
+  @apply block;
 }
 
 .context-info {
@@ -545,6 +605,14 @@ tbody tr {
 
 .readiness-callout > strong {
   @apply mr-3 font-black capitalize;
+}
+
+.panel-subtitle {
+  @apply mb-3 text-xs text-white/50;
+}
+
+.collapse-button {
+  @apply mb-3 inline-flex items-center gap-2 rounded-md border border-white/10 bg-white/[0.055] px-3 py-2 text-xs font-black text-white hover:border-command-mint/50 hover:text-command-mint;
 }
 
 .fact-list {

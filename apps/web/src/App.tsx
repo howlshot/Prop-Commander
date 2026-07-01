@@ -6,6 +6,8 @@ import {
   Archive,
   BarChart3,
   Bookmark,
+  ChevronDown,
+  ChevronUp,
   Database,
   Gauge,
   History,
@@ -120,6 +122,69 @@ function availabilitySourceLabel(source: string | null | undefined, freshness?: 
   return source.replace(/_/g, " ");
 }
 
+function recommendationHelp(label: string | null | undefined) {
+  if (label === "PLAY") return "Model sees enough edge and confidence for an actionable candidate.";
+  if (label === "LEAN") return "Model sees some edge, but the case is not as strong as PLAY.";
+  if (label === "PASS") return "Model is too close to the line, low confidence, or not worth action.";
+  if (label === "AVOID") return "Model disagrees with the side or flags poor risk/reward.";
+  return "Recommendation label from the projection and readiness rules.";
+}
+
+function convictionHelp(label: string | null | undefined, score: number | null | undefined) {
+  const text = label ? label.replace(/_/g, " ") : "conviction";
+  return `${text} ${score ?? ""}: combined score from model edge, data quality, corroboration, and market movement.`;
+}
+
+function readinessHelp(status: string | null | undefined) {
+  if (status === "ready") return "Identity, logs, availability, and game context passed readiness checks.";
+  if (status === "limited") return "Usable with caveats; at least one data quality issue limits conviction.";
+  if (status === "needs_review") return "Blocked by identity, availability, logs, or context quality.";
+  if (status === "unavailable") return "Player availability makes this non-actionable.";
+  return "Readiness status controls whether an edge can be actionable.";
+}
+
+function availabilityHelp(source: string | null | undefined, freshness: string | null | undefined) {
+  if (freshness === "policy_default" || source === "availability_default_policy") {
+    return "No explicit injury status is stored; private MVP policy assumes available unless listed.";
+  }
+  if (source === "manual") return "Availability was manually reviewed and entered.";
+  if (source?.includes("official") || source?.includes("wnba")) return "Availability came from an official or parsed injury source.";
+  return "Availability source and freshness used by readiness and conviction.";
+}
+
+function statHelp(label: string) {
+  switch (label.toLowerCase()) {
+    case "side":
+      return "The model side for the selected best offer.";
+    case "best line":
+      return "The line attached to the best offer selected for this player and market.";
+    case "proj":
+      return "Projected mean from the current projection model.";
+    case "prob":
+      return "Estimated probability for the recommended side.";
+    case "conf":
+      return "Confidence score from model/data quality checks. Higher is better.";
+    case "market":
+      return "Sportsbook implied probability after market normalization where possible.";
+    case "edge":
+      return "Model probability minus market probability, shown in percentage points.";
+    case "signals":
+      return "Supporting / conflicting / missing corroboration signal counts.";
+    default:
+      return "";
+  }
+}
+
+function sortValue(market: GroupedMarket, sortBy: string) {
+  const offer = market.best_offer;
+  if (sortBy === "conviction") return Number(market.conviction?.score ?? -1);
+  if (sortBy === "confidence") return Number(offer.confidence ?? -1);
+  if (sortBy === "probability") return Number(offer.probability ?? -1);
+  if (sortBy === "player") return market.player_name.toLowerCase();
+  if (sortBy === "market") return market.market_label.toLowerCase();
+  return Number(market.market_vs_model?.edge_percentage_points ?? market.market_vs_model?.raw_probability_edge ?? -999);
+}
+
 function fmtTime(value: string | null | undefined) {
   if (!value) return "Time TBD";
   return new Intl.DateTimeFormat(undefined, {
@@ -218,7 +283,9 @@ function Dashboard() {
   const [recommendation, setRecommendation] = useState("all");
   const [propType, setPropType] = useState("all");
   const [book, setBook] = useState("all");
+  const [sortBy, setSortBy] = useState("edge");
   const [showAllOffers, setShowAllOffers] = useState(true);
+  const [reviewExpanded, setReviewExpanded] = useState(false);
   const [watchedKeys, setWatchedKeys] = useState<Set<string>>(new Set());
   const [watchMessage, setWatchMessage] = useState<string | null>(null);
   const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
@@ -289,22 +356,31 @@ function Dashboard() {
     if (book !== "all") {
       base = base.filter((market) => market.offers.some((offer) => offer.bookmaker === book));
     }
-    if (!query.trim()) return base;
-    const needle = query.toLowerCase();
-    return base.filter((market) =>
-      [
-        market.player_name,
-        market.market_label,
-        market.game.home_team,
-        market.game.away_team,
-        market.game.display_name,
-        ...market.offers.map((offer) => offer.bookmaker)
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(needle)
-    );
-  }, [book, groupedData?.markets, marketMatchesScope, propType, query, recommendation]);
+    if (query.trim()) {
+      const needle = query.toLowerCase();
+      base = base.filter((market) =>
+        [
+          market.player_name,
+          market.market_label,
+          market.prop_type,
+          market.team,
+          market.game.home_team,
+          market.game.away_team,
+          market.game.display_name,
+          ...market.offers.map((offer) => offer.bookmaker)
+        ]
+          .join(" ")
+          .toLowerCase()
+          .includes(needle)
+      );
+    }
+    return [...base].sort((a, b) => {
+      const left = sortValue(a, sortBy);
+      const right = sortValue(b, sortBy);
+      if (typeof left === "string" || typeof right === "string") return String(left).localeCompare(String(right));
+      return Number(right) - Number(left);
+    });
+  }, [book, groupedData?.markets, marketMatchesScope, propType, query, recommendation, sortBy]);
 
   const rawProps = useMemo(() => {
     const base = rawData?.props ?? [];
@@ -317,23 +393,27 @@ function Dashboard() {
 
   const readyEdges = useMemo(() => {
     const base = groupedData?.ready_edges ?? groupedData?.top_edges ?? [];
-    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+    return base.filter(marketMatchesScope);
   }, [groupedData?.ready_edges, groupedData?.top_edges, marketMatchesScope, scope]);
 
   const topEdges = useMemo(() => {
     const base = groupedData?.top_edges ?? [];
-    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+    return base.filter(marketMatchesScope);
   }, [groupedData?.top_edges, marketMatchesScope, scope]);
 
   const topPasses = useMemo(() => {
     const base = groupedData?.top_passes ?? [];
-    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+    return base.filter(marketMatchesScope);
   }, [groupedData?.top_passes, marketMatchesScope, scope]);
 
   const edgesNeedingReview = useMemo(() => {
     const base = groupedData?.edges_needing_review ?? [];
-    return scope.startsWith("game:") ? base.filter(marketMatchesScope) : base;
+    return base.filter(marketMatchesScope);
   }, [groupedData?.edges_needing_review, marketMatchesScope, scope]);
+
+  const spotlightReadyEdges = readyEdges.slice(0, 10);
+  const spotlightTopPasses = topPasses.slice(0, 10);
+  const spotlightReviewEdges = edgesNeedingReview.slice(0, 10);
 
   const propTypes = useMemo(() => {
     const values = new Map<string, string>();
@@ -492,9 +572,10 @@ function Dashboard() {
       {groupedData ? (
         <>
           <section className="layout-grid">
-            <Panel title="Ready edges" icon={Sparkles}>
+            <Panel title={`Ready edges (${readyEdges.length})`} icon={Sparkles}>
               {readyEdges.length ? (
                 <>
+                  <p className="panel-subtitle">Showing top 10. Use filters below to narrow by matchup, player, market, book, or recommendation.</p>
                   <div className="button-row mb-3">
                     <button className="ghost-button" onClick={() => watchReadyEdges(false)} disabled={!selectedReadyEdges.size}>
                       <Bookmark size={16} />
@@ -510,7 +591,7 @@ function Dashboard() {
                     </button>
                   </div>
                   <GroupedSpotlight
-                    markets={readyEdges}
+                    markets={spotlightReadyEdges}
                     empty="No ready edges yet."
                     selectable
                     selectedIds={selectedReadyEdges}
@@ -528,11 +609,20 @@ function Dashboard() {
                 <div className="empty-state">No ready edges yet. Next blocker: {nextReadyBlocker}</div>
               )}
             </Panel>
-            <Panel title="Edges needing review" icon={AlertTriangle}>
-              <GroupedSpotlight markets={edgesNeedingReview} empty="No blocked edges right now." reviewMode />
+            <Panel title={`Top passes (${topPasses.length})`} icon={ShieldCheck}>
+              <p className="panel-subtitle">Showing top 10 passes so the board leads with the clearest decisions.</p>
+              <GroupedSpotlight markets={spotlightTopPasses} empty="Pass candidates appear after projections run." passMode />
             </Panel>
-            <Panel title="Top passes" icon={ShieldCheck}>
-              <GroupedSpotlight markets={topPasses} empty="Pass candidates appear after projections run." passMode />
+            <Panel title={`Edges needing review (${edgesNeedingReview.length})`} icon={AlertTriangle}>
+              <button className="collapse-button" onClick={() => setReviewExpanded((value) => !value)}>
+                {reviewExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                <span>{reviewExpanded ? "Hide review queue" : "Show review queue"}</span>
+              </button>
+              {reviewExpanded ? (
+                <GroupedSpotlight markets={spotlightReviewEdges} empty="No blocked edges right now." reviewMode />
+              ) : (
+                <div className="empty-state compact">Collapsed by default. {edgesNeedingReview.length} markets can be reviewed when needed.</div>
+              )}
             </Panel>
           </section>
 
@@ -564,6 +654,8 @@ function Dashboard() {
               book={book}
               onBookChange={setBook}
               books={books}
+              sortBy={sortBy}
+              onSortByChange={setSortBy}
               showAllOffers={showAllOffers}
               onShowAllOffersChange={setShowAllOffers}
             />
@@ -652,6 +744,8 @@ function BoardControls({
   book,
   onBookChange,
   books,
+  sortBy,
+  onSortByChange,
   showAllOffers,
   onShowAllOffersChange
 }: {
@@ -663,6 +757,8 @@ function BoardControls({
   book: string;
   onBookChange: (value: string) => void;
   books: string[];
+  sortBy: string;
+  onSortByChange: (value: string) => void;
   showAllOffers: boolean;
   onShowAllOffersChange: (value: boolean) => void;
 }) {
@@ -692,10 +788,27 @@ function BoardControls({
           </option>
         ))}
       </select>
+      <select value={sortBy} onChange={(event) => onSortByChange(event.target.value)}>
+        <option value="edge">Sort: best edge</option>
+        <option value="conviction">Sort: conviction</option>
+        <option value="confidence">Sort: confidence</option>
+        <option value="probability">Sort: probability</option>
+        <option value="player">Sort: player A-Z</option>
+        <option value="market">Sort: market</option>
+      </select>
       <button className="ghost-button" onClick={() => onShowAllOffersChange(!showAllOffers)}>
         <span>{showAllOffers ? "Best offer only" : "Show all offers"}</span>
       </button>
     </div>
+  );
+}
+
+function InfoTip({ text, children }: { text: string; children: React.ReactNode }) {
+  if (!text) return <>{children}</>;
+  return (
+    <span className="info-tip" tabIndex={0} aria-label={text} data-tip={text}>
+      {children}
+    </span>
   );
 }
 
@@ -740,16 +853,30 @@ function GroupedSpotlight({
             )}
             <Link to={`/props/${offer.prop_snapshot_id}`} className="spotlight-link">
             <div className="spotlight-main">
-              <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
-              {market.conviction && <span className={convictionClass[market.conviction.label] ?? "label"}>{market.conviction.label.replace(/_/g, " ")} {market.conviction.score}</span>}
-              {market.availability && (
-                <span className={`context-chip context-${market.availability.freshness_status === "policy_default" ? "warning" : statusTone(market.availability.player_status)}`}>
-                  {availabilitySourceLabel(market.availability.source, market.availability.freshness_status)}
-                </span>
-              )}
-              {reviewMode && <span className="risk-badge">{market.readiness?.status ?? "review"}</span>}
+              <div className="spotlight-tags">
+                <InfoTip text={recommendationHelp(offer.recommendation)}>
+                  <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+                </InfoTip>
+                {market.conviction && (
+                  <InfoTip text={convictionHelp(market.conviction.label, market.conviction.score)}>
+                    <span className={convictionClass[market.conviction.label] ?? "label"}>{market.conviction.label.replace(/_/g, " ")} {market.conviction.score}</span>
+                  </InfoTip>
+                )}
+                {market.availability && (
+                  <InfoTip text={availabilityHelp(market.availability.source, market.availability.freshness_status)}>
+                    <span className={`context-chip context-${market.availability.freshness_status === "policy_default" ? "warning" : statusTone(market.availability.player_status)}`}>
+                      {availabilitySourceLabel(market.availability.source, market.availability.freshness_status)}
+                    </span>
+                  </InfoTip>
+                )}
+                {reviewMode && (
+                  <InfoTip text={readinessHelp(market.readiness?.status)}>
+                    <span className="risk-badge">{market.readiness?.status ?? "review"}</span>
+                  </InfoTip>
+                )}
+              </div>
               <strong>{market.player_name}</strong>
-              <span>{market.market_label}</span>
+              <span className="spotlight-market">{market.market_label}</span>
             </div>
             <div className="spotlight-meta">
               <span>{market.game.display_name}</span>
@@ -758,10 +885,10 @@ function GroupedSpotlight({
               </span>
             </div>
             <div className="spotlight-grid">
-              <Stat label="Side" value={sideText(offer.recommended_side)} compact />
-              <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact />
-              <Stat label="Prob" value={fmtPct(offer.probability)} compact />
-              <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
+              <Stat label="Side" value={sideText(offer.recommended_side)} compact help={statHelp("Side")} />
+              <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact help={statHelp("Proj")} />
+              <Stat label="Prob" value={fmtPct(offer.probability)} compact help={statHelp("Prob")} />
+              <Stat label="Conf" value={String(offer.confidence ?? "-")} compact help={statHelp("Conf")} />
             </div>
             <p>{drivers[0] ?? market.projection_summary.quick_reason ?? "Projection tracked for calibration."}</p>
             </Link>
@@ -813,21 +940,22 @@ function GroupedMarketCard({
         <div className="min-w-0">
           <div className="grouped-kicker">{market.game.display_name}</div>
           <h3>{market.player_name}</h3>
-          <p>
-            {market.market_label} · {market.projection_summary.model_version ?? "No model"}
-            {market.team ? ` · ${market.team}` : ""}
-          </p>
+          <p>{market.team ? `${market.team} · ` : ""}{market.game.away_team} @ {market.game.home_team}</p>
           <button className="tiny-button watch-button" onClick={() => onWatch(market, offer)}>
             <Bookmark size={13} />
             <span>{bestWatched ? "Watched" : "Watch best"}</span>
           </button>
         </div>
         <div className="grouped-labels">
-          <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+          <InfoTip text={recommendationHelp(offer.recommendation)}>
+            <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+          </InfoTip>
           {market.readiness && (
-            <span className={`context-chip context-${market.readiness.status === "ready" ? "info" : market.readiness.status === "unavailable" ? "danger" : "warning"}`}>
-              {market.readiness.status.replace("_", " ")}
-            </span>
+            <InfoTip text={readinessHelp(market.readiness.status)}>
+              <span className={`context-chip context-${market.readiness.status === "ready" ? "info" : market.readiness.status === "unavailable" ? "danger" : "warning"}`}>
+                {market.readiness.status.replace("_", " ")}
+              </span>
+            </InfoTip>
           )}
           {market.match.is_low_confidence && (
             <span className="risk-badge">
@@ -836,32 +964,56 @@ function GroupedMarketCard({
             </span>
           )}
           {market.team_assignment?.assignment_method && (
-            <span className="context-chip context-info">
-              team {market.team_assignment.assignment_method.replace("matched_logged_team:", "")}
-            </span>
+            <InfoTip text="How the current-board team was assigned for this player.">
+              <span className="context-chip context-info">
+                team {market.team_assignment.assignment_method.replace("matched_logged_team:", "")}
+              </span>
+            </InfoTip>
           )}
           {market.availability && (
-            <span className={`context-chip context-${statusTone(market.availability.player_status)}`}>
-              {market.availability.player_status}
-              {market.availability.freshness_status !== "fresh" ? ` · ${market.availability.freshness_status}` : ""}
-            </span>
+            <InfoTip text={availabilityHelp(market.availability.source, market.availability.freshness_status)}>
+              <span className={`context-chip context-${statusTone(market.availability.player_status)}`}>
+                {market.availability.player_status}
+                {market.availability.freshness_status !== "fresh" ? ` · ${availabilitySourceLabel(market.availability.source, market.availability.freshness_status)}` : ""}
+              </span>
+            </InfoTip>
           )}
           {market.conviction && (
-            <span className={convictionClass[market.conviction.label] ?? "label"}>
-              {market.conviction.label.replace(/_/g, " ")} {market.conviction.score}
-            </span>
+            <InfoTip text={convictionHelp(market.conviction.label, market.conviction.score)}>
+              <span className={convictionClass[market.conviction.label] ?? "label"}>
+                {market.conviction.label.replace(/_/g, " ")} {market.conviction.score}
+              </span>
+            </InfoTip>
           )}
         </div>
       </div>
+      <div className="market-focus">
+        <div className="market-focus-primary">
+          <span>Market focus</span>
+          <strong>{market.market_label}</strong>
+        </div>
+        <div>
+          <span>Best line</span>
+          <strong>{offer.line_value ?? "-"}</strong>
+        </div>
+        <div>
+          <span>Model side</span>
+          <strong>{sideText(offer.recommended_side)}</strong>
+        </div>
+        <div>
+          <span>Model</span>
+          <strong>{market.projection_summary.model_version ?? "No model"}</strong>
+        </div>
+      </div>
       <div className="grouped-stats">
-        <Stat label="Side" value={sideText(offer.recommended_side)} compact />
-        <Stat label="Best line" value={String(offer.line_value ?? "-")} compact />
-        <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact />
-        <Stat label="Prob" value={fmtPct(offer.probability)} compact />
-        <Stat label="Conf" value={String(offer.confidence ?? "-")} compact />
-        <Stat label="Market" value={fmtPct(market.market_vs_model?.market_probability)} compact />
-        <Stat label="Edge" value={fmtEdgePoints(market.market_vs_model?.edge_percentage_points)} compact />
-        <Stat label="Signals" value={`${market.corroboration_summary?.supporting ?? 0}/${market.corroboration_summary?.conflicting ?? 0}/${market.corroboration_summary?.missing ?? 0}`} compact />
+        <Stat label="Side" value={sideText(offer.recommended_side)} compact help={statHelp("Side")} />
+        <Stat label="Best line" value={String(offer.line_value ?? "-")} compact help={statHelp("Best line")} />
+        <Stat label="Proj" value={fmtNum(offer.projection_mean)} compact help={statHelp("Proj")} />
+        <Stat label="Prob" value={fmtPct(offer.probability)} compact help={statHelp("Prob")} />
+        <Stat label="Conf" value={String(offer.confidence ?? "-")} compact help={statHelp("Conf")} />
+        <Stat label="Market" value={fmtPct(market.market_vs_model?.market_probability)} compact help={statHelp("Market")} />
+        <Stat label="Edge" value={fmtEdgePoints(market.market_vs_model?.edge_percentage_points)} compact help={statHelp("Edge")} />
+        <Stat label="Signals" value={`${market.corroboration_summary?.supporting ?? 0}/${market.corroboration_summary?.conflicting ?? 0}/${market.corroboration_summary?.missing ?? 0}`} compact help={statHelp("Signals")} />
       </div>
       {market.conviction && (
         <div className="conviction-strip">
@@ -916,7 +1068,11 @@ function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; bes
       <Link to={`/props/${offer.prop_snapshot_id}`} className="offer-slot-link">
         <div>
           <strong>{offer.bookmaker}</strong>
-          {best && <span>Best</span>}
+          {best && (
+            <InfoTip text="Best offer selected by recommendation strength, confidence, probability, side-specific line value, and freshness.">
+              <span>Best</span>
+            </InfoTip>
+          )}
         </div>
         <div className="offer-line">
           <span>Line {offer.line_value}</span>
@@ -927,13 +1083,21 @@ function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; bes
           <span>U {fmtMoney(offer.under_price)}</span>
         </div>
         <div className="offer-foot">
-          <span>{offer.recommendation}</span>
-          <span>{fmtPct(offer.probability)} · C{offer.confidence ?? "-"}</span>
+          <InfoTip text={recommendationHelp(offer.recommendation)}>
+            <span>{offer.recommendation}</span>
+          </InfoTip>
+          <InfoTip text="Probability for the recommended side and confidence score for this exact offer.">
+            <span>{fmtPct(offer.probability)} · C{offer.confidence ?? "-"}</span>
+          </InfoTip>
         </div>
         {offer.conviction && (
           <div className="offer-foot">
-            <span>{offer.conviction.label.replace(/_/g, " ")}</span>
-            <span>{fmtEdgePoints(offer.market_vs_model?.edge_percentage_points)}</span>
+            <InfoTip text={convictionHelp(offer.conviction.label, offer.conviction.score)}>
+              <span>{offer.conviction.label.replace(/_/g, " ")}</span>
+            </InfoTip>
+            <InfoTip text={statHelp("Edge")}>
+              <span>{fmtEdgePoints(offer.market_vs_model?.edge_percentage_points)}</span>
+            </InfoTip>
           </div>
         )}
       </Link>
@@ -3937,10 +4101,12 @@ function RecentLogTable({ logs, statKey }: { logs: EvidenceLog[]; statKey: strin
   );
 }
 
-function Stat({ label, value, compact = false }: { label: string; value: string; compact?: boolean }) {
+function Stat({ label, value, compact = false, help = "" }: { label: string; value: string; compact?: boolean; help?: string }) {
   return (
     <div className="stat">
-      <span>{label}</span>
+      <InfoTip text={help}>
+        <span>{label}</span>
+      </InfoTip>
       <strong className={compact ? "stat-compact" : ""}>{value}</strong>
     </div>
   );
