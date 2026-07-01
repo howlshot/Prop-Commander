@@ -125,6 +125,7 @@ Key changes:
 - Compute closing-line proxies.
 - Grade final games.
 - Evaluate conviction buckets, calibration, hit rate, projection error, and CLV overlap.
+- Follow the live-use workflow in `docs/conviction-evaluation.md`.
 - Only then decide whether the next build should prioritize AI analyst output, advanced model data, or deployment hardening.
 
 Acceptance criteria:

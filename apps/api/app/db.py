@@ -230,6 +230,17 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "created_from_projected_mean REAL",
         "created_from_over_price INTEGER",
         "created_from_under_price INTEGER",
+        "created_from_conviction_score REAL",
+        "created_from_conviction_label TEXT",
+        "created_from_market_vs_model_edge REAL",
+        "created_from_model_probability REAL",
+        "created_from_market_probability REAL",
+        "created_from_availability_source TEXT",
+        "created_from_availability_freshness TEXT",
+        "created_from_availability_policy_default INTEGER NOT NULL DEFAULT 0",
+        "created_from_top_signals_json TEXT NOT NULL DEFAULT '[]'",
+        "created_from_known_gaps_json TEXT NOT NULL DEFAULT '[]'",
+        "evaluation_sample INTEGER NOT NULL DEFAULT 0",
         "notes TEXT",
         "status TEXT NOT NULL DEFAULT 'active'",
         "updated_at TEXT",
@@ -568,6 +579,11 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           conviction_score REAL,
           conviction_label TEXT,
           model_side TEXT,
+          readiness_status TEXT,
+          availability_status TEXT,
+          availability_source TEXT,
+          availability_freshness TEXT,
+          availability_policy_default INTEGER NOT NULL DEFAULT 0,
           caps_json TEXT NOT NULL DEFAULT '[]',
           signals_json TEXT NOT NULL DEFAULT '[]',
           known_gaps_json TEXT NOT NULL DEFAULT '[]',
@@ -578,6 +594,15 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+
+    for definition in (
+        "readiness_status TEXT",
+        "availability_status TEXT",
+        "availability_source TEXT",
+        "availability_freshness TEXT",
+        "availability_policy_default INTEGER NOT NULL DEFAULT 0",
+    ):
+        _add_column(conn, "prop_conviction_snapshots", definition)
 
     for definition in (
         "metadata_json TEXT NOT NULL DEFAULT '{}'",

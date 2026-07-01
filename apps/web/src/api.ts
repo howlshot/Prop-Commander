@@ -15,6 +15,8 @@ import type {
   ModelQualityCalibration,
   ModelQualityActivation,
   ModelQualityConviction,
+  ConvictionEvaluationRun,
+  ConvictionEvaluationRunPayload,
   ModelQualityPerformance,
   OddsRefreshEstimate,
   OddsRefreshPayload,
@@ -111,6 +113,8 @@ export const api = {
   modelQualityCalibration: () => request<ModelQualityCalibration>("/model-quality/calibration"),
   modelQualityPerformance: () => request<ModelQualityPerformance>("/model-quality/performance"),
   modelQualityConviction: () => request<ModelQualityConviction>("/model-quality/conviction"),
+  convictionEvaluationRun: (payload: ConvictionEvaluationRunPayload = {}) =>
+    request<ConvictionEvaluationRun>("/model-quality/conviction-evaluation-run", { method: "POST", body: JSON.stringify(payload) }),
   modelQualityStatus: () => request<Record<string, unknown>>("/model-quality/status"),
   modelQualityProbabilityCoverage: () => request<ProbabilityCoverage>("/model-quality/probability-coverage"),
   modelQualityClvReadiness: () => request<ClvReadiness>("/model-quality/clv-readiness"),

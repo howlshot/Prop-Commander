@@ -72,7 +72,7 @@ cd apps/api
 
 FastAPI serves `apps/web/dist` when it exists. Direct frontend routes such as `/dashboard`, `/settings`, `/watchlist`, `/results`, and `/props/{id}` fall back to `index.html`; `/api/*`, `/docs`, `/openapi.json`, `/redoc`, and static assets keep their normal behavior. The private deployment target remains a Cloudflare Tunnel or Cloudflare Access-protected origin pointed at the FastAPI service, with no public app accounts required for MVP/private use.
 
-See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison.
+See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow.
 
 ## Operating Workflow
 
@@ -222,6 +222,7 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/model-quality/probability-coverage`
 - `GET /api/model-quality/clv-readiness`
 - `GET /api/model-quality/conviction`
+- `POST /api/model-quality/conviction-evaluation-run`
 - `GET /api/watchlist`
 - `POST /api/watchlist`
 - `PATCH /api/watchlist/{id}`
@@ -540,6 +541,14 @@ Conviction labels are `strong_play`, `play`, `lean`, `pass`, `avoid`, `needs_rev
 ```bash
 curl http://127.0.0.1:8000/api/model-quality/conviction
 curl http://127.0.0.1:8000/api/props/{prop_snapshot_id}/evidence
+```
+
+To prepare a small evaluation sample without refreshing odds:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-quality/conviction-evaluation-run \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true,"watch_ready_edges":false,"max_watch_count":5}'
 ```
 
 ## Current-Board Team Repair

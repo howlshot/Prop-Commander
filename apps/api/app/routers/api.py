@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..config import get_settings
 from ..db import connect, json_dumps
@@ -44,6 +44,7 @@ from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import calibration, clv_readiness, conviction_analytics, model_quality_status, performance, probability_coverage
+from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
 from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
@@ -145,6 +146,14 @@ class ModelQualityActivateIn(BaseModel):
     force: bool = False
     dry_run: bool = False
     custom_markets: list[str] | None = None
+
+
+class ConvictionEvaluationRunIn(BaseModel):
+    watch_ready_edges: bool = False
+    max_watch_count: int = 5
+    min_conviction_score: float = 58
+    labels: list[str] = Field(default_factory=lambda: ["lean", "play", "strong_play"])
+    dry_run: bool = True
 
 
 class DailyPrepRunIn(BaseModel):
@@ -1076,6 +1085,17 @@ async def get_model_quality_clv_readiness() -> dict[str, Any]:
 @router.get("/model-quality/conviction")
 async def get_model_quality_conviction() -> dict[str, Any]:
     return conviction_analytics()
+
+
+@router.post("/model-quality/conviction-evaluation-run")
+async def post_model_quality_conviction_evaluation_run(payload: ConvictionEvaluationRunIn) -> dict[str, Any]:
+    return conviction_evaluation_run(
+        watch_ready_edges=payload.watch_ready_edges,
+        max_watch_count=payload.max_watch_count,
+        min_conviction_score=payload.min_conviction_score,
+        labels=payload.labels,
+        dry_run=payload.dry_run,
+    )
 
 
 @router.post("/model-quality/activate")

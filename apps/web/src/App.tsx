@@ -40,6 +40,7 @@ import type {
   MatchingStatus,
   ModelQualityCalibration,
   ModelQualityActivation,
+  ConvictionEvaluationRun,
   ModelQualityConviction,
   ModelQualityPerformance,
   NotificationsData,
@@ -109,6 +110,14 @@ function statusTone(status: string | null | undefined) {
   if (status === "out" || status === "inactive") return "danger";
   if (status === "questionable" || status === "doubtful" || status === "unknown") return "warning";
   return "info";
+}
+
+function availabilitySourceLabel(source: string | null | undefined, freshness?: string | null) {
+  if (freshness === "policy_default" || source === "availability_default_policy") return "policy-default";
+  if (source === "manual") return "manual";
+  if (!source) return "unknown";
+  if (source.includes("official") || source.includes("wnba")) return "official";
+  return source.replace(/_/g, " ");
 }
 
 function fmtTime(value: string | null | undefined) {
@@ -388,6 +397,26 @@ function Dashboard() {
     }
   }
 
+  async function watchConvictionEvaluationCandidates() {
+    setWatchMessage(null);
+    try {
+      const result = await api.convictionEvaluationRun({
+        dry_run: false,
+        watch_ready_edges: true,
+        max_watch_count: 5,
+        min_conviction_score: 58,
+        labels: ["lean", "play", "strong_play"]
+      });
+      setWatchMessage(
+        `Evaluation sample: ${asNumber(result.created_count)} added, ${asNumber(result.duplicate_count)} duplicates, ${asNumber(result.skipped_count)} skipped.`
+      );
+      const watchlist = await api.watchlist();
+      setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
+    } catch (err) {
+      setWatchMessage(err instanceof Error ? err.message : "Conviction evaluation watch failed");
+    }
+  }
+
   async function runReadinessRepair(payload: { dry_run?: boolean; actions?: string[]; watch_ready_edges?: boolean }) {
     setRefreshing(true);
     setWatchMessage(null);
@@ -474,6 +503,10 @@ function Dashboard() {
                     <button className="ghost-button" onClick={() => watchReadyEdges(true)}>
                       <Zap size={16} />
                       <span>Watch all ready</span>
+                    </button>
+                    <button className="ghost-button" onClick={watchConvictionEvaluationCandidates}>
+                      <Star size={16} />
+                      <span>Watch top eval</span>
                     </button>
                   </div>
                   <GroupedSpotlight
@@ -708,6 +741,12 @@ function GroupedSpotlight({
             <Link to={`/props/${offer.prop_snapshot_id}`} className="spotlight-link">
             <div className="spotlight-main">
               <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
+              {market.conviction && <span className={convictionClass[market.conviction.label] ?? "label"}>{market.conviction.label.replace(/_/g, " ")} {market.conviction.score}</span>}
+              {market.availability && (
+                <span className={`context-chip context-${market.availability.freshness_status === "policy_default" ? "warning" : statusTone(market.availability.player_status)}`}>
+                  {availabilitySourceLabel(market.availability.source, market.availability.freshness_status)}
+                </span>
+              )}
               {reviewMode && <span className="risk-badge">{market.readiness?.status ?? "review"}</span>}
               <strong>{market.player_name}</strong>
               <span>{market.market_label}</span>
@@ -1494,7 +1533,9 @@ function WatchlistCard({
   const sameBook = item.same_book_offer;
   const movement = item.movement;
   const clv = item.clv;
+  const atWatch = item.at_watch_context;
   const chips = [
+    atWatch?.evaluation_sample ? "evaluation sample" : null,
     movement.line_moved ? `${movement.line_direction} line` : null,
     movement.price_moved ? "price moved" : null,
     movement.best_book_changed ? "book changed" : null,
@@ -1515,6 +1556,18 @@ function WatchlistCard({
           {best?.readiness_status ?? "no offer"}
         </span>
       </div>
+      {atWatch && (
+        <div className="conviction-strip">
+          {atWatch.conviction?.label && <strong>Watched as {atWatch.conviction.label.replace(/_/g, " ")} {asText(atWatch.conviction.score)}</strong>}
+          {atWatch.readiness?.status && <span>readiness {atWatch.readiness.status}</span>}
+          {atWatch.availability?.source && (
+            <span>{availabilitySourceLabel(atWatch.availability.source, atWatch.availability.freshness)} · {asText(atWatch.availability.status)}</span>
+          )}
+          {atWatch.market_vs_model?.edge !== null && atWatch.market_vs_model?.edge !== undefined && (
+            <span>edge {fmtEdgePoints(Number(atWatch.market_vs_model.edge) * 100)}</span>
+          )}
+        </div>
+      )}
       <div className="watch-stats">
         <Stat label="Current best" value={best ? `${best.bookmaker} ${best.line_value}` : "-"} compact />
         <Stat label="Same book" value={sameBook ? `${sameBook.bookmaker} ${sameBook.line_value}` : "-"} compact />
@@ -1532,6 +1585,7 @@ function WatchlistCard({
         <p className="watch-summary">Closing proxy: {asText(clv.closing_bookmaker)} {asText(clv.closing_line)} · {clv.beat_closing_line ? "beat close" : "did not beat close"}</p>
       )}
       {!clv?.available && clv?.missing_reason && <p className="watch-note">CLV unavailable: {clv.missing_reason}</p>}
+      {atWatch?.evaluation_sample && <p className="watch-note">Next: refresh before tip, compute closing proxy, then grade after final.</p>}
       {Boolean(item.supplemental_offers?.length) && (
         <p className="watch-note">
           Experimental {item.supplemental_offers?.[0]?.bookmaker ?? "source"}:
@@ -1605,6 +1659,7 @@ function ModelQualityPage() {
   const [clvReadiness, setClvReadiness] = useState<ClvReadiness | null>(null);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [activation, setActivation] = useState<ModelQualityActivation | null>(null);
+  const [evaluationRun, setEvaluationRun] = useState<ConvictionEvaluationRun | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -1662,6 +1717,31 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Model Quality activation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function runConvictionEvaluation(dryRun: boolean) {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.convictionEvaluationRun({
+        dry_run: dryRun,
+        watch_ready_edges: !dryRun,
+        max_watch_count: 5,
+        min_conviction_score: 58,
+        labels: ["lean", "play", "strong_play"]
+      });
+      setEvaluationRun(result);
+      setMessage(
+        dryRun
+          ? `Evaluation dry run found ${asNumber(result.coverage_summary.selected_candidates)} candidates.`
+          : `Evaluation sample updated: ${asNumber(result.created_count)} added, ${asNumber(result.duplicate_count)} duplicates.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Conviction evaluation failed");
     } finally {
       setBusy(false);
     }
@@ -1759,6 +1839,26 @@ function ModelQualityPage() {
         <Metric title="CLV cover" value={String(asNumber(summary.clv_available_count))} detail={`${fmtPct(summary.beat_closing_line_rate as number | null | undefined)} beat close`} icon={Activity} />
       </section>
       <section className="layout-grid">
+        <Panel title="Conviction Evaluation" icon={Star}>
+          <div className="stat-grid">
+            <Stat label="Candidates" value={String(asNumber(evaluationRun?.coverage_summary.selected_candidates))} compact />
+            <Stat label="Ready edges" value={String(asNumber(evaluationRun?.coverage_summary.ready_edges))} compact />
+            <Stat label="Policy default" value={String(asNumber(evaluationRun?.coverage_summary.policy_default_availability_candidates))} compact />
+            <Stat label="Created" value={String(asNumber(evaluationRun?.created_count))} compact />
+          </div>
+          <div className="button-row mt-3">
+            <button className="ghost-button" onClick={() => runConvictionEvaluation(true)} disabled={busy}>
+              <Search size={16} />
+              <span>Dry-run candidates</span>
+            </button>
+            <button className="ghost-button" onClick={() => runConvictionEvaluation(false)} disabled={busy}>
+              <Bookmark size={16} />
+              <span>Watch top 5</span>
+            </button>
+          </div>
+          <MiniRows rows={evaluationRun?.candidates.slice(0, 5) ?? []} labelKey="player_name" valueKey="market_label" />
+          <FactList title="Next actions" items={evaluationRun?.next_actions ?? ["Dry-run candidates before watching an evaluation sample."]} />
+        </Panel>
         <Panel title="Probability coverage" icon={Gauge}>
           <div className="stat-grid">
             <Stat label="Graded rows" value={String(asNumber(probabilityCoverage?.summary.graded_rows))} compact />
@@ -1827,8 +1927,16 @@ function ModelQualityPage() {
         <Panel title="Data quality labels" icon={Database}>
           <QualityTable rows={conviction?.by_data_quality_label ?? []} labelKey="key" />
         </Panel>
+        <Panel title="Availability segments" icon={AlertTriangle}>
+          <QualityTable rows={conviction?.by_availability_segment ?? []} labelKey="key" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
         <Panel title="Confidence calibration" icon={Gauge}>
           <QualityTable rows={calibration?.confidence_buckets ?? []} labelKey="bucket" />
+        </Panel>
+        <Panel title="Performance by readiness" icon={ShieldCheck}>
+          <QualityTable rows={performance?.by_readiness ?? []} labelKey="key" />
         </Panel>
       </section>
       <section className="layout-grid">

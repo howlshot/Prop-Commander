@@ -184,6 +184,11 @@ def _reason(label: str, market_vs_model: dict[str, Any], data_quality: dict[str,
 
 
 def store_conviction_snapshot(*, prop_snapshot_id: int, projection_id: int | None, recommendation_id: int | None, evidence: dict[str, Any], market_vs_model: dict[str, Any], corroboration: dict[str, Any], data_quality: dict[str, Any], conviction: dict[str, Any]) -> dict[str, Any]:
+    readiness = evidence.get("readiness") or {}
+    availability = evidence.get("availability") or {}
+    availability_freshness = availability.get("freshness_status")
+    availability_source = availability.get("source")
+    availability_policy_default = 1 if availability_freshness == "policy_default" or availability_source == "availability_default_policy" else 0
     with connect() as conn:
         existing = conn.execute(
             """
@@ -210,6 +215,11 @@ def store_conviction_snapshot(*, prop_snapshot_id: int, projection_id: int | Non
             conviction.get("score"),
             conviction.get("label"),
             conviction.get("model_side"),
+            readiness.get("status"),
+            availability.get("player_status"),
+            availability_source,
+            availability_freshness,
+            availability_policy_default,
             json.dumps(conviction.get("caps") or []),
             json.dumps(corroboration.get("signals") or []),
             json.dumps(conviction.get("known_gaps") or []),
@@ -223,9 +233,12 @@ def store_conviction_snapshot(*, prop_snapshot_id: int, projection_id: int | Non
               market_implied_probability, model_probability, probability_edge,
               line_edge, edge_score, data_quality_score, corroboration_score,
               market_movement_score, conviction_score, conviction_label,
-              model_side, caps_json, signals_json, known_gaps_json
+              model_side, readiness_status, availability_status,
+              availability_source, availability_freshness,
+              availability_policy_default, caps_json, signals_json,
+              known_gaps_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             payload,
         ).lastrowid

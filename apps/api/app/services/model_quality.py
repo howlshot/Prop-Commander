@@ -203,9 +203,19 @@ def _conviction_rows() -> list[dict[str, Any]]:
                 )
                 SELECT
                   pcs.*,
+                  pps.game_id,
+                  pps.player_id,
                   pps.prop_type,
                   pps.bookmaker,
                   pps.line_value,
+                  pps.over_price,
+                  pps.under_price,
+                  COALESCE((
+                    SELECT COUNT(*)
+                    FROM watchlist_items wi
+                    WHERE wi.prop_snapshot_id = pps.id
+                       OR wi.watched_prop_snapshot_id = pps.id
+                  ), 0) AS watched_count,
                   gr.hit,
                   gr.projection_error
                 FROM latest_conviction lc
@@ -222,12 +232,30 @@ def _conviction_rows() -> list[dict[str, Any]]:
 def _conviction_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[str, Any]:
     graded = [row for row in rows if row.get("hit") is not None]
     hits = [float(row["hit"]) for row in graded]
+    clvs = [
+        clv_block(
+            game_id=row.get("game_id"),
+            player_id=row.get("player_id"),
+            prop_type=row.get("prop_type"),
+            side=row.get("model_side"),
+            watched_line=row.get("line_value"),
+            watched_bookmaker=row.get("bookmaker"),
+            watched_over_price=row.get("over_price"),
+            watched_under_price=row.get("under_price"),
+        )
+        for row in rows
+    ]
+    available_clv = [clv for clv in clvs if clv.get("available")]
     return {
         "count": len(rows),
+        "with_conviction": len(rows),
+        "watched_count": sum(1 for row in rows if int(row.get("watched_count") or 0) > 0),
         "graded_count": len(graded),
         "hit_rate": _avg(hits),
         "average_projection_error": _avg([float(row["projection_error"]) for row in graded if row.get("projection_error") is not None]),
         "mae": _avg([abs(float(row["projection_error"])) for row in graded if row.get("projection_error") is not None]),
+        "clv_available_count": len(available_clv),
+        "average_side_adjusted_clv": _avg([float(clv["side_adjusted_clv"]) for clv in available_clv if clv.get("side_adjusted_clv") is not None]),
         "average_conviction": _avg([float(row["conviction_score"]) for row in rows if row.get("conviction_score") is not None]),
         "average_corroboration": _avg([float(row["corroboration_score"]) for row in rows if row.get("corroboration_score") is not None]),
         "average_data_quality": _avg([float(row["data_quality_score"]) for row in rows if row.get("data_quality_score") is not None]),
@@ -256,6 +284,48 @@ def _conviction_bucket(rows: list[dict[str, Any]], buckets: list[tuple[str, floa
 def _conviction_segment(rows: list[dict[str, Any]], key: str) -> list[dict[str, Any]]:
     values = sorted({str(row.get(key) or "unknown") for row in rows})
     return [{"key": value, **_conviction_metric([row for row in rows if str(row.get(key) or "unknown") == value])} for value in values]
+
+
+def _availability_segment_key(row: dict[str, Any]) -> str:
+    status = str(row.get("availability_status") or "").lower()
+    source = str(row.get("availability_source") or "").lower()
+    freshness = str(row.get("availability_freshness") or "").lower()
+    policy_default = bool(row.get("availability_policy_default"))
+    if not status and not source and not freshness:
+        return "missing"
+    if status in {"out", "inactive"}:
+        return "out_or_inactive"
+    if status in {"questionable", "doubtful"}:
+        return status
+    if freshness == "stale":
+        return "stale"
+    if status in {"unknown"}:
+        return "unknown"
+    if policy_default or freshness == "policy_default" or source == "availability_default_policy":
+        return "policy_default_available"
+    if status == "available" and source in {"manual", "manual_review", "user", "settings"}:
+        return "manual_available"
+    if status == "available":
+        return "official_available"
+    return "missing"
+
+
+def _conviction_availability_segments(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    keys = [
+        "policy_default_available",
+        "manual_available",
+        "official_available",
+        "questionable",
+        "doubtful",
+        "out_or_inactive",
+        "unknown",
+        "stale",
+        "missing",
+    ]
+    grouped: dict[str, list[dict[str, Any]]] = {key: [] for key in keys}
+    for row in rows:
+        grouped.setdefault(_availability_segment_key(row), []).append(row)
+    return [{"key": key, **_conviction_metric(grouped.get(key, []))} for key in keys]
 
 
 def _data_quality_label(score: Any) -> str:
@@ -312,10 +382,12 @@ def conviction_analytics() -> dict[str, Any]:
         "by_conviction_bucket": _conviction_bucket(rows, CONVICTION_BUCKETS, "conviction_score"),
         "by_corroboration_bucket": _conviction_bucket(rows, CORROBORATION_BUCKETS, "corroboration_score"),
         "by_data_quality_label": _conviction_segment(rows, "data_quality_label"),
+        "by_availability_segment": _conviction_availability_segments(rows),
         "by_signal": [{"key": key, **_conviction_metric(value)} for key, value in sorted(signals.items())],
         "warnings": [
             "Conviction analytics only include props with stored conviction snapshots.",
             "Historical rows may be current-context snapshots unless captured at decision time.",
+            "Availability-source segmentation starts with v0.7.3; older conviction snapshots are reported as missing coverage.",
             "Treat buckets as directional until sample sizes are meaningful.",
         ],
     }

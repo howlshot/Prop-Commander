@@ -565,8 +565,52 @@ export type ModelQualityConviction = {
   by_conviction_bucket: QualityMetric[];
   by_corroboration_bucket: QualityMetric[];
   by_data_quality_label: QualityMetric[];
+  by_availability_segment?: QualityMetric[];
   by_signal: QualityMetric[];
   warnings?: string[];
+};
+
+export type ConvictionEvaluationCandidate = {
+  group_id: string;
+  prop_snapshot_id: number;
+  player_id: number;
+  player_name: string;
+  matchup: string;
+  market_label: string;
+  prop_type: string;
+  bookmaker: string;
+  line_value: number;
+  recommended_side: string | null;
+  recommendation: string;
+  probability: number | null;
+  confidence: number | null;
+  readiness: ReadinessBlock;
+  availability: AvailabilityBlock;
+  conviction?: CompactConvictionBlock;
+  market_vs_model?: MarketVsModelBlock;
+  warnings?: string[];
+};
+
+export type ConvictionEvaluationRunPayload = {
+  watch_ready_edges?: boolean;
+  max_watch_count?: number;
+  min_conviction_score?: number;
+  labels?: string[];
+  dry_run?: boolean;
+};
+
+export type ConvictionEvaluationRun = {
+  dry_run: boolean;
+  watch_ready_edges: boolean;
+  requested: Record<string, unknown>;
+  coverage_summary: Record<string, number | string | null>;
+  candidates: ConvictionEvaluationCandidate[];
+  created_count: number;
+  duplicate_count: number;
+  skipped_count: number;
+  skipped: Array<Record<string, unknown>>;
+  items: WatchlistItem[];
+  next_actions: string[];
 };
 
 export type ResultsCoverage = {
@@ -944,6 +988,15 @@ export type WatchlistItem = {
   latest_offers: WatchlistOffer[];
   movement: WatchlistMovement;
   clv?: ClvBlock;
+  at_watch_context?: {
+    conviction?: { score?: number | null; label?: string | null };
+    readiness?: { status?: string | null };
+    availability?: { status?: string | null; source?: string | null; freshness?: string | null; policy_default?: boolean };
+    market_vs_model?: { edge?: number | null; model_probability?: number | null; market_probability?: number | null };
+    top_signals?: string[];
+    known_gaps?: string[];
+    evaluation_sample?: boolean;
+  };
   supplemental_offers?: SupplementalOffer[];
   result: Record<string, unknown> | null;
   recent_events: WatchlistEvent[];

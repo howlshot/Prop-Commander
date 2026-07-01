@@ -370,6 +370,32 @@ def _supplemental_offers(item: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
+def _at_watch_context(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "conviction": {
+            "score": item.get("created_from_conviction_score"),
+            "label": item.get("created_from_conviction_label"),
+        },
+        "readiness": {
+            "status": item.get("created_from_readiness_status"),
+        },
+        "availability": {
+            "status": item.get("created_from_availability_status"),
+            "source": item.get("created_from_availability_source"),
+            "freshness": item.get("created_from_availability_freshness"),
+            "policy_default": bool(item.get("created_from_availability_policy_default")),
+        },
+        "market_vs_model": {
+            "edge": item.get("created_from_market_vs_model_edge"),
+            "model_probability": item.get("created_from_model_probability"),
+            "market_probability": item.get("created_from_market_probability"),
+        },
+        "top_signals": _loads(item.get("created_from_top_signals_json"), []),
+        "known_gaps": _loads(item.get("created_from_known_gaps_json"), []),
+        "evaluation_sample": bool(item.get("evaluation_sample")),
+    }
+
+
 def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, create_events: bool = False) -> dict[str, Any]:
     offers = _current_offers(item)
     best = _best_offer(offers)
@@ -419,6 +445,7 @@ def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, crea
         "latest_offers": offers,
         "movement": movement,
         "clv": clv,
+        "at_watch_context": _at_watch_context(item),
         "supplemental_offers": _supplemental_offers(item),
         "result": result,
         "recent_events": recent_events,
@@ -562,6 +589,7 @@ def create_watchlist_item(
     watched_side: str | None = None,
     watched_bookmaker: str | None = None,
     notes: str | None = None,
+    evaluation_sample: bool = False,
 ) -> dict[str, Any]:
     detail = _detail_with_ids(prop_snapshot_id)
     if detail is None:
@@ -569,6 +597,18 @@ def create_watchlist_item(
     evidence = prop_evidence(prop_snapshot_id) or {}
     readiness = evidence.get("readiness") or {}
     availability = evidence.get("availability") or {}
+    conviction = evidence.get("conviction") or {}
+    market_vs_model = evidence.get("market_vs_model") or {}
+    corroboration = evidence.get("corroboration") or {}
+    top_signals = [
+        signal.get("label") or signal.get("name")
+        for signal in (corroboration.get("primary_supporting_signals") or [])[:2]
+        if signal.get("label") or signal.get("name")
+    ]
+    known_gaps = (conviction.get("known_gaps") or corroboration.get("known_gaps") or [])[:5]
+    availability_freshness = availability.get("freshness_status")
+    availability_source = availability.get("source")
+    availability_policy_default = availability_freshness == "policy_default" or availability_source == "availability_default_policy"
     side = normalize_side(watched_side) or normalize_side(detail.get("side"))
     book = watched_bookmaker or detail.get("bookmaker")
     group_key = group_id or f"{detail.get('game_id')}_{detail.get('player_id')}_{detail.get('prop_type')}"
@@ -599,9 +639,16 @@ def create_watchlist_item(
               created_from_readiness_status, created_from_availability_status,
               created_from_recommendation_label, created_from_probability,
               created_from_confidence, created_from_projected_mean,
-              created_from_over_price, created_from_under_price, notes, updated_at
+              created_from_over_price, created_from_under_price,
+              created_from_conviction_score, created_from_conviction_label,
+              created_from_market_vs_model_edge, created_from_model_probability,
+              created_from_market_probability, created_from_availability_source,
+              created_from_availability_freshness,
+              created_from_availability_policy_default,
+              created_from_top_signals_json, created_from_known_gaps_json,
+              evaluation_sample, notes, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """,
             (
                 prop_snapshot_id,
@@ -628,6 +675,17 @@ def create_watchlist_item(
                 detail.get("projected_mean"),
                 detail.get("over_price"),
                 detail.get("under_price"),
+                conviction.get("score"),
+                conviction.get("label"),
+                market_vs_model.get("raw_probability_edge"),
+                market_vs_model.get("model_probability"),
+                market_vs_model.get("market_probability"),
+                availability_source,
+                availability_freshness,
+                1 if availability_policy_default else 0,
+                json_dumps(top_signals),
+                json_dumps(known_gaps),
+                1 if evaluation_sample else 0,
                 notes,
             ),
         )
