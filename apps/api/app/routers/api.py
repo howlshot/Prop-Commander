@@ -48,6 +48,7 @@ from ..services.model_quality import calibration, clv_readiness, conviction_anal
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
+from ..services.operator import operator_slate, run_operator_step
 from ..services.pre_game_context import build_context_packet, context_status, pre_game_ai_review, pre_game_context_refresh
 from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
@@ -322,6 +323,14 @@ class VerifyIdentityIn(BaseModel):
     verified_by: str | None = "settings"
 
 
+class OperatorRunStepIn(BaseModel):
+    step: str
+    dry_run: bool = True
+    confirm_spend_quota: bool = False
+    selected_group_ids: list[str] | None = None
+    max_watch_count: int = 5
+
+
 @router.get("/health")
 async def health() -> dict[str, Any]:
     return {"ok": True, "service": "prop-commander-api"}
@@ -335,6 +344,24 @@ async def get_dashboard(include_secondary: bool = Query(False)) -> dict[str, Any
 @router.get("/dashboard/grouped")
 async def get_dashboard_grouped(include_secondary: bool = Query(False)) -> dict[str, Any]:
     return dashboard_grouped(include_secondary=include_secondary)
+
+
+@router.get("/operator/slate")
+async def get_operator_slate() -> dict[str, Any]:
+    return await operator_slate()
+
+
+@router.post("/operator/run-step")
+async def post_operator_run_step(payload: OperatorRunStepIn) -> dict[str, Any]:
+    try:
+        return await run_operator_step(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        detail: Any = str(exc)
+        if len(exc.args) > 1:
+            detail = {"message": str(exc.args[0]), **(exc.args[1] if isinstance(exc.args[1], dict) else {})}
+        raise HTTPException(status_code=500, detail=detail) from exc
 
 
 def _odds_payload(payload: OddsRefreshIn | DailyPrepRunIn | ModelQualityActivateIn | None) -> dict[str, Any]:

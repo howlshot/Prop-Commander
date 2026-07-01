@@ -50,6 +50,8 @@ import type {
   NotificationsData,
   OddsRefreshEstimate,
   OddsRefreshPayload,
+  OperatorSlate,
+  OperatorStepResult,
   PreGameContextResult,
   ProbabilityCoverage,
   ReadinessRepairPlan,
@@ -246,6 +248,7 @@ function watchKey(groupKey: string | null | undefined, side: string | null | und
 function Shell() {
   const nav = [
     { to: "/dashboard", label: "Board", icon: Gauge },
+    { to: "/operator", label: "Operator", icon: ListFilter },
     { to: "/watchlist", label: "Watchlist", icon: Bookmark },
     { to: "/results", label: "Results", icon: BarChart3 },
     { to: "/model-quality", label: "Quality", icon: Activity },
@@ -282,6 +285,7 @@ function Shell() {
         <Routes>
           <Route path="/" element={<Dashboard />} />
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/operator" element={<OperatorPage />} />
           <Route path="/watchlist" element={<WatchlistPage />} />
           <Route path="/games/:gameId" element={<GamePage />} />
           <Route path="/props/:propId" element={<PropPage />} />
@@ -297,6 +301,378 @@ function Shell() {
 
 function App() {
   return <Shell />;
+}
+
+function OperatorPage() {
+  const [slate, setSlate] = useState<OperatorSlate | null>(null);
+  const [lastResult, setLastResult] = useState<OperatorStepResult | null>(null);
+  const [selectedWarningIds, setSelectedWarningIds] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [busyStep, setBusyStep] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const nextSlate = await api.operatorSlate();
+    setSlate(nextSlate);
+  }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    load()
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, [load]);
+
+  async function runStep(step: string, options: { dryRun?: boolean; confirmSpendQuota?: boolean; selectedIds?: string[] } = {}) {
+    setBusyStep(step);
+    setMessage(null);
+    setError(null);
+    try {
+      if (step === "refresh_major_board" && !options.dryRun && !options.confirmSpendQuota) {
+        const approved = window.confirm("Refresh major markets now? This can spend Odds API credits.");
+        if (!approved) {
+          setMessage("Major board refresh canceled.");
+          setBusyStep(null);
+          return;
+        }
+      }
+      const result = await api.runOperatorStep({
+        step,
+        dry_run: options.dryRun ?? true,
+        confirm_spend_quota: Boolean(options.confirmSpendQuota),
+        selected_group_ids: options.selectedIds ?? [],
+        max_watch_count: 5
+      });
+      setLastResult(result);
+      setSlate(result.after);
+      setMessage(operatorResultMessage(result));
+      if (step === "watch_selected_candidates" && !options.dryRun) setSelectedWarningIds(new Set());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Operator step failed");
+    } finally {
+      setBusyStep(null);
+    }
+  }
+
+  if (loading) return <LoadingBlock label="Loading slate operator" />;
+
+  const cleanCandidates = slate?.conviction_evaluation.clean_candidates ?? [];
+  const warningCandidates = slate?.conviction_evaluation.context_review_candidates ?? [];
+  const nextAction = slate?.recommended_next_action ?? "review_board";
+
+  return (
+    <div className="space-y-5">
+      <section className="hero-band">
+        <div>
+          <div className="eyebrow">Daily Slate Operator</div>
+          <h1>Run the board workflow</h1>
+          <p className="max-w-3xl text-sm text-white/65">
+            One surface for board readiness, context review, conviction candidates, watchlist handoff, and post-game quality checks.
+          </p>
+        </div>
+        <button className="primary-button" onClick={() => load()} disabled={Boolean(busyStep)}>
+          {busyStep ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
+          <span>{busyStep ? "Working" : "Reload status"}</span>
+        </button>
+      </section>
+
+      {error && <Alert tone="danger" text={error} />}
+      {message && <Alert tone={message.toLowerCase().includes("failed") ? "danger" : "warning"} text={message} />}
+      {slate?.warnings?.map((warning) => <Alert key={warning} tone="warning" text={warning} />)}
+
+      <section className="metric-grid">
+        <Metric title="Ready edges" value={String(slate?.board.ready_edges ?? 0)} detail={`${slate?.board.clean_ready_edges ?? 0} clean, ${slate?.board.context_warning_ready_edges ?? 0} review`} icon={Sparkles} />
+        <Metric title="Markets" value={String(slate?.board.markets ?? 0)} detail={`${slate?.board.games ?? 0} games on board`} icon={Database} />
+        <Metric title="Watchlist" value={String(asNumber(slate?.watchlist.active))} detail="Active tracked props" icon={Bookmark} />
+        <Metric title="Next step" value={operatorStepShortLabel(nextAction)} detail={operatorStepDescription(nextAction)} icon={Activity} />
+      </section>
+
+      <section className="operator-grid">
+        <Panel title="Today Status" icon={Gauge}>
+          <div className="stat-grid">
+            <Stat label="Clean eval candidates" value={String(slate?.conviction_evaluation.clean_candidate_count ?? cleanCandidates.length)} compact />
+            <Stat label="Review candidates" value={String(slate?.conviction_evaluation.context_review_candidate_count ?? warningCandidates.length)} compact />
+            <Stat label="Hermes" value={asText(slate?.hermes.status, "unknown")} compact />
+            <Stat label="Latest context" value={asText(slate?.context.latest_run?.status, "not run")} compact />
+            <Stat label="Quota estimate" value={String(slate?.quota.estimated_total_credits ?? "-")} compact />
+            <Stat label="Quota left" value={asText(slate?.quota.latest_requests_remaining, "unknown")} compact />
+          </div>
+          <div className="operator-next">
+            <strong>Recommended next action</strong>
+            <span>{operatorStepDescription(nextAction)}</span>
+          </div>
+        </Panel>
+
+        <Panel title="Workflow Steps" icon={ListFilter}>
+          <div className="operator-steps">
+            <OperatorStepRow
+              title="Check board and quota"
+              detail="Estimate major-market refresh cost without spending credits."
+              busy={busyStep === "estimate_refresh"}
+              onDryRun={() => runStep("estimate_refresh", { dryRun: true })}
+            />
+            <OperatorStepRow
+              title="Refresh major board"
+              detail="Explicit trusted Odds refresh using major markets only."
+              busy={busyStep === "refresh_major_board"}
+              onDryRun={() => runStep("refresh_major_board", { dryRun: true })}
+              onRun={() => runStep("refresh_major_board", { dryRun: false, confirmSpendQuota: true })}
+              runLabel="Refresh"
+              dangerous
+            />
+            <OperatorStepRow
+              title="Refresh context"
+              detail="Update local pre-game context without Hermes."
+              busy={busyStep === "refresh_context"}
+              onDryRun={() => runStep("refresh_context", { dryRun: true })}
+              onRun={() => runStep("refresh_context", { dryRun: false })}
+            />
+            <OperatorStepRow
+              title="Run Hermes review"
+              detail="Local-only advisory review for sources, role notes, and edge warnings."
+              busy={busyStep === "hermes_review"}
+              onDryRun={() => runStep("hermes_review", { dryRun: true })}
+              onRun={() => runStep("hermes_review", { dryRun: false })}
+            />
+            <OperatorStepRow
+              title="Dry-run conviction candidates"
+              detail="Preview clean candidates for evaluation samples."
+              busy={busyStep === "dry_run_conviction_eval"}
+              onDryRun={() => runStep("dry_run_conviction_eval", { dryRun: true })}
+            />
+            <OperatorStepRow
+              title="Watch top clean candidates"
+              detail="Create evaluation samples from clean Ready Edges only."
+              busy={busyStep === "watch_clean_eval_candidates"}
+              onDryRun={() => runStep("watch_clean_eval_candidates", { dryRun: true })}
+              onRun={() => runStep("watch_clean_eval_candidates", { dryRun: false })}
+              runLabel="Watch clean"
+            />
+            <OperatorStepRow
+              title="Refresh watchlist"
+              detail="Update line movement and current offer state."
+              busy={busyStep === "refresh_watchlist"}
+              onDryRun={() => runStep("refresh_watchlist", { dryRun: true })}
+              onRun={() => runStep("refresh_watchlist", { dryRun: false })}
+            />
+            <OperatorStepRow
+              title="Post-game quality"
+              detail="Compute closing proxies, grade finals, then activate Model Quality."
+              busy={["compute_closing", "grade_finals", "activate_model_quality"].includes(busyStep ?? "")}
+              onDryRun={() => runStep("activate_model_quality", { dryRun: true })}
+              onRun={async () => {
+                await runStep("compute_closing", { dryRun: false });
+                await runStep("grade_finals", { dryRun: false });
+                await runStep("activate_model_quality", { dryRun: false });
+              }}
+              runLabel="Run quality"
+            />
+          </div>
+        </Panel>
+      </section>
+
+      <section className="operator-grid">
+        <Panel title={`Clean Ready Edge Candidates (${cleanCandidates.length})`} icon={Sparkles}>
+          <p className="panel-subtitle">These are preferred for automatic evaluation samples.</p>
+          <OperatorCandidateList candidates={cleanCandidates.slice(0, 8)} empty="No clean evaluation candidates right now." />
+        </Panel>
+        <Panel title={`Needs Context Review (${warningCandidates.length})`} icon={AlertTriangle}>
+          <p className="panel-subtitle">Warning candidates require explicit selection before watchlist creation.</p>
+          <OperatorCandidateList
+            candidates={warningCandidates.slice(0, 8)}
+            empty="No context-warning candidates right now."
+            selectable
+            selectedIds={selectedWarningIds}
+            onToggle={(groupId) => {
+              setSelectedWarningIds((current) => {
+                const next = new Set(current);
+                if (next.has(groupId)) next.delete(groupId);
+                else next.add(groupId);
+                return next;
+              });
+            }}
+          />
+          <button
+            className="ghost-button mt-3"
+            disabled={!selectedWarningIds.size || busyStep === "watch_selected_candidates"}
+            onClick={() => runStep("watch_selected_candidates", { dryRun: false, selectedIds: [...selectedWarningIds] })}
+          >
+            <Bookmark size={16} />
+            <span>Watch selected review candidates</span>
+          </button>
+        </Panel>
+      </section>
+
+      <section className="operator-grid">
+        <Panel title="Recent Operator Runs" icon={History}>
+          <OperatorRunHistory runs={slate?.recent_runs ?? []} />
+        </Panel>
+        <Panel title="Last Step Result" icon={Activity}>
+          {lastResult ? (
+            <div className="space-y-3">
+              <div className="button-row">
+                <span className={`status-chip ${lastResult.status === "success" ? "status-chip-live" : ""}`}>{lastResult.status}</span>
+                <span className="status-chip">{lastResult.dry_run ? "dry run" : "live"}</span>
+                <span className="status-chip">{lastResult.step.replace(/_/g, " ")}</span>
+              </div>
+              {lastResult.warnings.length ? <Alert tone="warning" text={lastResult.warnings[0]} /> : null}
+              <pre className="status-json compact-json">{JSON.stringify(lastResult.summary, null, 2)}</pre>
+            </div>
+          ) : (
+            <div className="empty-state">Run a step to see its summary.</div>
+          )}
+        </Panel>
+      </section>
+    </div>
+  );
+}
+
+function operatorResultMessage(result: OperatorStepResult) {
+  if (result.status === "failed") return `${result.step.replace(/_/g, " ")} failed.`;
+  if (result.status === "skipped") return `${result.step.replace(/_/g, " ")} skipped.`;
+  const next = operatorStepDescription(result.next_action);
+  return `${result.step.replace(/_/g, " ")} complete. Next: ${next}`;
+}
+
+function operatorStepShortLabel(step: string) {
+  const labels: Record<string, string> = {
+    estimate_refresh: "Estimate",
+    refresh_context: "Context",
+    dry_run_conviction_eval: "Evaluate",
+    watch_clean_eval_candidates: "Watch",
+    refresh_watchlist: "Watchlist",
+    review_context_warnings: "Review",
+    review_board: "Review"
+  };
+  return labels[step] ?? step.replace(/_/g, " ");
+}
+
+function operatorStepDescription(step: string | null | undefined) {
+  const descriptions: Record<string, string> = {
+    estimate_refresh: "Check refresh cost before spending quota.",
+    refresh_major_board: "Refresh major markets only, with explicit quota confirmation.",
+    refresh_context: "Run pre-game context refresh.",
+    hermes_review: "Run advisory Hermes context review.",
+    dry_run_conviction_eval: "Preview conviction candidates.",
+    watch_clean_eval_candidates: "Watch clean candidates for evaluation.",
+    watch_selected_candidates: "Watch explicitly selected review candidates.",
+    refresh_watchlist: "Refresh watchlist before tip.",
+    compute_closing: "Compute closing-line proxies.",
+    grade_finals: "Grade final games.",
+    activate_model_quality: "Activate post-game Model Quality analytics.",
+    review_context_warnings: "Review Hermes/context-warning edges manually.",
+    review_board: "Review board state and blockers."
+  };
+  return descriptions[step ?? ""] ?? "Continue the daily slate workflow.";
+}
+
+function OperatorStepRow({
+  title,
+  detail,
+  busy,
+  onDryRun,
+  onRun,
+  runLabel = "Run",
+  dangerous = false
+}: {
+  title: string;
+  detail: string;
+  busy: boolean;
+  onDryRun: () => void;
+  onRun?: () => void | Promise<void>;
+  runLabel?: string;
+  dangerous?: boolean;
+}) {
+  return (
+    <div className="operator-step-row">
+      <div>
+        <strong>{title}</strong>
+        <span>{detail}</span>
+      </div>
+      <div className="button-row">
+        <button className="ghost-button" onClick={onDryRun} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
+          <span>Dry run</span>
+        </button>
+        {onRun && (
+          <button className={dangerous ? "ghost-button danger-text" : "primary-button"} onClick={onRun} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <Zap size={16} />}
+            <span>{runLabel}</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function OperatorCandidateList({
+  candidates,
+  empty,
+  selectable = false,
+  selectedIds,
+  onToggle
+}: {
+  candidates: OperatorSlate["conviction_evaluation"]["candidates"];
+  empty: string;
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onToggle?: (groupId: string) => void;
+}) {
+  if (!candidates.length) return <div className="empty-state">{empty}</div>;
+  return (
+    <div className="operator-candidate-list">
+      {candidates.map((candidate) => {
+        const groupId = String(candidate.group_id ?? "");
+        const selected = selectedIds?.has(groupId) ?? false;
+        return (
+          <div key={`${groupId}-${candidate.prop_snapshot_id}`} className="operator-candidate-card">
+            {selectable && (
+              <label className="select-row">
+                <input type="checkbox" checked={selected} onChange={() => onToggle?.(groupId)} />
+                <span>Select for explicit watch</span>
+              </label>
+            )}
+            <Link to={`/props/${candidate.prop_snapshot_id}`}>
+              <div className="spotlight-tags">
+                <span className={convictionClass[candidate.conviction?.label ?? ""] ?? "label"}>{candidate.conviction?.label?.replace(/_/g, " ") ?? "conviction"} {candidate.conviction?.score ?? "-"}</span>
+                <span className="context-chip context-info">{candidate.readiness?.status ?? "ready"}</span>
+                {candidate.context_review && (
+                  <span className={`context-chip context-${contextReviewTone(candidate.context_review)}`}>{contextReviewLabel(candidate.context_review)}</span>
+                )}
+              </div>
+              <strong>{candidate.player_name}</strong>
+              <span>{candidate.matchup} | {candidate.market_label} {candidate.line_value} | {sideText(candidate.recommended_side)}</span>
+              <div className="mini-stat-row">
+                <Stat label="Prob" value={fmtPct(candidate.probability)} compact />
+                <Stat label="Conf" value={asText(candidate.confidence)} compact />
+                <Stat label="Edge" value={fmtEdgePoints(candidate.market_vs_model?.edge_percentage_points ?? candidate.market_vs_model?.raw_probability_edge)} compact />
+              </div>
+            </Link>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function OperatorRunHistory({ runs }: { runs: OperatorSlate["recent_runs"] }) {
+  if (!runs.length) return <div className="empty-state">No operator steps have run yet.</div>;
+  return (
+    <div className="operator-run-list">
+      {runs.slice(0, 10).map((run) => (
+        <div className="operator-run-card" key={run.id ?? `${run.step}-${run.started_at}`}>
+          <strong>{run.step.replace(/_/g, " ")}</strong>
+          <div className="button-row">
+            <span className={`status-chip ${run.status === "success" ? "status-chip-live" : ""}`}>{run.status}</span>
+            <span className="status-chip">{run.dry_run ? "dry" : "live"}</span>
+            <span className="status-chip">{fmtDate(run.started_at)}</span>
+          </div>
+          {run.error_message && <span className="text-xs text-command-pink">{run.error_message}</span>}
+        </div>
+      ))}
+    </div>
+  );
 }
 
 function Dashboard() {
@@ -620,6 +996,20 @@ function Dashboard() {
         <Metric title="Ready edges" value={String(readyEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
         <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
+      {groupedData && (
+        <section className="operator-callout">
+          <div>
+            <strong>Daily Slate Operator</strong>
+            <span>
+              Run context, Hermes review, conviction evaluation, watchlist handoff, and post-game quality checks from one guided workflow.
+            </span>
+          </div>
+          <Link className="primary-button" to="/operator">
+            <ListFilter size={18} />
+            <span>Open Operator</span>
+          </Link>
+        </section>
+      )}
       {groupedData && (
         <FixReadyEdgesCard
           plan={repairPlan}
@@ -1329,7 +1719,7 @@ function Metric({ title, value, detail, icon: Icon }: { title: string; value: st
       <div className="metric-icon">
         <Icon size={18} />
       </div>
-      <div>
+      <div className="min-w-0">
         <div className="metric-title">{title}</div>
         <div className="metric-value">{value}</div>
         <div className="metric-detail">{detail}</div>

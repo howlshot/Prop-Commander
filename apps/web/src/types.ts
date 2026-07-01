@@ -713,6 +713,80 @@ export type ConvictionEvaluationRun = {
   next_actions: string[];
 };
 
+export type OperatorSlate = {
+  generated_at: string;
+  board: {
+    games: number;
+    markets: number;
+    offers: number;
+    ready_edges: number;
+    clean_ready_edges: number;
+    context_warning_ready_edges: number;
+    edges_needing_review: number;
+    top_passes: number;
+    latest_odds_sync_run_id: number | null;
+    blockers?: BlockerSummary;
+    alerts?: Array<{ level: string; message: string }>;
+  };
+  context: {
+    latest_run?: ContextRefreshRun | null;
+    hermes?: Record<string, unknown> | null;
+    freshness_policy?: Record<string, unknown> | null;
+  };
+  hermes: HermesStatus;
+  conviction_evaluation: {
+    matching_candidates: number;
+    selected_candidates: number;
+    clean_candidate_count: number;
+    context_review_candidate_count: number;
+    policy_default_availability_candidates: number;
+    next_actions: string[];
+    candidates: ConvictionEvaluationCandidate[];
+    clean_candidates?: ConvictionEvaluationCandidate[];
+    context_review_candidates?: ConvictionEvaluationCandidate[];
+  };
+  watchlist: Record<string, number | string | null>;
+  model_quality: Record<string, unknown>;
+  quota: OddsRefreshEstimate;
+  scheduler?: Record<string, unknown>;
+  recent_runs: OperatorStepRun[];
+  recommended_next_action: string;
+  warnings: string[];
+};
+
+export type OperatorStepRunPayload = {
+  step: string;
+  dry_run?: boolean;
+  confirm_spend_quota?: boolean;
+  selected_group_ids?: string[];
+  max_watch_count?: number;
+};
+
+export type OperatorStepRun = {
+  id?: number;
+  step: string;
+  status: string;
+  dry_run: boolean;
+  started_at?: string;
+  finished_at?: string | null;
+  duration_ms?: number | null;
+  summary_json?: string;
+  warnings_json?: string;
+  error_message?: string | null;
+};
+
+export type OperatorStepResult = {
+  step: string;
+  status: string;
+  dry_run: boolean;
+  summary: Record<string, unknown>;
+  warnings: string[];
+  before: OperatorSlate;
+  after: OperatorSlate;
+  next_action: string;
+  run: OperatorStepRun;
+};
+
 export type ResultsCoverage = {
   summary: Record<string, number>;
   by_reason: Array<Record<string, unknown>>;

@@ -651,6 +651,20 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(game_id) REFERENCES games(id),
           FOREIGN KEY(player_id) REFERENCES players(id)
         );
+
+        CREATE TABLE IF NOT EXISTS operator_step_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          step TEXT NOT NULL,
+          status TEXT NOT NULL,
+          dry_run INTEGER NOT NULL DEFAULT 0,
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          finished_at TEXT,
+          duration_ms INTEGER,
+          summary_json TEXT NOT NULL DEFAULT '{}',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          error_message TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         """
     )
 
@@ -741,6 +755,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_context_refresh_runs_started ON context_refresh_runs(started_at);
         CREATE INDEX IF NOT EXISTS idx_context_player_updates_run ON context_player_updates(context_run_id, game_id, player_id);
         CREATE INDEX IF NOT EXISTS idx_context_prop_impacts_run ON context_prop_impacts(context_run_id, game_id, player_id);
+        CREATE INDEX IF NOT EXISTS idx_operator_step_runs_step_time ON operator_step_runs(step, started_at);
+        CREATE INDEX IF NOT EXISTS idx_operator_step_runs_status_time ON operator_step_runs(status, started_at);
         """
     )
     conn.execute(

@@ -17,6 +17,9 @@ import type {
   ModelQualityConviction,
   ConvictionEvaluationRun,
   ConvictionEvaluationRunPayload,
+  OperatorSlate,
+  OperatorStepResult,
+  OperatorStepRunPayload,
   ContextStatus,
   HermesStatus,
   ModelQualityPerformance,
@@ -65,6 +68,9 @@ export const api = {
     request<DashboardData>(`/dashboard?include_secondary=${includeSecondary ? "true" : "false"}`),
   dashboardGrouped: (includeSecondary = false) =>
     request<GroupedDashboardData>(`/dashboard/grouped?include_secondary=${includeSecondary ? "true" : "false"}`),
+  operatorSlate: () => request<OperatorSlate>("/operator/slate"),
+  runOperatorStep: (payload: OperatorStepRunPayload) =>
+    request<OperatorStepResult>("/operator/run-step", { method: "POST", body: JSON.stringify(payload) }),
   refreshCurrentBoard: (payload: OddsRefreshPayload = {}) =>
     request<Record<string, unknown>>("/ops/refresh-current-board", { method: "POST", body: JSON.stringify(payload) }),
   estimateOddsRefresh: (payload: OddsRefreshPayload & { event_count?: number | null; watchlist_only?: boolean } = {}) =>
