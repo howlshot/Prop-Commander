@@ -108,7 +108,7 @@ def get_settings() -> Settings:
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
         hermes_enabled=os.getenv("HERMES_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
         hermes_bin=os.getenv("HERMES_BIN", "/Users/user/.local/bin/hermes"),
-        hermes_timeout_seconds=int(os.getenv("HERMES_TIMEOUT_SECONDS", "90") or "90"),
+        hermes_timeout_seconds=int(os.getenv("HERMES_TIMEOUT_SECONDS", "180") or "180"),
         hermes_toolsets=os.getenv("HERMES_TOOLSETS", "web,browser"),
         hermes_max_prompt_chars=int(os.getenv("HERMES_MAX_PROMPT_CHARS", "24000") or "24000"),
         hermes_require_json=os.getenv("HERMES_REQUIRE_JSON", "true").lower() in {"1", "true", "yes", "on"},

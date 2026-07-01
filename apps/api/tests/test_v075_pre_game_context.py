@@ -254,3 +254,41 @@ def test_context_refresh_with_hermes_stores_advisory_impacts_only(temp_db: Path,
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM context_prop_impacts WHERE impact_type = 'hermes_status_update'").fetchone()[0] >= 1
         assert conn.execute("SELECT COUNT(*) FROM player_status_snapshots").fetchone()[0] == 1
+
+
+def test_context_refresh_sanitizes_unmatched_hermes_status_updates(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fixture()
+
+    async def fake_hermes(packet: dict) -> dict:
+        return {
+            "available": True,
+            "status": "success",
+            "warnings": [],
+            "prompt_version": "test",
+            "output": {
+                "status": "success",
+                "confidence": "medium",
+                "sources_checked": [{"label": "source", "url": "https://example.com", "checked_at": "2026-06-30T00:00:00Z"}],
+                "status_updates": [
+                    {
+                        "player_name": "Non Board Player",
+                        "team_name": "Las Vegas Aces",
+                        "status": "questionable",
+                        "confidence": "medium",
+                        "source_url": "https://example.com/injury",
+                        "snippet": "Non Board Player is listed questionable.",
+                        "note": "Should not become a current prop-player status note.",
+                    }
+                ],
+                "role_shift_notes": [],
+                "ready_edge_warnings": [],
+                "warnings": [],
+            },
+        }
+
+    monkeypatch.setattr("app.services.pre_game_context.run_hermes_context_review", fake_hermes)
+    result = asyncio.run(pre_game_context_refresh(include_ai=False, include_hermes=True, dry_run=False))
+    assert result["hermes"]["summary"]["status_update_count"] == 0
+    assert any("Ignored 1 Hermes status update" in warning for warning in result["warnings"])
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM context_prop_impacts WHERE impact_type = 'hermes_status_update'").fetchone()[0] == 0

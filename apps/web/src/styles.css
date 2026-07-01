@@ -640,7 +640,8 @@ tbody tr {
 }
 
 .note {
-  @apply mt-4 rounded-md border border-command-mint/20 bg-command-mint/10 p-3 text-sm text-command-mint;
+  @apply mt-4 break-words rounded-md border border-command-mint/20 bg-command-mint/10 p-3 text-sm text-command-mint;
+  overflow-wrap: anywhere;
 }
 
 .readiness-callout {

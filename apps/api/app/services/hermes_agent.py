@@ -92,6 +92,7 @@ async def hermes_status() -> dict[str, Any]:
 
 def _review_prompt(packet: dict[str, Any]) -> str:
     settings = get_settings()
+    packet = _compact_context_packet(packet)
     packet_json = json_dumps(packet)
     if len(packet_json) > settings.hermes_max_prompt_chars:
         packet_json = packet_json[: settings.hermes_max_prompt_chars] + "...TRUNCATED"
@@ -133,6 +134,9 @@ def _review_prompt(packet: dict[str, Any]) -> str:
     return (
         "You are Hermes reviewing Prop Commander WNBA pre-game context.\n"
         "Return JSON only. No Markdown, no code fences, no prose outside JSON.\n"
+        "Work fast. Check only the highest-signal public sources needed for this packet, then return.\n"
+        "If you cannot verify a late update quickly, return empty arrays plus a warning instead of continuing to browse.\n"
+        "Limit sources_checked, status_updates, role_shift_notes, and ready_edge_warnings to at most 8 items each.\n"
         "Use public source-backed evidence only. Do not invent injuries, starters, defender assignments, usage shifts, or odds.\n"
         "If you cannot verify a fact from a source, put it in warnings or omit it.\n"
         "No source-backed snippet means no hard status update.\n"
@@ -140,6 +144,43 @@ def _review_prompt(packet: dict[str, Any]) -> str:
         f"Required schema example: {json_dumps(schema)}\n"
         f"Context packet: {packet_json}\n"
     )
+
+
+def _compact_context_packet(packet: dict[str, Any]) -> dict[str, Any]:
+    players = list(packet.get("players_with_props") or [])
+    known_statuses = list(packet.get("known_statuses") or [])
+    role_notes = list(packet.get("role_shift_notes") or [])
+
+    priority_players: list[dict[str, Any]] = []
+    for player in players:
+        markets = list(player.get("markets") or [])
+        actionable = [
+            market
+            for market in markets
+            if str(market.get("label") or "").upper() in {"PLAY", "LEAN"}
+            or str(((market.get("conviction") or {}).get("label") if isinstance(market.get("conviction"), dict) else "")).lower()
+            in {"strong_play", "play", "lean"}
+        ]
+        if actionable:
+            priority_players.append({**player, "markets": actionable[:4]})
+    selected = priority_players[:16] or players[:16]
+    selected_ids = {row.get("player_id") for row in selected}
+
+    return {
+        "task": packet.get("task"),
+        "prompt_version": packet.get("prompt_version"),
+        "sport": packet.get("sport"),
+        "generated_at": packet.get("generated_at"),
+        "players_with_props": selected,
+        "known_statuses": [row for row in known_statuses if row.get("player_id") in selected_ids][:24],
+        "role_shift_notes": role_notes[:24],
+        "questions_for_ai": packet.get("questions_for_ai"),
+        "rules": [
+            *(packet.get("rules") or []),
+            "Prioritize current injury/availability and obvious teammate absence context for PLAY/LEAN candidates.",
+            "Return no verified update found in warnings if public sources do not provide a clear update.",
+        ],
+    }
 
 
 def _parse_json_stdout(stdout: str) -> dict[str, Any]:

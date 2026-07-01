@@ -9,7 +9,7 @@ Hermes is disabled by default.
 ```bash
 HERMES_ENABLED=false
 HERMES_BIN=/Users/user/.local/bin/hermes
-HERMES_TIMEOUT_SECONDS=90
+HERMES_TIMEOUT_SECONDS=180
 HERMES_TOOLSETS=web,browser
 HERMES_MAX_PROMPT_CHARS=24000
 HERMES_REQUIRE_JSON=true
@@ -45,6 +45,7 @@ curl -X POST http://127.0.0.1:8000/api/context/pre-game-refresh \
 - Hermes never writes `player_status_snapshots`.
 - Manual and official statuses always win.
 - Policy-default availability stays labeled as an assumption.
+- Hermes status updates and warnings are retained only when they match current-board prop players and include source evidence.
 - No login scraping, CAPTCHA bypass, stealth, proxies, or private endpoints are allowed.
 
 ## JSON Contract

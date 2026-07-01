@@ -292,6 +292,67 @@ def _source_backed(row: dict[str, Any]) -> bool:
     return bool(str(row.get("source_url") or "").startswith("http") and str(row.get("snippet") or "").strip())
 
 
+def _has_source_url(row: dict[str, Any]) -> bool:
+    return str(row.get("source_url") or "").startswith("http")
+
+
+def _sanitize_hermes_result(players: list[dict[str, Any]], hermes_result: dict[str, Any]) -> dict[str, Any]:
+    output = hermes_result.get("output")
+    if not isinstance(output, dict):
+        return hermes_result
+    warnings = list(hermes_result.get("warnings") or [])
+    sanitized = dict(output)
+
+    status_updates = []
+    dropped_status = 0
+    for update in output.get("status_updates") or []:
+        if (
+            isinstance(update, dict)
+            and _source_backed(update)
+            and any(_matches_player(player, player_name=update.get("player_name"), team_name=update.get("team_name")) for player in players)
+        ):
+            status_updates.append(update)
+        else:
+            dropped_status += 1
+
+    role_notes = []
+    dropped_roles = 0
+    for note in output.get("role_shift_notes") or []:
+        if (
+            isinstance(note, dict)
+            and _has_source_url(note)
+            and any(_matches_player(player, player_name=note.get("affected_player_name"), team_name=note.get("team_name")) for player in players)
+        ):
+            role_notes.append(note)
+        else:
+            dropped_roles += 1
+
+    edge_warnings = []
+    dropped_warnings = 0
+    for warning in output.get("ready_edge_warnings") or []:
+        if (
+            isinstance(warning, dict)
+            and _has_source_url(warning)
+            and any(_matches_player(player, player_name=warning.get("player_name")) for player in players)
+        ):
+            edge_warnings.append(warning)
+        else:
+            dropped_warnings += 1
+
+    if dropped_status:
+        warnings.append(f"Ignored {dropped_status} Hermes status update(s) that did not match current-board prop players or lacked source snippets.")
+    if dropped_roles:
+        warnings.append(f"Ignored {dropped_roles} Hermes role note(s) without a source URL or current-board affected player match.")
+    if dropped_warnings:
+        warnings.append(f"Ignored {dropped_warnings} Hermes ready-edge warning(s) without a source URL or current-board player match.")
+
+    sanitized["status_updates"] = status_updates
+    sanitized["role_shift_notes"] = role_notes
+    sanitized["ready_edge_warnings"] = edge_warnings
+    sanitized["warnings"] = list(dict.fromkeys([*(sanitized.get("warnings") or []), *warnings]))
+    return {**hermes_result, "warnings": warnings, "output": sanitized}
+
+
 def _hermes_impacts(players: list[dict[str, Any]], hermes_result: dict[str, Any]) -> list[dict[str, Any]]:
     output = hermes_result.get("output") or {}
     if not isinstance(output, dict):
@@ -544,6 +605,7 @@ async def pre_game_context_refresh(
         if include_hermes
         else {"status": "skipped", "warnings": [], "output": None, "available": None}
     )
+    hermes_result = _sanitize_hermes_result(players, hermes_result)
     warnings.extend(hermes_result.get("warnings") or [])
     hermes_impacts = _hermes_impacts(players, hermes_result)
     for impact in hermes_impacts:
