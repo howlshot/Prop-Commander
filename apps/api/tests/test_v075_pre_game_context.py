@@ -7,6 +7,7 @@ import pytest
 
 from app.db import connect, init_db
 from app.services.entity_matching import ensure_player, ensure_team
+from app.services.hermes_agent import hermes_status, run_hermes_context_review
 from app.services.injuries import manual_status
 from app.services.pre_game_context import context_status, pre_game_context_refresh
 
@@ -157,3 +158,95 @@ def test_context_refresh_writes_run_and_prop_impacts(temp_db: Path) -> None:
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM context_player_updates").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM context_prop_impacts").fetchone()[0] >= 1
+
+
+def test_hermes_disabled_returns_clean_status(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HERMES_ENABLED", "false")
+    status = asyncio.run(hermes_status())
+    assert status["enabled"] is False
+    assert status["available"] is False
+    result = asyncio.run(run_hermes_context_review({"task": "test"}))
+    assert result["status"] == "disabled"
+    assert result["warnings"]
+
+
+def test_hermes_missing_binary_returns_unavailable(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HERMES_ENABLED", "true")
+    monkeypatch.setenv("HERMES_BIN", str(temp_db.parent / "missing-hermes"))
+    status = asyncio.run(hermes_status())
+    assert status["status"] == "unavailable"
+    result = asyncio.run(run_hermes_context_review({"task": "test"}))
+    assert result["status"] == "unavailable"
+
+
+def _fake_hermes(tmp_path: Path, body: str) -> Path:
+    script = tmp_path / "fake-hermes"
+    script.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--version\" ]; then echo 'v-test'; exit 0; fi\n"
+        "if [ \"$1\" = \"status\" ]; then echo 'Provider: OpenAI Codex'; echo 'Model: gpt-test'; exit 0; fi\n"
+        f"cat <<'EOF'\n{body}\nEOF\n"
+    )
+    script.chmod(0o755)
+    return script
+
+
+def test_hermes_valid_json_is_parsed(temp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _fake_hermes(
+        tmp_path,
+        '{"status":"success","confidence":"high","sources_checked":[{"label":"WNBA","url":"https://example.com","checked_at":"2026-06-30T00:00:00Z"}],"status_updates":[],"role_shift_notes":[],"ready_edge_warnings":[],"warnings":[]}',
+    )
+    monkeypatch.setenv("HERMES_ENABLED", "true")
+    monkeypatch.setenv("HERMES_BIN", str(script))
+    result = asyncio.run(run_hermes_context_review({"task": "test"}))
+    assert result["status"] == "success"
+    assert result["output"]["confidence"] == "high"
+    assert result["output"]["sources_checked"][0]["label"] == "WNBA"
+
+
+def test_hermes_invalid_json_returns_warning(temp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _fake_hermes(tmp_path, "not json")
+    monkeypatch.setenv("HERMES_ENABLED", "true")
+    monkeypatch.setenv("HERMES_BIN", str(script))
+    result = asyncio.run(run_hermes_context_review({"task": "test"}))
+    assert result["status"] == "invalid_json"
+    assert result["warnings"]
+
+
+def test_context_refresh_with_hermes_stores_advisory_impacts_only(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fixture()
+
+    async def fake_hermes(packet: dict) -> dict:
+        return {
+            "available": True,
+            "status": "success",
+            "warnings": [],
+            "prompt_version": "test",
+            "output": {
+                "status": "success",
+                "confidence": "high",
+                "sources_checked": [{"label": "source", "url": "https://example.com", "checked_at": "2026-06-30T00:00:00Z"}],
+                "status_updates": [
+                    {
+                        "player_name": "Active Guard",
+                        "team_name": "Las Vegas Aces",
+                        "status": "questionable",
+                        "confidence": "high",
+                        "source_url": "https://example.com/injury",
+                        "snippet": "Active Guard is listed questionable.",
+                        "note": "Late status risk.",
+                    }
+                ],
+                "role_shift_notes": [],
+                "ready_edge_warnings": [],
+                "warnings": [],
+            },
+        }
+
+    monkeypatch.setattr("app.services.pre_game_context.run_hermes_context_review", fake_hermes)
+    result = asyncio.run(pre_game_context_refresh(include_ai=False, include_hermes=True, dry_run=False))
+    assert result["hermes"]["status"] == "success"
+    assert any(impact["impact_type"] == "hermes_status_update" for impact in result["prop_impacts"])
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM context_prop_impacts WHERE impact_type = 'hermes_status_update'").fetchone()[0] >= 1
+        assert conn.execute("SELECT COUNT(*) FROM player_status_snapshots").fetchone()[0] == 1

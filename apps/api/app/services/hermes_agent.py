@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from ..config import ROOT, get_settings
+from ..db import json_dumps
+
+
+HERMES_PROMPT_VERSION = "hermes_pre_game_context_v1"
+
+
+def _hermes_path() -> str | None:
+    configured = get_settings().hermes_bin
+    if Path(configured).exists():
+        return configured
+    return shutil.which(configured)
+
+
+async def _run_command(args: list[str], timeout: int = 8) -> tuple[int, str, str]:
+    process = await asyncio.create_subprocess_exec(
+        *args,
+        cwd=str(ROOT),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    return process.returncode or 0, stdout.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
+
+
+def _parse_status_text(text: str) -> dict[str, str | None]:
+    lower_lines = [line.strip() for line in text.splitlines() if line.strip()]
+    result: dict[str, str | None] = {"provider": None, "model": None}
+    for line in lower_lines:
+        normalized = line.lstrip(" │◆├─└┌┐┘┬┴┼─").strip()
+        lower = normalized.lower()
+        if lower.startswith("provider:"):
+            result["provider"] = normalized.split(":", 1)[1].strip() or None
+        if lower.startswith("model:"):
+            result["model"] = normalized.split(":", 1)[1].strip() or None
+        if "active provider/model" in normalized and ":" in line:
+            value = line.split(":", 1)[1].strip()
+            if "/" in value:
+                provider, model = value.split("/", 1)
+                result["provider"] = provider.strip() or result["provider"]
+                result["model"] = model.strip() or result["model"]
+    return result
+
+
+async def hermes_status() -> dict[str, Any]:
+    settings = get_settings()
+    path = _hermes_path()
+    base = {
+        "enabled": settings.hermes_enabled,
+        "available": False,
+        "configured_bin": settings.hermes_bin,
+        "resolved_bin": path,
+        "toolsets": settings.hermes_toolsets,
+        "timeout_seconds": settings.hermes_timeout_seconds,
+        "require_json": settings.hermes_require_json,
+        "provider": None,
+        "model": None,
+        "version": None,
+        "detail": None,
+    }
+    if not settings.hermes_enabled:
+        return {**base, "status": "disabled", "detail": "Set HERMES_ENABLED=true to enable local Hermes reviews."}
+    if not path:
+        return {**base, "status": "unavailable", "detail": "Hermes binary was not found."}
+    try:
+        code, stdout, stderr = await _run_command([path, "--version"], timeout=5)
+        version = stdout.strip() or stderr.strip() or None
+        status_code, status_stdout, status_stderr = await _run_command([path, "status"], timeout=8)
+        parsed = _parse_status_text(status_stdout)
+        return {
+            **base,
+            "available": code == 0 and status_code == 0,
+            "status": "available" if code == 0 and status_code == 0 else "unavailable",
+            "version": version,
+            "provider": parsed.get("provider"),
+            "model": parsed.get("model"),
+            "detail": status_stdout.strip() or status_stderr.strip() or "Hermes status checked.",
+        }
+    except Exception as exc:
+        return {**base, "status": "unavailable", "detail": f"Hermes status check failed: {exc}"}
+
+
+def _review_prompt(packet: dict[str, Any]) -> str:
+    settings = get_settings()
+    packet_json = json_dumps(packet)
+    if len(packet_json) > settings.hermes_max_prompt_chars:
+        packet_json = packet_json[: settings.hermes_max_prompt_chars] + "...TRUNCATED"
+    schema = {
+        "status": "success",
+        "confidence": "low|medium|high",
+        "sources_checked": [{"label": "source name", "url": "https://...", "checked_at": "ISO timestamp"}],
+        "status_updates": [
+            {
+                "player_name": "Player",
+                "team_name": "Team",
+                "status": "out|questionable|doubtful|available|unknown",
+                "confidence": "low|medium|high",
+                "source_url": "https://...",
+                "snippet": "short source-backed text",
+                "note": "why this matters",
+            }
+        ],
+        "role_shift_notes": [
+            {
+                "affected_player_name": "Player",
+                "team_name": "Team",
+                "reason": "High-usage teammate listed out.",
+                "confidence": "low|medium|high",
+                "source_url": "https://...",
+                "props_to_review": ["player_points"],
+            }
+        ],
+        "ready_edge_warnings": [
+            {
+                "player_name": "Player",
+                "prop_type": "player_points",
+                "warning": "Late context makes this edge need review.",
+                "source_url": "https://...",
+            }
+        ],
+        "warnings": [],
+    }
+    return (
+        "You are Hermes reviewing Prop Commander WNBA pre-game context.\n"
+        "Return JSON only. No Markdown, no code fences, no prose outside JSON.\n"
+        "Use public source-backed evidence only. Do not invent injuries, starters, defender assignments, usage shifts, or odds.\n"
+        "If you cannot verify a fact from a source, put it in warnings or omit it.\n"
+        "No source-backed snippet means no hard status update.\n"
+        "Your output is advisory and will not overwrite manual or official statuses.\n"
+        f"Required schema example: {json_dumps(schema)}\n"
+        f"Context packet: {packet_json}\n"
+    )
+
+
+def _parse_json_stdout(stdout: str) -> dict[str, Any]:
+    text = stdout.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:].strip()
+    parsed = json.loads(text)
+    if not isinstance(parsed, dict):
+        raise ValueError("Hermes response JSON must be an object.")
+    return parsed
+
+
+def _validate_output(payload: dict[str, Any]) -> dict[str, Any]:
+    warnings = list(payload.get("warnings") or [])
+    status = str(payload.get("status") or "success")
+    confidence = str(payload.get("confidence") or "low").lower()
+    if confidence not in {"low", "medium", "high"}:
+        warnings.append(f"Unexpected Hermes confidence value: {confidence}")
+        confidence = "low"
+    return {
+        "status": status,
+        "confidence": confidence,
+        "sources_checked": list(payload.get("sources_checked") or []),
+        "status_updates": list(payload.get("status_updates") or []),
+        "role_shift_notes": list(payload.get("role_shift_notes") or []),
+        "ready_edge_warnings": list(payload.get("ready_edge_warnings") or []),
+        "warnings": warnings,
+        "raw": payload,
+    }
+
+
+async def run_hermes_context_review(packet: dict[str, Any]) -> dict[str, Any]:
+    settings = get_settings()
+    status = await hermes_status()
+    if not settings.hermes_enabled:
+        return {
+            "available": False,
+            "status": "disabled",
+            "warnings": ["Hermes is disabled. Set HERMES_ENABLED=true to enable local analyst review."],
+            "output": None,
+            "prompt_version": HERMES_PROMPT_VERSION,
+        }
+    if not status.get("available") or not status.get("resolved_bin"):
+        return {
+            "available": False,
+            "status": "unavailable",
+            "warnings": [str(status.get("detail") or "Hermes is unavailable.")],
+            "output": None,
+            "prompt_version": HERMES_PROMPT_VERSION,
+        }
+    prompt = _review_prompt(packet)
+    started = datetime.now(timezone.utc).isoformat()
+    try:
+        process = await asyncio.create_subprocess_exec(
+            str(status["resolved_bin"]),
+            "--oneshot",
+            prompt,
+            "--toolsets",
+            settings.hermes_toolsets,
+            cwd=str(ROOT),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=settings.hermes_timeout_seconds)
+        stdout_text = stdout.decode("utf-8", errors="replace")
+        stderr_text = stderr.decode("utf-8", errors="replace")
+        if process.returncode:
+            return {
+                "available": True,
+                "status": "failed",
+                "warnings": [f"Hermes exited with code {process.returncode}: {stderr_text.strip() or stdout_text.strip()}"],
+                "output": None,
+                "prompt_version": HERMES_PROMPT_VERSION,
+                "started_at": started,
+            }
+        try:
+            output = _validate_output(_parse_json_stdout(stdout_text))
+        except Exception as exc:
+            return {
+                "available": True,
+                "status": "invalid_json",
+                "warnings": [f"Hermes returned invalid JSON: {exc}"],
+                "output": None,
+                "raw_stdout": stdout_text[:4000],
+                "raw_stderr": stderr_text[:2000],
+                "prompt_version": HERMES_PROMPT_VERSION,
+                "started_at": started,
+            }
+        return {
+            "available": True,
+            "status": "success",
+            "warnings": output.get("warnings") or [],
+            "output": output,
+            "prompt_version": HERMES_PROMPT_VERSION,
+            "started_at": started,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except asyncio.TimeoutError:
+        return {
+            "available": True,
+            "status": "timeout",
+            "warnings": [f"Hermes context review timed out after {settings.hermes_timeout_seconds} seconds."],
+            "output": None,
+            "prompt_version": HERMES_PROMPT_VERSION,
+            "started_at": started,
+        }
+    except Exception as exc:
+        return {
+            "available": True,
+            "status": "failed",
+            "warnings": [f"Hermes context review failed: {exc}"],
+            "output": None,
+            "prompt_version": HERMES_PROMPT_VERSION,
+            "started_at": started,
+        }

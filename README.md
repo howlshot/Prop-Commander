@@ -72,7 +72,7 @@ cd apps/api
 
 FastAPI serves `apps/web/dist` when it exists. Direct frontend routes such as `/dashboard`, `/settings`, `/watchlist`, `/results`, and `/props/{id}` fall back to `index.html`; `/api/*`, `/docs`, `/openapi.json`, `/redoc`, and static assets keep their normal behavior. The private deployment target remains a Cloudflare Tunnel or Cloudflare Access-protected origin pointed at the FastAPI service, with no public app accounts required for MVP/private use.
 
-See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow. See [docs/pre-game-context-refresh.md](docs/pre-game-context-refresh.md) for the late availability, role-context, and AI analyst refresh workflow.
+See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow. See [docs/pre-game-context-refresh.md](docs/pre-game-context-refresh.md) for the late availability, role-context, and AI analyst refresh workflow. See [docs/hermes-integration.md](docs/hermes-integration.md) for the local-only Hermes analyst adapter.
 
 ## Operating Workflow
 

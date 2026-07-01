@@ -151,7 +151,7 @@ def _local_date(value: str | None, tz: ZoneInfo) -> str | None:
     return parsed.astimezone(tz).date().isoformat()
 
 
-def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[str, Any]:
+def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_status: dict[str, Any] | None = None) -> dict[str, Any]:
     odds_sync = latest_sync("the_odds_api")
     stats_sync = latest_sync("espn")
     stats_metadata = _metadata(stats_sync)
@@ -200,6 +200,13 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
         },
         "database": {"connected": True},
         "bridge": bridge_status,
+        "hermes": hermes_status
+        or {
+            "enabled": False,
+            "available": False,
+            "status": "unknown",
+            "detail": "Hermes status was not checked.",
+        },
     }
 
 

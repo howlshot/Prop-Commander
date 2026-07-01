@@ -165,6 +165,7 @@ export type ContextRefreshRun = {
 export type PreGameContextPayload = {
   game_ids?: number[] | null;
   include_ai?: boolean;
+  include_hermes?: boolean;
   dry_run?: boolean;
   refresh_injury_report?: boolean;
 };
@@ -188,6 +189,12 @@ export type PreGameContextResult = {
     output?: Record<string, unknown> | null;
     packet_hash?: string | null;
   };
+  hermes?: {
+    status?: string | null;
+    available?: boolean | null;
+    output?: Record<string, unknown> | null;
+    packet_hash?: string | null;
+  };
   warnings: string[];
   next_action: string;
 };
@@ -195,6 +202,21 @@ export type PreGameContextResult = {
 export type ContextStatus = {
   latestRun: ContextRefreshRun | null;
   freshnessPolicy: Record<string, unknown>;
+};
+
+export type HermesStatus = {
+  enabled: boolean;
+  available: boolean;
+  status: string;
+  configured_bin?: string | null;
+  resolved_bin?: string | null;
+  toolsets?: string | null;
+  timeout_seconds?: number | null;
+  require_json?: boolean;
+  provider?: string | null;
+  model?: string | null;
+  version?: string | null;
+  detail?: string | null;
 };
 
 export type CorroborationSummaryBlock = {

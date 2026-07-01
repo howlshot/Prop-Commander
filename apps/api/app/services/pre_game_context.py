@@ -9,6 +9,7 @@ import httpx
 from ..config import get_settings
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
 from .ai_bridge import bridge_status
+from .hermes_agent import run_hermes_context_review
 from .injuries import UNAVAILABLE_STATUSES, UNRESOLVED_STATUSES, latest_availability, refresh_injuries
 from .notifications import create_notification
 from .prop_context import teammate_context_for_prop
@@ -270,6 +271,95 @@ def _ai_packet(players: list[dict[str, Any]], status_rows: list[dict[str, Any]],
     }
 
 
+def _normalize_text(value: Any) -> str:
+    return " ".join(str(value or "").lower().replace(".", "").split())
+
+
+def _matches_player(player: dict[str, Any], *, player_name: Any = None, team_name: Any = None) -> bool:
+    expected_player = _normalize_text(player.get("player_name"))
+    incoming_player = _normalize_text(player_name)
+    if not expected_player or not incoming_player or expected_player != incoming_player:
+        return False
+    incoming_team = _normalize_text(team_name)
+    expected_team = _normalize_text(player.get("team_name"))
+    if incoming_team and expected_team and incoming_team != expected_team:
+        return False
+    return True
+
+
+def _source_backed(row: dict[str, Any]) -> bool:
+    return bool(str(row.get("source_url") or "").startswith("http") and str(row.get("snippet") or "").strip())
+
+
+def _hermes_impacts(players: list[dict[str, Any]], hermes_result: dict[str, Any]) -> list[dict[str, Any]]:
+    output = hermes_result.get("output") or {}
+    if not isinstance(output, dict):
+        return []
+    impacts: list[dict[str, Any]] = []
+
+    for update in output.get("status_updates") or []:
+        if not isinstance(update, dict) or not _source_backed(update):
+            continue
+        status = _normalize_text(update.get("status")) or "unknown"
+        for player in players:
+            if not _matches_player(player, player_name=update.get("player_name"), team_name=update.get("team_name")):
+                continue
+            for market in player.get("markets") or []:
+                severity = "danger" if status in UNAVAILABLE_STATUSES else "warning" if status in UNRESOLVED_STATUSES else "info"
+                impacts.append(
+                    {
+                        "impact_type": "hermes_status_update",
+                        "severity": severity,
+                        "message": f"Hermes found source-backed {status} note for {player.get('player_name')}: {update.get('note') or update.get('snippet')}",
+                        "market": market,
+                        "source_url": update.get("source_url"),
+                        "snippet": update.get("snippet"),
+                        "confidence": update.get("confidence"),
+                    }
+                )
+
+    for note in output.get("role_shift_notes") or []:
+        if not isinstance(note, dict):
+            continue
+        for player in players:
+            if not _matches_player(player, player_name=note.get("affected_player_name"), team_name=note.get("team_name")):
+                continue
+            props_to_review = set(str(value) for value in (note.get("props_to_review") or []))
+            for market in player.get("markets") or []:
+                if props_to_review and str(market.get("prop_type")) not in props_to_review:
+                    continue
+                impacts.append(
+                    {
+                        "impact_type": "hermes_role_shift",
+                        "severity": "warning",
+                        "message": f"Hermes role-context note: {note.get('reason') or 'Review current role context.'}",
+                        "market": market,
+                        "source_url": note.get("source_url"),
+                        "confidence": note.get("confidence"),
+                    }
+                )
+
+    for warning in output.get("ready_edge_warnings") or []:
+        if not isinstance(warning, dict):
+            continue
+        for player in players:
+            if not _matches_player(player, player_name=warning.get("player_name")):
+                continue
+            for market in player.get("markets") or []:
+                if warning.get("prop_type") and str(market.get("prop_type")) != str(warning.get("prop_type")):
+                    continue
+                impacts.append(
+                    {
+                        "impact_type": "hermes_ready_edge_warning",
+                        "severity": "warning",
+                        "message": f"Hermes ready-edge warning: {warning.get('warning') or 'Review before watching.'}",
+                        "market": market,
+                        "source_url": warning.get("source_url"),
+                    }
+                )
+    return impacts
+
+
 async def _run_ai_review(packet: dict[str, Any]) -> dict[str, Any]:
     status = await bridge_status()
     if not status.get("available"):
@@ -389,25 +479,16 @@ def _store_rows(run_id: int, status_rows: list[dict[str, Any]], impacts: list[di
                             "recommended_side": best.get("recommended_side"),
                             "readiness": market.get("readiness"),
                             "conviction": market.get("conviction"),
+                            "source_url": impact.get("source_url"),
+                            "snippet": impact.get("snippet"),
+                            "confidence": impact.get("confidence"),
                         }
                     ),
                 ),
             )
 
 
-async def pre_game_context_refresh(
-    *,
-    game_ids: list[int] | None = None,
-    include_ai: bool = True,
-    dry_run: bool = False,
-    refresh_injury_report: bool = False,
-) -> dict[str, Any]:
-    warnings: list[str] = []
-    injury_result: dict[str, Any] | None = None
-    if refresh_injury_report and not dry_run:
-        injury_result = await refresh_injuries()
-        warnings.extend(injury_result.get("warnings") or [])
-
+def build_context_packet(game_ids: list[int] | None = None) -> dict[str, Any]:
     selected_game_ids = [int(game_id) for game_id in (game_ids or [])]
     markets = _board_markets(selected_game_ids or None)
     players = _current_players(markets)
@@ -420,14 +501,60 @@ async def pre_game_context_refresh(
             impact["player_id"] = player["player_id"]
             impact["player_name"] = player["player_name"]
             impacts.append(impact)
+    return {
+        "game_ids": selected_game_ids,
+        "markets": markets,
+        "players": players,
+        "status_rows": status_rows,
+        "impacts": impacts,
+        "packet": _ai_packet(players, status_rows, impacts),
+    }
+
+
+async def pre_game_context_refresh(
+    *,
+    game_ids: list[int] | None = None,
+    include_ai: bool = True,
+    include_hermes: bool = False,
+    dry_run: bool = False,
+    refresh_injury_report: bool = False,
+) -> dict[str, Any]:
+    warnings: list[str] = []
+    injury_result: dict[str, Any] | None = None
+    if refresh_injury_report and not dry_run:
+        injury_result = await refresh_injuries()
+        warnings.extend(injury_result.get("warnings") or [])
+
+    built = build_context_packet(game_ids)
+    selected_game_ids = built["game_ids"]
+    markets = built["markets"]
+    players = built["players"]
+    status_rows = built["status_rows"]
+    impacts = built["impacts"]
 
     unavailable = [row for row in status_rows if row.get("status") in UNAVAILABLE_STATUSES]
     policy_default = [row for row in status_rows if row.get("policy_default")]
     stale = [row for row in status_rows if row.get("freshness_status") in {"stale", "missing"}]
-    affected_props = len(impacts)
-    ai_packet = _ai_packet(players, status_rows, impacts)
+    ai_packet = built["packet"]
     ai_result = await _run_ai_review(ai_packet) if include_ai else {"status": "skipped", "warnings": [], "output": None}
     warnings.extend(ai_result.get("warnings") or [])
+    hermes_result = (
+        await run_hermes_context_review(ai_packet)
+        if include_hermes
+        else {"status": "skipped", "warnings": [], "output": None, "available": None}
+    )
+    warnings.extend(hermes_result.get("warnings") or [])
+    hermes_impacts = _hermes_impacts(players, hermes_result)
+    for impact in hermes_impacts:
+        market = impact.get("market") or {}
+        for player in players:
+            if any((player_market.get("group_id") == market.get("group_id")) for player_market in (player.get("markets") or [])):
+                impact["game_id"] = player["game_id"]
+                impact["player_id"] = player["player_id"]
+                impact["player_name"] = player["player_name"]
+                break
+        impacts.append(impact)
+    affected_props = len(impacts)
 
     metadata = {
         "injury_refresh": injury_result,
@@ -439,6 +566,13 @@ async def pre_game_context_refresh(
         },
         "ai_packet_hash": hashlib.sha256(json_dumps(ai_packet).encode("utf-8")).hexdigest(),
         "ai_output": ai_result.get("output"),
+        "hermes": {
+            "status": hermes_result.get("status"),
+            "available": hermes_result.get("available"),
+            "prompt_version": hermes_result.get("prompt_version"),
+            "output": hermes_result.get("output"),
+            "warnings": hermes_result.get("warnings") or [],
+        },
     }
     run_id: int | None = None
     if not dry_run:
@@ -497,6 +631,12 @@ async def pre_game_context_refresh(
             "output": ai_result.get("output"),
             "packet_hash": metadata["ai_packet_hash"],
         },
+        "hermes": {
+            "status": hermes_result.get("status"),
+            "available": hermes_result.get("available"),
+            "output": hermes_result.get("output"),
+            "packet_hash": metadata["ai_packet_hash"],
+        },
         "warnings": warnings,
         "next_action": _next_action(unavailable, impacts, policy_default, ai_result),
     }
@@ -521,6 +661,16 @@ def _next_action(
 
 async def pre_game_ai_review(game_ids: list[int] | None = None, dry_run: bool = True) -> dict[str, Any]:
     return await pre_game_context_refresh(game_ids=game_ids, include_ai=True, dry_run=dry_run, refresh_injury_report=False)
+
+
+async def pre_game_hermes_review(game_ids: list[int] | None = None, dry_run: bool = True) -> dict[str, Any]:
+    return await pre_game_context_refresh(
+        game_ids=game_ids,
+        include_ai=False,
+        include_hermes=True,
+        dry_run=dry_run,
+        refresh_injury_report=False,
+    )
 
 
 def context_for_prop(prop_snapshot_id: int) -> dict[str, Any]:

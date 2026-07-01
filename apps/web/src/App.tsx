@@ -35,6 +35,7 @@ import type {
   GroupedDashboardData,
   GroupedMarket,
   GroupedOffer,
+  HermesStatus,
   InjuryStatusData,
   MatchingCandidate,
   MatchingReviewQueue,
@@ -445,7 +446,7 @@ function Dashboard() {
     }
   }
 
-  async function refreshContext(includeAi = false) {
+  async function refreshContext(includeAi = false, includeHermes = false) {
     setRefreshing(true);
     setError(null);
     setWatchMessage(null);
@@ -461,6 +462,7 @@ function Dashboard() {
       const result = await api.preGameContextRefresh({
         game_ids: gameIds?.length ? gameIds : null,
         include_ai: includeAi,
+        include_hermes: includeHermes,
         dry_run: false,
         refresh_injury_report: false
       });
@@ -609,6 +611,7 @@ function Dashboard() {
             busy={refreshing}
             onRefresh={() => refreshContext(false)}
             onAiRefresh={() => refreshContext(true)}
+            onHermesRefresh={() => refreshContext(false, true)}
           />
           <section className="layout-grid">
             <Panel title={`Ready edges (${readyEdges.length})`} icon={Sparkles}>
@@ -847,18 +850,24 @@ function PreGameContextCard({
   result,
   busy,
   onRefresh,
-  onAiRefresh
+  onAiRefresh,
+  onHermesRefresh,
+  hermesStatus
 }: {
   latestRun: GroupedDashboardData["context_refresh"];
   result: PreGameContextResult | null;
   busy: boolean;
   onRefresh: () => void;
   onAiRefresh: () => void;
+  onHermesRefresh?: () => void;
+  hermesStatus?: HermesStatus | null;
 }) {
   const latest = result ?? latestRun;
   const warnings = result?.warnings ?? latestRun?.warnings ?? [];
   const metadata = latestRun?.metadata ?? {};
   const counts = result?.status_counts ?? ((metadata.status_counts as Record<string, number> | undefined) ?? {});
+  const hermes = result?.hermes ?? ((metadata.hermes as PreGameContextResult["hermes"] | undefined) ?? null);
+  const hermesState = hermes?.status ?? hermesStatus?.status ?? "not run";
   return (
     <section className="context-refresh-card">
       <div className="context-refresh-main">
@@ -877,6 +886,7 @@ function PreGameContextCard({
           <Stat label="Policy-default" value={String(counts.policy_default ?? "-")} compact />
           <Stat label="Unavailable" value={String(counts.unavailable ?? "-")} compact />
           <Stat label="AI" value={String(result?.ai?.status ?? latestRun?.ai_status ?? "not run")} compact />
+          <Stat label="Hermes" value={String(hermesState)} compact />
         </div>
         {(result?.next_action || warnings[0]) && (
           <div className="context-refresh-note">
@@ -896,7 +906,38 @@ function PreGameContextCard({
           {busy ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />}
           <span>Context + AI Review</span>
         </button>
+        {onHermesRefresh && (
+          <button className="ghost-button" onClick={onHermesRefresh} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />}
+            <span>Context + Hermes Review</span>
+          </button>
+        )}
       </div>
+    </section>
+  );
+}
+
+function HermesStatusCard({ hermes }: { hermes: HermesStatus | null }) {
+  if (!hermes) return null;
+  return (
+    <section className="subpanel">
+      <div className="panel-heading compact-heading">
+        <Sparkles size={18} />
+        <h2>Hermes Local Analyst</h2>
+      </div>
+      <div className="stat-grid">
+        <Stat label="Enabled" value={hermes.enabled ? "yes" : "no"} compact />
+        <Stat label="Status" value={hermes.status ?? "-"} compact />
+        <Stat label="Provider" value={hermes.provider ?? "-"} compact />
+        <Stat label="Model" value={hermes.model ?? "-"} compact />
+        <Stat label="Toolsets" value={hermes.toolsets ?? "-"} compact />
+        <Stat label="Timeout" value={hermes.timeout_seconds ? `${hermes.timeout_seconds}s` : "-"} compact />
+      </div>
+      <p className="note">
+        Hermes is local-only and advisory. It can add sourced review notes to pre-game context, but it does not update
+        player availability, projections, recommendations, or trusted board odds.
+      </p>
+      {hermes.detail && <p className="note">{hermes.detail}</p>}
     </section>
   );
 }
@@ -1562,12 +1603,12 @@ function PropPage() {
           <FactList title="Game notes" items={evidence?.game_context?.notes ?? []} />
         </Panel>
         <Panel title="AI analyst notes" icon={Sparkles}>
-          {evidence?.context_refresh?.latest_run?.metadata?.ai_output ? (
-            <pre className="status-json compact-json">
-              {JSON.stringify(evidence.context_refresh.latest_run.metadata.ai_output, null, 2)}
-            </pre>
+          {evidence?.context_refresh?.latest_run?.metadata?.hermes ? (
+            <HermesFindings metadata={evidence.context_refresh.latest_run.metadata.hermes as Record<string, unknown>} />
+          ) : evidence?.context_refresh?.latest_run?.metadata?.ai_output ? (
+            <pre className="status-json compact-json">{JSON.stringify(evidence.context_refresh.latest_run.metadata.ai_output, null, 2)}</pre>
           ) : (
-            <div className="empty-state">No pre-game AI review output stored for the latest context run.</div>
+            <div className="empty-state">No pre-game AI or Hermes review output stored for the latest context run.</div>
           )}
         </Panel>
       </section>
@@ -2503,11 +2544,11 @@ function SettingsPage() {
       setRefreshingInjuries(false);
     }
   }
-  async function refreshContext(includeAi = false) {
+  async function refreshContext(includeAi = false, includeHermes = false) {
     setRefreshingCurrent(true);
     setError(null);
     try {
-      setRefreshResult(await api.preGameContextRefresh({ include_ai: includeAi, dry_run: false, refresh_injury_report: false }));
+      setRefreshResult(await api.preGameContextRefresh({ include_ai: includeAi, include_hermes: includeHermes, dry_run: false, refresh_injury_report: false }));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Context refresh failed");
@@ -2620,6 +2661,7 @@ function SettingsPage() {
   const coverage = (data.coverage as Record<string, Record<string, unknown>> | undefined) ?? (audit?.coverage as Record<string, Record<string, unknown>> | undefined);
   const readiness = (data.currentBoardReadiness as Record<string, unknown> | undefined) ?? {};
   const quality = (data.modelQuality as Record<string, unknown> | undefined) ?? (dailyPrep?.model_quality as Record<string, unknown> | undefined);
+  const hermes = (data.hermes as HermesStatus | undefined) ?? null;
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -2647,7 +2689,10 @@ function SettingsPage() {
         busy={refreshingCurrent}
         onRefresh={() => refreshContext(false)}
         onAiRefresh={() => refreshContext(true)}
+        onHermesRefresh={() => refreshContext(false, true)}
+        hermesStatus={hermes}
       />
+      <HermesStatusCard hermes={hermes} />
       <CurrentBoardReadiness
         coverage={coverage}
         nextRepairAction={asText(readiness.nextRepairAction, "Refresh current board and review readiness warnings.")}
@@ -4201,6 +4246,50 @@ function QualityTable({ rows, labelKey }: { rows: Array<Record<string, unknown>>
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function HermesFindings({ metadata }: { metadata: Record<string, unknown> }) {
+  const output = (metadata.output as Record<string, unknown> | undefined) ?? {};
+  const sources = (output.sources_checked as Array<Record<string, unknown>> | undefined) ?? [];
+  const updates = (output.status_updates as Array<Record<string, unknown>> | undefined) ?? [];
+  const roles = (output.role_shift_notes as Array<Record<string, unknown>> | undefined) ?? [];
+  const edgeWarnings = (output.ready_edge_warnings as Array<Record<string, unknown>> | undefined) ?? [];
+  const warnings = ((metadata.warnings as string[] | undefined) ?? (output.warnings as string[] | undefined) ?? []).map(String);
+  return (
+    <div className="mini-stack">
+      <div className="stat-grid">
+        <Stat label="Hermes status" value={String(metadata.status ?? "-")} compact />
+        <Stat label="Confidence" value={String(output.confidence ?? "-")} compact />
+        <Stat label="Sources" value={String(sources.length)} compact />
+        <Stat label="Warnings" value={String(warnings.length)} compact />
+      </div>
+      {sources.length > 0 && (
+        <div>
+          <h3 className="mini-title">Sources checked</h3>
+          <div className="chip-row">
+            {sources.slice(0, 5).map((source, index) => (
+              <a key={`${String(source.url ?? "source")}-${index}`} className="context-chip" href={String(source.url ?? "#")} target="_blank" rel="noreferrer">
+                {String(source.label ?? source.url ?? "source")}
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+      <FactList
+        title="Status notes"
+        items={updates.map((row) => `${asText(row.player_name, "Player")}: ${asText(row.status, "status")} - ${asText(row.note || row.snippet, "source-backed note")}`)}
+      />
+      <FactList
+        title="Role-shift notes"
+        items={roles.map((row) => `${asText(row.affected_player_name, "Player")}: ${asText(row.reason, "Review role context.")}`)}
+      />
+      <FactList
+        title="Ready-edge warnings"
+        items={edgeWarnings.map((row) => `${asText(row.player_name, "Player")} ${asText(row.prop_type, "")}: ${asText(row.warning, "Review edge.")}`)}
+      />
+      <FactList title="Hermes warnings" items={warnings} />
     </div>
   );
 }

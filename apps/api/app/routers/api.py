@@ -26,6 +26,7 @@ from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
 from ..services.grading_audit import grading_coverage
+from ..services.hermes_agent import hermes_status, run_hermes_context_review
 from ..services.injuries import (
     availability_review_queue,
     clear_review_statuses,
@@ -47,7 +48,7 @@ from ..services.model_quality import calibration, clv_readiness, conviction_anal
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
-from ..services.pre_game_context import context_status, pre_game_ai_review, pre_game_context_refresh
+from ..services.pre_game_context import build_context_packet, context_status, pre_game_ai_review, pre_game_context_refresh
 from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
@@ -160,8 +161,15 @@ class ConvictionEvaluationRunIn(BaseModel):
 class PreGameContextRefreshIn(BaseModel):
     game_ids: list[int] | None = None
     include_ai: bool = True
+    include_hermes: bool = False
     dry_run: bool = False
     refresh_injury_report: bool = False
+
+
+class HermesContextReviewIn(BaseModel):
+    game_ids: list[int] | None = None
+    packet: dict[str, Any] | None = None
+    dry_run: bool = False
 
 
 class DailyPrepRunIn(BaseModel):
@@ -393,12 +401,32 @@ async def get_context_status() -> dict[str, Any]:
     return context_status()
 
 
+@router.get("/hermes/status")
+async def get_hermes_status() -> dict[str, Any]:
+    return await hermes_status()
+
+
+@router.post("/hermes/context-review")
+async def post_hermes_context_review(payload: HermesContextReviewIn | None = None) -> dict[str, Any]:
+    payload = payload or HermesContextReviewIn()
+    packet = payload.packet or build_context_packet(payload.game_ids)["packet"]
+    if payload.dry_run:
+        return {
+            "dry_run": True,
+            "status": "planned",
+            "packet": packet,
+            "warnings": ["Dry run only; Hermes was not called."],
+        }
+    return await run_hermes_context_review(packet)
+
+
 @router.post("/context/pre-game-refresh")
 async def post_pre_game_context_refresh(payload: PreGameContextRefreshIn | None = None) -> dict[str, Any]:
     payload = payload or PreGameContextRefreshIn()
     return await pre_game_context_refresh(
         game_ids=payload.game_ids,
         include_ai=payload.include_ai,
+        include_hermes=payload.include_hermes,
         dry_run=payload.dry_run,
         refresh_injury_report=payload.refresh_injury_report,
     )
@@ -1147,4 +1175,4 @@ async def get_results() -> dict[str, Any]:
 @router.get("/settings/status")
 async def get_settings_status() -> dict[str, Any]:
     settings = get_settings()
-    return settings_status(settings.has_odds_key, await bridge_status())
+    return settings_status(settings.has_odds_key, await bridge_status(), await hermes_status())

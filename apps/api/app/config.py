@@ -57,6 +57,12 @@ class Settings:
     scheduler_enable_bovada_captures: bool
     db_path: Path
     codex_bridge_url: str
+    hermes_enabled: bool
+    hermes_bin: str
+    hermes_timeout_seconds: int
+    hermes_toolsets: str
+    hermes_max_prompt_chars: int
+    hermes_require_json: bool
     injury_report_url: str
     availability_default_policy: str
 
@@ -96,6 +102,12 @@ def get_settings() -> Settings:
         scheduler_enable_bovada_captures=os.getenv("SCHEDULER_ENABLE_BOVADA_CAPTURES", "false").lower() in {"1", "true", "yes", "on"},
         db_path=db_path,
         codex_bridge_url=os.getenv("CODEX_BRIDGE_URL", "http://127.0.0.1:8765").rstrip("/"),
+        hermes_enabled=os.getenv("HERMES_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
+        hermes_bin=os.getenv("HERMES_BIN", "/Users/user/.local/bin/hermes"),
+        hermes_timeout_seconds=int(os.getenv("HERMES_TIMEOUT_SECONDS", "90") or "90"),
+        hermes_toolsets=os.getenv("HERMES_TOOLSETS", "web,browser"),
+        hermes_max_prompt_chars=int(os.getenv("HERMES_MAX_PROMPT_CHARS", "24000") or "24000"),
+        hermes_require_json=os.getenv("HERMES_REQUIRE_JSON", "true").lower() in {"1", "true", "yes", "on"},
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),
         availability_default_policy=os.getenv("AVAILABILITY_DEFAULT_POLICY", "assume_available_unless_listed"),
     )

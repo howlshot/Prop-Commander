@@ -18,6 +18,7 @@ import type {
   ConvictionEvaluationRun,
   ConvictionEvaluationRunPayload,
   ContextStatus,
+  HermesStatus,
   ModelQualityPerformance,
   OddsRefreshEstimate,
   OddsRefreshPayload,
@@ -138,6 +139,9 @@ export const api = {
   runReadinessRepair: (payload: ReadinessRepairRunPayload) =>
     request<Record<string, unknown>>("/readiness/repair/run", { method: "POST", body: JSON.stringify(payload) }),
   contextStatus: () => request<ContextStatus>("/context/status"),
+  hermesStatus: () => request<HermesStatus>("/hermes/status"),
+  hermesContextReview: (payload: { game_ids?: number[] | null; packet?: Record<string, unknown> | null; dry_run?: boolean } = {}) =>
+    request<Record<string, unknown>>("/hermes/context-review", { method: "POST", body: JSON.stringify(payload) }),
   preGameContextRefresh: (payload: PreGameContextPayload = {}) =>
     request<PreGameContextResult>("/context/pre-game-refresh", { method: "POST", body: JSON.stringify(payload) }),
   preGameAiReview: (payload: PreGameContextPayload = {}) =>
