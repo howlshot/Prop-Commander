@@ -124,6 +124,38 @@ input {
   @apply min-w-0 rounded-lg border border-white/10 bg-command-panel p-4;
 }
 
+.context-refresh-card {
+  @apply flex min-w-0 flex-col gap-4 rounded-lg border border-cyan-400/25 bg-cyan-400/10 p-4 lg:flex-row lg:items-start lg:justify-between;
+}
+
+.context-refresh-main {
+  @apply min-w-0 flex-1;
+}
+
+.context-refresh-main p {
+  @apply max-w-4xl text-sm text-white/65;
+}
+
+.context-refresh-stats {
+  @apply mt-3 grid min-w-0 gap-2 sm:grid-cols-2 lg:grid-cols-6;
+}
+
+.context-refresh-note {
+  @apply mt-3 flex min-w-0 flex-col gap-1 rounded-md border border-cyan-400/25 bg-black/20 p-3 text-sm text-white/70;
+}
+
+.context-refresh-note strong {
+  @apply text-white;
+}
+
+.context-refresh-note span {
+  @apply text-xs text-white/55;
+}
+
+.context-refresh-actions {
+  @apply flex shrink-0 flex-col gap-2 sm:flex-row lg:flex-col;
+}
+
 .subpanel {
   @apply min-w-0 rounded-lg border border-white/10 bg-white/[0.035] p-3;
 }

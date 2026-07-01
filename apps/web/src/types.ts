@@ -144,6 +144,59 @@ export type CompactConvictionBlock = {
   top_gaps: string[];
 };
 
+export type ContextRefreshRun = {
+  id?: number | null;
+  status?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  game_ids?: number[];
+  include_ai?: boolean;
+  dry_run?: boolean;
+  games_checked?: number;
+  players_checked?: number;
+  affected_props?: number;
+  ai_status?: string | null;
+  warnings?: string[];
+  metadata?: Record<string, unknown>;
+  player_updates?: Array<Record<string, unknown>>;
+  prop_impacts?: Array<Record<string, unknown>>;
+};
+
+export type PreGameContextPayload = {
+  game_ids?: number[] | null;
+  include_ai?: boolean;
+  dry_run?: boolean;
+  refresh_injury_report?: boolean;
+};
+
+export type PreGameContextResult = {
+  run_id?: number | null;
+  dry_run: boolean;
+  status: string;
+  games_checked: number;
+  players_checked: number;
+  markets_checked: number;
+  affected_props: number;
+  status_counts: Record<string, number>;
+  players_with_updated_status: Array<Record<string, unknown>>;
+  unavailable_players: Array<Record<string, unknown>>;
+  affected_teammates: Array<Record<string, unknown>>;
+  prop_impacts: Array<Record<string, unknown>>;
+  ai: {
+    status?: string | null;
+    available?: boolean;
+    output?: Record<string, unknown> | null;
+    packet_hash?: string | null;
+  };
+  warnings: string[];
+  next_action: string;
+};
+
+export type ContextStatus = {
+  latestRun: ContextRefreshRun | null;
+  freshnessPolicy: Record<string, unknown>;
+};
+
 export type CorroborationSummaryBlock = {
   score: number;
   supporting: number;
@@ -298,6 +351,7 @@ export type GroupedDashboardData = {
   edges_needing_review?: GroupedMarket[];
   top_passes: GroupedMarket[];
   blockers?: BlockerSummary;
+  context_refresh?: ContextRefreshRun | null;
   summary: {
     games: number;
     markets: number;
@@ -386,6 +440,10 @@ export type EvidencePacket = {
   game_context?: GameContextBlock;
   readiness?: ReadinessBlock;
   context_adjustments?: Record<string, unknown>;
+  context_refresh?: {
+    latest_run?: ContextRefreshRun | null;
+    prop_impacts?: Array<Record<string, unknown>>;
+  };
   market_vs_model?: MarketVsModelBlock;
   corroboration?: CorroborationBlock;
   data_quality?: DataQualityBlock;

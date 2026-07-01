@@ -17,9 +17,12 @@ import type {
   ModelQualityConviction,
   ConvictionEvaluationRun,
   ConvictionEvaluationRunPayload,
+  ContextStatus,
   ModelQualityPerformance,
   OddsRefreshEstimate,
   OddsRefreshPayload,
+  PreGameContextPayload,
+  PreGameContextResult,
   NotificationsData,
   ProbabilityCoverage,
   ReadinessRepairPlan,
@@ -134,6 +137,11 @@ export const api = {
   readinessRepairPlan: () => request<ReadinessRepairPlan>("/readiness/repair-plan"),
   runReadinessRepair: (payload: ReadinessRepairRunPayload) =>
     request<Record<string, unknown>>("/readiness/repair/run", { method: "POST", body: JSON.stringify(payload) }),
+  contextStatus: () => request<ContextStatus>("/context/status"),
+  preGameContextRefresh: (payload: PreGameContextPayload = {}) =>
+    request<PreGameContextResult>("/context/pre-game-refresh", { method: "POST", body: JSON.stringify(payload) }),
+  preGameAiReview: (payload: PreGameContextPayload = {}) =>
+    request<PreGameContextResult>("/context/pre-game-ai-review", { method: "POST", body: JSON.stringify(payload) }),
   watchReadinessReadyEdges: (payload: { group_ids?: string[] | null; all?: boolean }) =>
     request<Record<string, unknown>>("/readiness/watch-ready-edges", { method: "POST", body: JSON.stringify(payload) }),
   watchlistHistory: (id: string | number) => request<WatchlistHistory>(`/watchlist/${id}/history`),

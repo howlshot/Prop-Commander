@@ -43,11 +43,13 @@ import type {
   ModelQualityCalibration,
   ModelQualityActivation,
   ConvictionEvaluationRun,
+  ContextStatus,
   ModelQualityConviction,
   ModelQualityPerformance,
   NotificationsData,
   OddsRefreshEstimate,
   OddsRefreshPayload,
+  PreGameContextResult,
   ProbabilityCoverage,
   ReadinessRepairPlan,
   ProjectionAudit,
@@ -291,6 +293,7 @@ function Dashboard() {
   const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [repairPlan, setRepairPlan] = useState<ReadinessRepairPlan | null>(null);
+  const [contextResult, setContextResult] = useState<PreGameContextResult | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -442,6 +445,35 @@ function Dashboard() {
     }
   }
 
+  async function refreshContext(includeAi = false) {
+    setRefreshing(true);
+    setError(null);
+    setWatchMessage(null);
+    try {
+      const gameIds =
+        scope.startsWith("game:")
+          ? [Number(scope.slice(5))]
+          : scope === "today"
+          ? groupedData?.matchups.filter((matchup) => matchup.is_today).map((matchup) => matchup.game_id)
+          : scope === "tomorrow"
+          ? groupedData?.matchups.filter((matchup) => matchup.is_tomorrow).map((matchup) => matchup.game_id)
+          : null;
+      const result = await api.preGameContextRefresh({
+        game_ids: gameIds?.length ? gameIds : null,
+        include_ai: includeAi,
+        dry_run: false,
+        refresh_injury_report: false
+      });
+      setContextResult(result);
+      setWatchMessage(`Context refresh complete. ${result.affected_props} affected prop notes. Next: ${result.next_action}`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Context refresh failed");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
   async function watchOffer(market: GroupedMarket, offer: GroupedOffer) {
     setWatchMessage(null);
     try {
@@ -571,6 +603,13 @@ function Dashboard() {
 
       {groupedData ? (
         <>
+          <PreGameContextCard
+            latestRun={groupedData.context_refresh ?? null}
+            result={contextResult}
+            busy={refreshing}
+            onRefresh={() => refreshContext(false)}
+            onAiRefresh={() => refreshContext(true)}
+          />
           <section className="layout-grid">
             <Panel title={`Ready edges (${readyEdges.length})`} icon={Sparkles}>
               {readyEdges.length ? (
@@ -800,6 +839,65 @@ function BoardControls({
         <span>{showAllOffers ? "Best offer only" : "Show all offers"}</span>
       </button>
     </div>
+  );
+}
+
+function PreGameContextCard({
+  latestRun,
+  result,
+  busy,
+  onRefresh,
+  onAiRefresh
+}: {
+  latestRun: GroupedDashboardData["context_refresh"];
+  result: PreGameContextResult | null;
+  busy: boolean;
+  onRefresh: () => void;
+  onAiRefresh: () => void;
+}) {
+  const latest = result ?? latestRun;
+  const warnings = result?.warnings ?? latestRun?.warnings ?? [];
+  const metadata = latestRun?.metadata ?? {};
+  const counts = result?.status_counts ?? ((metadata.status_counts as Record<string, number> | undefined) ?? {});
+  return (
+    <section className="context-refresh-card">
+      <div className="context-refresh-main">
+        <div className="panel-heading">
+          <Activity size={18} />
+          <h2>Pre-Game Context</h2>
+        </div>
+        <p>
+          Run this after the board loads and again 30-60 minutes before tip to catch late availability, teammate role-shift notes,
+          and optional AI analyst warnings before watching edges.
+        </p>
+        <div className="context-refresh-stats">
+          <Stat label="Last run" value={fmtDate((latestRun?.finished_at ?? latestRun?.started_at) || null)} compact />
+          <Stat label="Players" value={String(result?.players_checked ?? latestRun?.players_checked ?? "-")} compact />
+          <Stat label="Affected props" value={String(result?.affected_props ?? latestRun?.affected_props ?? "-")} compact />
+          <Stat label="Policy-default" value={String(counts.policy_default ?? "-")} compact />
+          <Stat label="Unavailable" value={String(counts.unavailable ?? "-")} compact />
+          <Stat label="AI" value={String(result?.ai?.status ?? latestRun?.ai_status ?? "not run")} compact />
+        </div>
+        {(result?.next_action || warnings[0]) && (
+          <div className="context-refresh-note">
+            <strong>{result?.next_action ?? "Review context warnings before selecting props."}</strong>
+            {warnings.slice(0, 2).map((warning) => (
+              <span key={warning}>{warning}</span>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="context-refresh-actions">
+        <button className="ghost-button" onClick={onRefresh} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+          <span>Refresh Context</span>
+        </button>
+        <button className="ghost-button" onClick={onAiRefresh} disabled={busy}>
+          {busy ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />}
+          <span>Context + AI Review</span>
+        </button>
+      </div>
+    </section>
   );
 }
 
@@ -1432,6 +1530,24 @@ function PropPage() {
           </div>
           <FactList title="Availability notes" items={evidence?.availability?.warnings ?? []} />
         </Panel>
+        <Panel title="Pre-game context" icon={History}>
+          <div className="stat-grid">
+            <Stat label="Last refresh" value={fmtDate(evidence?.context_refresh?.latest_run?.finished_at ?? evidence?.context_refresh?.latest_run?.started_at)} compact />
+            <Stat label="AI status" value={String(evidence?.context_refresh?.latest_run?.ai_status ?? "not run")} compact />
+            <Stat label="Impacts" value={String(evidence?.context_refresh?.prop_impacts?.length ?? 0)} compact />
+            <Stat label="Run status" value={String(evidence?.context_refresh?.latest_run?.status ?? "-")} compact />
+          </div>
+          <FactList
+            title="Context impacts"
+            items={(evidence?.context_refresh?.prop_impacts ?? []).map((impact) =>
+              `${asText(impact.impact_type, "context")}: ${asText(impact.message, "Review latest context before action.")}`
+            )}
+          />
+          <FactList title="Refresh warnings" items={evidence?.context_refresh?.latest_run?.warnings ?? []} />
+        </Panel>
+      </section>
+
+      <section className="detail-grid">
         <Panel title="Game environment" icon={Trophy}>
           <div className="stat-grid">
             <Stat label="Spread" value={fmtNum(evidence?.game_context?.spread)} />
@@ -1444,6 +1560,15 @@ function PropPage() {
             <Stat label="Home/Away" value={String(evidence?.game_context?.home_away ?? "-")} compact />
           </div>
           <FactList title="Game notes" items={evidence?.game_context?.notes ?? []} />
+        </Panel>
+        <Panel title="AI analyst notes" icon={Sparkles}>
+          {evidence?.context_refresh?.latest_run?.metadata?.ai_output ? (
+            <pre className="status-json compact-json">
+              {JSON.stringify(evidence.context_refresh.latest_run.metadata.ai_output, null, 2)}
+            </pre>
+          ) : (
+            <div className="empty-state">No pre-game AI review output stored for the latest context run.</div>
+          )}
         </Panel>
       </section>
 
@@ -2298,6 +2423,7 @@ function SettingsPage() {
   const [sourceValidation, setSourceValidation] = useState<SourceValidation | null>(null);
   const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [notifications, setNotifications] = useState<NotificationsData | null>(null);
+  const [contextStatus, setContextStatus] = useState<ContextStatus | null>(null);
   const [retention, setRetention] = useState<RetentionPlan | null>(null);
   const [repairPlan, setRepairPlan] = useState<ReadinessRepairPlan | null>(null);
   const [refreshingCurrent, setRefreshingCurrent] = useState(false);
@@ -2307,7 +2433,7 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus, nextNotifications, retentionPlan, nextRepairPlan] = await Promise.all([
+    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus, nextNotifications, nextContextStatus, retentionPlan, nextRepairPlan] = await Promise.all([
       api.settings(),
       api.dailyPrep(),
       api.matchingStatus(),
@@ -2319,6 +2445,7 @@ function SettingsPage() {
       api.sourceValidation(),
       api.schedulerStatus(),
       api.notifications(),
+      api.contextStatus(),
       api.retentionPlan(),
       api.readinessRepairPlan()
     ]);
@@ -2333,6 +2460,7 @@ function SettingsPage() {
     setSourceValidation(validation);
     setScheduler(schedulerStatus);
     setNotifications(nextNotifications);
+    setContextStatus(nextContextStatus);
     setRetention(retentionPlan);
     setRepairPlan(nextRepairPlan);
   }, []);
@@ -2373,6 +2501,18 @@ function SettingsPage() {
       setError(err instanceof Error ? err.message : "Injury refresh failed");
     } finally {
       setRefreshingInjuries(false);
+    }
+  }
+  async function refreshContext(includeAi = false) {
+    setRefreshingCurrent(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.preGameContextRefresh({ include_ai: includeAi, dry_run: false, refresh_injury_report: false }));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Context refresh failed");
+    } finally {
+      setRefreshingCurrent(false);
     }
   }
   async function runPrepAction(payload: Record<string, boolean | string | number | null | undefined | string[]>) {
@@ -2500,6 +2640,13 @@ function SettingsPage() {
         onRepairTeams={() => runReadinessRepair({ dry_run: false, actions: ["repair_current_board_teams", "recompute_readiness"] })}
         onInfer={() => runReadinessRepair({ dry_run: false, actions: ["infer_availability", "recompute_readiness"] })}
         onWatchReady={() => runReadinessRepair({ dry_run: false, actions: ["watch_ready_edges"], watch_ready_edges: true })}
+      />
+      <PreGameContextCard
+        latestRun={contextStatus?.latestRun ?? null}
+        result={(refreshResult?.status_counts ? refreshResult : null) as PreGameContextResult | null}
+        busy={refreshingCurrent}
+        onRefresh={() => refreshContext(false)}
+        onAiRefresh={() => refreshContext(true)}
       />
       <CurrentBoardReadiness
         coverage={coverage}

@@ -29,6 +29,50 @@ def _loads(value: str | None, default: Any) -> Any:
         return default
 
 
+def _latest_context_refresh_summary() -> dict[str, Any] | None:
+    with connect() as conn:
+        row = row_to_dict(
+            conn.execute(
+                """
+                SELECT *
+                FROM context_refresh_runs
+                ORDER BY datetime(started_at) DESC, id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        )
+    if not row:
+        return None
+    row["game_ids"] = _loads(row.pop("game_ids_json", None), [])
+    row["warnings"] = _loads(row.pop("warnings_json", None), [])
+    row["metadata"] = _loads(row.pop("metadata_json", None), {})
+    row["include_ai"] = bool(row.get("include_ai"))
+    row["dry_run"] = bool(row.get("dry_run"))
+    return row
+
+
+def _context_impacts_for_prop(prop_snapshot_id: int, game_id: int, player_id: int) -> dict[str, Any]:
+    latest = _latest_context_refresh_summary()
+    if not latest:
+        return {"latest_run": None, "prop_impacts": []}
+    with connect() as conn:
+        impacts = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT *
+                FROM context_prop_impacts
+                WHERE context_run_id = ?
+                  AND (prop_snapshot_id = ? OR (game_id = ? AND player_id = ?))
+                ORDER BY CASE severity WHEN 'danger' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END, id ASC
+                """,
+                (latest["id"], prop_snapshot_id, game_id, player_id),
+            ).fetchall()
+        )
+    for impact in impacts:
+        impact["metadata"] = _loads(impact.pop("metadata_json", None), {})
+    return {"latest_run": latest, "prop_impacts": impacts}
+
+
 def latest_sync(source: str | None = None, status: str | None = None) -> dict[str, Any] | None:
     with connect() as conn:
         if source and status:
@@ -146,6 +190,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any]) -> dict[s
             "opponentContext": "espn_player_logs",
             "gameContext": "game_odds_snapshots",
             "coverageNote": "Context is team-level and only uses stored ESPN/odds data.",
+            "preGameRefresh": _latest_context_refresh_summary(),
         },
         "coverage": coverage,
         "modelQuality": quality,
@@ -748,6 +793,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
         },
         "marketMode": board["marketMode"],
+        "context_refresh": _latest_context_refresh_summary(),
         "alerts": alerts,
     }
 
@@ -1080,6 +1126,11 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "opponent_context": evidence.get("opponent_context") or context.get("opponent_context"),
         "game_context": game_context_block,
         "context_adjustments": evidence.get("context_adjustments") or context.get("context_adjustments"),
+        "context_refresh": _context_impacts_for_prop(
+            prop_snapshot_id,
+            int(detail.get("game_id") or 0),
+            int(detail.get("player_id") or 0),
+        ),
         "readiness": readiness,
         "drivers": detail.get("drivers") or [],
         "risks": detail.get("risks") or [],

@@ -592,6 +592,61 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
           FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
         );
+
+        CREATE TABLE IF NOT EXISTS context_refresh_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          status TEXT NOT NULL,
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          finished_at TEXT,
+          game_ids_json TEXT NOT NULL DEFAULT '[]',
+          include_ai INTEGER NOT NULL DEFAULT 0,
+          dry_run INTEGER NOT NULL DEFAULT 0,
+          games_checked INTEGER NOT NULL DEFAULT 0,
+          players_checked INTEGER NOT NULL DEFAULT 0,
+          affected_props INTEGER NOT NULL DEFAULT 0,
+          ai_status TEXT,
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          metadata_json TEXT NOT NULL DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS context_player_updates (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          context_run_id INTEGER NOT NULL,
+          game_id INTEGER,
+          player_id INTEGER,
+          player_name TEXT,
+          team_name TEXT,
+          status TEXT,
+          freshness_status TEXT,
+          source TEXT,
+          policy_default INTEGER NOT NULL DEFAULT 0,
+          unavailable INTEGER NOT NULL DEFAULT 0,
+          role_context_json TEXT NOT NULL DEFAULT '{}',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(context_run_id) REFERENCES context_refresh_runs(id),
+          FOREIGN KEY(game_id) REFERENCES games(id),
+          FOREIGN KEY(player_id) REFERENCES players(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS context_prop_impacts (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          context_run_id INTEGER NOT NULL,
+          prop_snapshot_id INTEGER,
+          game_id INTEGER,
+          player_id INTEGER,
+          player_name TEXT,
+          prop_type TEXT,
+          impact_type TEXT NOT NULL,
+          severity TEXT NOT NULL DEFAULT 'info',
+          message TEXT NOT NULL,
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(context_run_id) REFERENCES context_refresh_runs(id),
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(game_id) REFERENCES games(id),
+          FOREIGN KEY(player_id) REFERENCES players(id)
+        );
         """
     )
 
@@ -679,6 +734,9 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key, created_at);
         CREATE INDEX IF NOT EXISTS idx_prop_conviction_snapshots_prop ON prop_conviction_snapshots(prop_snapshot_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_prop_conviction_snapshots_label ON prop_conviction_snapshots(conviction_label, created_at);
+        CREATE INDEX IF NOT EXISTS idx_context_refresh_runs_started ON context_refresh_runs(started_at);
+        CREATE INDEX IF NOT EXISTS idx_context_player_updates_run ON context_player_updates(context_run_id, game_id, player_id);
+        CREATE INDEX IF NOT EXISTS idx_context_prop_impacts_run ON context_prop_impacts(context_run_id, game_id, player_id);
         """
     )
     conn.execute(

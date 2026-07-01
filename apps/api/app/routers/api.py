@@ -47,6 +47,7 @@ from ..services.model_quality import calibration, clv_readiness, conviction_anal
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
+from ..services.pre_game_context import context_status, pre_game_ai_review, pre_game_context_refresh
 from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
@@ -154,6 +155,13 @@ class ConvictionEvaluationRunIn(BaseModel):
     min_conviction_score: float = 58
     labels: list[str] = Field(default_factory=lambda: ["lean", "play", "strong_play"])
     dry_run: bool = True
+
+
+class PreGameContextRefreshIn(BaseModel):
+    game_ids: list[int] | None = None
+    include_ai: bool = True
+    dry_run: bool = False
+    refresh_injury_report: bool = False
 
 
 class DailyPrepRunIn(BaseModel):
@@ -378,6 +386,28 @@ async def post_readiness_repair_run(payload: ReadinessRepairRunIn | None = None)
 @router.post("/readiness/watch-ready-edges")
 async def post_readiness_watch_ready_edges(payload: WatchReadyEdgesIn) -> dict[str, Any]:
     return watch_ready_edges_from_readiness(group_ids=payload.group_ids, all_ready=payload.all)
+
+
+@router.get("/context/status")
+async def get_context_status() -> dict[str, Any]:
+    return context_status()
+
+
+@router.post("/context/pre-game-refresh")
+async def post_pre_game_context_refresh(payload: PreGameContextRefreshIn | None = None) -> dict[str, Any]:
+    payload = payload or PreGameContextRefreshIn()
+    return await pre_game_context_refresh(
+        game_ids=payload.game_ids,
+        include_ai=payload.include_ai,
+        dry_run=payload.dry_run,
+        refresh_injury_report=payload.refresh_injury_report,
+    )
+
+
+@router.post("/context/pre-game-ai-review")
+async def post_pre_game_ai_review(payload: PreGameContextRefreshIn | None = None) -> dict[str, Any]:
+    payload = payload or PreGameContextRefreshIn()
+    return await pre_game_ai_review(game_ids=payload.game_ids, dry_run=payload.dry_run)
 
 
 @router.get("/scheduler/status")

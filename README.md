@@ -72,7 +72,7 @@ cd apps/api
 
 FastAPI serves `apps/web/dist` when it exists. Direct frontend routes such as `/dashboard`, `/settings`, `/watchlist`, `/results`, and `/props/{id}` fall back to `index.html`; `/api/*`, `/docs`, `/openapi.json`, `/redoc`, and static assets keep their normal behavior. The private deployment target remains a Cloudflare Tunnel or Cloudflare Access-protected origin pointed at the FastAPI service, with no public app accounts required for MVP/private use.
 
-See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow.
+See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow. See [docs/pre-game-context-refresh.md](docs/pre-game-context-refresh.md) for the late availability, role-context, and AI analyst refresh workflow.
 
 ## Operating Workflow
 
@@ -136,8 +136,18 @@ curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
 Bulk “available today” actions are explicit manual writes and should be confirmed against the report/source you trust. Game-day manual statuses expire after the player’s current-board game plus buffer when start time is known, otherwise after 24 hours. Explicit statuses always override policy-default availability.
 
 7. Review the Board Blockers cards on Dashboard and Settings. They summarize blocked markets by low-confidence identity, missing team, unknown/stale availability, missing logs, low sample size, missing game context, unavailable players, and no strong model edge.
-8. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
-9. Watch selected ready edges:
+8. Run the Pre-Game Context Refresh before selecting props, and again 30-60 minutes before tip:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/context/pre-game-refresh \
+  -H 'Content-Type: application/json' \
+  -d '{"include_ai":false,"dry_run":false}'
+```
+
+Use `include_ai=true` when the local bridge is running. AI context is advisory only and does not overwrite manual or official statuses.
+
+9. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
+10. Watch selected ready edges:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/watchlist/watch-ready-edges \
@@ -145,8 +155,8 @@ curl -X POST http://127.0.0.1:8000/api/watchlist/watch-ready-edges \
   -d '{"all":true}'
 ```
 
-10. Track movement on Watchlist and refresh as needed.
-11. If you need separate manual steps, refresh Odds data. Default to `major`; use `all` only with explicit force after reviewing the estimate:
+11. Track movement on Watchlist and refresh as needed.
+12. If you need separate manual steps, refresh Odds data. Default to `major`; use `all` only with explicit force after reviewing the estimate:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/refresh/today \
@@ -158,25 +168,25 @@ curl -X POST http://127.0.0.1:8000/api/refresh/today \
   -d '{"market_mode":"all","force":true}'
 ```
 
-12. Refresh ESPN stat history:
+13. Refresh ESPN stat history:
 
 ```bash
 curl -X POST 'http://127.0.0.1:8000/api/stats/refresh/recent?days=45'
 ```
 
-13. Reconcile Odds games to ESPN games:
+14. Reconcile Odds games to ESPN games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/games/reconcile
 ```
 
-14. Refresh injuries:
+15. Refresh injuries:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/refresh
 ```
 
-15. Grade final games:
+16. Grade final games:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
