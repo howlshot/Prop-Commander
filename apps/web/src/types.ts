@@ -229,6 +229,16 @@ export type CorroborationSummaryBlock = {
   missing: number;
 };
 
+export type ContextReviewBlock = {
+  context_review_status?: "clean" | "warning" | "needs_review" | "unknown" | string;
+  status?: "clean" | "warning" | "needs_review" | "unknown" | string;
+  hermes_warning_count?: number;
+  hermes_role_note_count?: number;
+  warning_count?: number;
+  messages?: string[];
+  sources?: Array<{ label?: string; url?: string }>;
+};
+
 export type GroupedOffer = {
   prop_snapshot_id: number;
   bookmaker: string;
@@ -247,6 +257,7 @@ export type GroupedOffer = {
   market_vs_model?: MarketVsModelBlock;
   corroboration_summary?: CorroborationSummaryBlock;
   conviction?: CompactConvictionBlock;
+  context_review?: ContextReviewBlock;
 };
 
 export type AvailabilityBlock = {
@@ -327,6 +338,7 @@ export type GroupedMarket = {
   market_vs_model?: MarketVsModelBlock;
   corroboration_summary?: CorroborationSummaryBlock;
   conviction?: CompactConvictionBlock;
+  context_review?: ContextReviewBlock;
   projection_summary: GroupedOfferProjection;
   match: {
     matched: boolean;
@@ -468,6 +480,7 @@ export type EvidencePacket = {
   context_refresh?: {
     latest_run?: ContextRefreshRun | null;
     prop_impacts?: Array<Record<string, unknown>>;
+    context_review?: ContextReviewBlock;
   };
   market_vs_model?: MarketVsModelBlock;
   corroboration?: CorroborationBlock;
@@ -671,6 +684,7 @@ export type ConvictionEvaluationCandidate = {
   availability: AvailabilityBlock;
   conviction?: CompactConvictionBlock;
   market_vs_model?: MarketVsModelBlock;
+  context_review?: ContextReviewBlock;
   warnings?: string[];
 };
 
@@ -680,6 +694,7 @@ export type ConvictionEvaluationRunPayload = {
   min_conviction_score?: number;
   labels?: string[];
   dry_run?: boolean;
+  selected_group_ids?: string[];
 };
 
 export type ConvictionEvaluationRun = {
@@ -688,6 +703,8 @@ export type ConvictionEvaluationRun = {
   requested: Record<string, unknown>;
   coverage_summary: Record<string, number | string | null>;
   candidates: ConvictionEvaluationCandidate[];
+  clean_candidates?: ConvictionEvaluationCandidate[];
+  context_review_candidates?: ConvictionEvaluationCandidate[];
   created_count: number;
   duplicate_count: number;
   skipped_count: number;
@@ -1076,6 +1093,7 @@ export type WatchlistItem = {
     readiness?: { status?: string | null };
     availability?: { status?: string | null; source?: string | null; freshness?: string | null; policy_default?: boolean };
     market_vs_model?: { edge?: number | null; model_probability?: number | null; market_probability?: number | null };
+    context_review?: ContextReviewBlock;
     top_signals?: string[];
     known_gaps?: string[];
     evaluation_sample?: boolean;

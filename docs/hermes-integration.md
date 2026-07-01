@@ -26,7 +26,8 @@ To enable local review, set `HERMES_ENABLED=true` in `.env.local`. The browser n
 2. Run `Refresh Context` for deterministic availability and role-context notes.
 3. Run `Context + Hermes Review` when you want Hermes to check public sources for late status and role-shift context.
 4. Review Hermes findings on prop detail before watching ready edges.
-5. Optional: enable `hermes_context_review` as a scheduler job after manual reviews are stable.
+5. Treat clean ready edges separately from ready edges with Hermes/context warnings.
+6. Optional: enable `hermes_context_review` as a scheduler job after manual reviews are stable.
 
 API examples:
 
@@ -46,6 +47,7 @@ curl -X POST http://127.0.0.1:8000/api/context/pre-game-refresh \
 - Manual and official statuses always win.
 - Policy-default availability stays labeled as an assumption.
 - Hermes status updates and warnings are retained only when they match current-board prop players and include source evidence.
+- Hermes role notes and ready-edge warnings are surfaced on Dashboard cards, Prop Detail, and at-watch evaluation context.
 - No login scraping, CAPTCHA bypass, stealth, proxies, or private endpoints are allowed.
 
 ## JSON Contract

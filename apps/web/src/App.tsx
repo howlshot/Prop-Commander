@@ -155,6 +155,32 @@ function availabilityHelp(source: string | null | undefined, freshness: string |
   return "Availability source and freshness used by readiness and conviction.";
 }
 
+function contextReviewStatus(review: { context_review_status?: string; status?: string; warning_count?: number } | null | undefined) {
+  return review?.context_review_status ?? review?.status ?? "clean";
+}
+
+function contextReviewTone(review: { context_review_status?: string; status?: string } | null | undefined) {
+  const status = contextReviewStatus(review);
+  if (status === "needs_review") return "danger";
+  if (status === "warning") return "warning";
+  return "info";
+}
+
+function contextReviewLabel(review: { context_review_status?: string; status?: string; warning_count?: number; hermes_warning_count?: number; hermes_role_note_count?: number } | null | undefined) {
+  const status = contextReviewStatus(review);
+  const count = Number(review?.warning_count ?? 0);
+  const hermes = Number(review?.hermes_warning_count ?? 0) + Number(review?.hermes_role_note_count ?? 0);
+  if (status === "clean") return "context clean";
+  return hermes ? `Hermes ${hermes}` : `context ${count || status}`;
+}
+
+function contextReviewHelp(review: { context_review_status?: string; status?: string; messages?: string[] } | null | undefined) {
+  const status = contextReviewStatus(review);
+  if (status === "clean") return "No latest prop-specific pre-game context warning is attached to this market.";
+  const message = review?.messages?.[0];
+  return message ? `Latest pre-game context warning: ${message}` : "Latest pre-game context has advisory warnings for this market.";
+}
+
 function statHelp(label: string) {
   switch (label.toLowerCase()) {
     case "side":
@@ -415,7 +441,10 @@ function Dashboard() {
     return base.filter(marketMatchesScope);
   }, [groupedData?.edges_needing_review, marketMatchesScope, scope]);
 
-  const spotlightReadyEdges = readyEdges.slice(0, 10);
+  const cleanReadyEdges = readyEdges.filter((market) => contextReviewStatus(market.context_review) === "clean");
+  const reviewReadyEdges = readyEdges.filter((market) => contextReviewStatus(market.context_review) !== "clean");
+  const spotlightCleanReadyEdges = cleanReadyEdges.slice(0, 10);
+  const spotlightReviewReadyEdges = reviewReadyEdges.slice(0, 10);
   const spotlightTopPasses = topPasses.slice(0, 10);
   const spotlightReviewEdges = edgesNeedingReview.slice(0, 10);
 
@@ -557,7 +586,9 @@ function Dashboard() {
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
   const summary = groupedData?.summary;
   const boardFreshness = scheduler?.freshness?.trusted_board;
-  const schedulerWarning = scheduler?.notifications?.notifications?.find((item) => ["warning", "error"].includes(item.level));
+  const schedulerWarning = scheduler?.notifications?.notifications?.find(
+    (item) => ["warning", "error"].includes(item.level) && !(readyEdges.length > 0 && item.title?.includes("No ready edges"))
+  );
   const nextReadyBlocker = asText(edgesNeedingReview[0]?.readiness?.reasons?.[0], "Clear identity, availability, and game-context blockers to create ready edges.");
 
   return (
@@ -617,7 +648,9 @@ function Dashboard() {
             <Panel title={`Ready edges (${readyEdges.length})`} icon={Sparkles}>
               {readyEdges.length ? (
                 <>
-                  <p className="panel-subtitle">Showing top 10. Use filters below to narrow by matchup, player, market, book, or recommendation.</p>
+                  <p className="panel-subtitle">
+                    Showing top 10 clean candidates first. {reviewReadyEdges.length} ready edges have Hermes/context warnings and should be reviewed manually.
+                  </p>
                   <div className="button-row mb-3">
                     <button className="ghost-button" onClick={() => watchReadyEdges(false)} disabled={!selectedReadyEdges.size}>
                       <Bookmark size={16} />
@@ -633,8 +666,8 @@ function Dashboard() {
                     </button>
                   </div>
                   <GroupedSpotlight
-                    markets={spotlightReadyEdges}
-                    empty="No ready edges yet."
+                    markets={spotlightCleanReadyEdges}
+                    empty="No clean ready edges in the current filter."
                     selectable
                     selectedIds={selectedReadyEdges}
                     onToggleSelected={(groupId) => {
@@ -646,6 +679,12 @@ function Dashboard() {
                       });
                     }}
                   />
+                  {reviewReadyEdges.length > 0 && (
+                    <details className="review-details">
+                      <summary>Needs context review ({reviewReadyEdges.length})</summary>
+                      <GroupedSpotlight markets={spotlightReviewReadyEdges} empty="No context-warning ready edges in this filter." reviewMode />
+                    </details>
+                  )}
                 </>
               ) : (
                 <div className="empty-state">No ready edges yet. Next blocker: {nextReadyBlocker}</div>
@@ -1018,6 +1057,13 @@ function GroupedSpotlight({
                     </span>
                   </InfoTip>
                 )}
+                {market.context_review && (
+                  <InfoTip text={contextReviewHelp(market.context_review)}>
+                    <span className={`context-chip context-${contextReviewTone(market.context_review)}`}>
+                      {contextReviewLabel(market.context_review)}
+                    </span>
+                  </InfoTip>
+                )}
                 {reviewMode && (
                   <InfoTip text={readinessHelp(market.readiness?.status)}>
                     <span className="risk-badge">{market.readiness?.status ?? "review"}</span>
@@ -1127,6 +1173,13 @@ function GroupedMarketCard({
               </span>
             </InfoTip>
           )}
+          {market.context_review && (
+            <InfoTip text={contextReviewHelp(market.context_review)}>
+              <span className={`context-chip context-${contextReviewTone(market.context_review)}`}>
+                {contextReviewLabel(market.context_review)}
+              </span>
+            </InfoTip>
+          )}
           {market.conviction && (
             <InfoTip text={convictionHelp(market.conviction.label, market.conviction.score)}>
               <span className={convictionClass[market.conviction.label] ?? "label"}>
@@ -1193,6 +1246,11 @@ function GroupedMarketCard({
             {reason}
           </span>
         ))}
+        {(market.context_review?.messages ?? []).slice(0, 2).map((message) => (
+          <span key={message} className="reason-risk">
+            {message}
+          </span>
+        ))}
         {market.game_context?.spread !== null && market.game_context?.spread !== undefined && <span>Spread {fmtNum(market.game_context.spread)}</span>}
         {market.game_context?.total !== null && market.game_context?.total !== undefined && <span>Total {fmtNum(market.game_context.total)}</span>}
       </div>
@@ -1246,6 +1304,13 @@ function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; bes
             </InfoTip>
             <InfoTip text={statHelp("Edge")}>
               <span>{fmtEdgePoints(offer.market_vs_model?.edge_percentage_points)}</span>
+            </InfoTip>
+          </div>
+        )}
+        {offer.context_review && contextReviewStatus(offer.context_review) !== "clean" && (
+          <div className="offer-foot">
+            <InfoTip text={contextReviewHelp(offer.context_review)}>
+              <span>{contextReviewLabel(offer.context_review)}</span>
             </InfoTip>
           </div>
         )}
@@ -1587,7 +1652,15 @@ function PropPage() {
             <Stat label="AI status" value={String(evidence?.context_refresh?.latest_run?.ai_status ?? "not run")} compact />
             <Stat label="Impacts" value={String(evidence?.context_refresh?.prop_impacts?.length ?? 0)} compact />
             <Stat label="Run status" value={String(evidence?.context_refresh?.latest_run?.status ?? "-")} compact />
+            <Stat label="Context" value={String(evidence?.context_refresh?.context_review?.context_review_status ?? "clean")} compact />
+            <Stat label="Hermes notes" value={String((evidence?.context_refresh?.context_review?.hermes_warning_count ?? 0) + (evidence?.context_refresh?.context_review?.hermes_role_note_count ?? 0))} compact />
           </div>
+          {evidence?.context_refresh?.context_review && contextReviewStatus(evidence.context_refresh.context_review) !== "clean" && (
+            <div className="readiness-callout">
+              <strong>{contextReviewLabel(evidence.context_refresh.context_review)}</strong>
+              <span>{evidence.context_refresh.context_review.messages?.[0] ?? "Review latest pre-game context before acting."}</span>
+            </div>
+          )}
           <FactList
             title="Context impacts"
             items={(evidence?.context_refresh?.prop_impacts ?? []).map((impact) =>
@@ -1614,7 +1687,13 @@ function PropPage() {
         </Panel>
         <Panel title="AI analyst notes" icon={Sparkles}>
           {evidence?.context_refresh?.latest_run?.metadata?.hermes ? (
-            <HermesFindings metadata={evidence.context_refresh.latest_run.metadata.hermes as Record<string, unknown>} />
+            <>
+              <HermesFindings metadata={evidence.context_refresh.latest_run.metadata.hermes as Record<string, unknown>} />
+              <details className="review-details">
+                <summary>Show raw Hermes metadata</summary>
+                <pre className="status-json compact-json">{JSON.stringify(evidence.context_refresh.latest_run.metadata.hermes, null, 2)}</pre>
+              </details>
+            </>
           ) : evidence?.context_refresh?.latest_run?.metadata?.ai_output ? (
             <pre className="status-json compact-json">{JSON.stringify(evidence.context_refresh.latest_run.metadata.ai_output, null, 2)}</pre>
           ) : (
@@ -1876,6 +1955,7 @@ function WatchlistCard({
   const atWatch = item.at_watch_context;
   const chips = [
     atWatch?.evaluation_sample ? "evaluation sample" : null,
+    atWatch?.context_review && contextReviewStatus(atWatch.context_review) !== "clean" ? contextReviewLabel(atWatch.context_review) : null,
     movement.line_moved ? `${movement.line_direction} line` : null,
     movement.price_moved ? "price moved" : null,
     movement.best_book_changed ? "book changed" : null,
@@ -1906,6 +1986,7 @@ function WatchlistCard({
           {atWatch.market_vs_model?.edge !== null && atWatch.market_vs_model?.edge !== undefined && (
             <span>edge {fmtEdgePoints(Number(atWatch.market_vs_model.edge) * 100)}</span>
           )}
+          {atWatch.context_review && <span>{contextReviewLabel(atWatch.context_review)}</span>}
         </div>
       )}
       <div className="watch-stats">
@@ -1925,6 +2006,9 @@ function WatchlistCard({
         <p className="watch-summary">Closing proxy: {asText(clv.closing_bookmaker)} {asText(clv.closing_line)} · {clv.beat_closing_line ? "beat close" : "did not beat close"}</p>
       )}
       {!clv?.available && clv?.missing_reason && <p className="watch-note">CLV unavailable: {clv.missing_reason}</p>}
+      {atWatch?.context_review && contextReviewStatus(atWatch.context_review) !== "clean" && (
+        <p className="watch-note">Context review: {atWatch.context_review.messages?.[0] ?? "Review Hermes/context warnings before evaluating this watched prop."}</p>
+      )}
       {atWatch?.evaluation_sample && <p className="watch-note">Next: refresh before tip, compute closing proxy, then grade after final.</p>}
       {Boolean(item.supplemental_offers?.length) && (
         <p className="watch-note">
@@ -2183,6 +2267,8 @@ function ModelQualityPage() {
           <div className="stat-grid">
             <Stat label="Candidates" value={String(asNumber(evaluationRun?.coverage_summary.selected_candidates))} compact />
             <Stat label="Ready edges" value={String(asNumber(evaluationRun?.coverage_summary.ready_edges))} compact />
+            <Stat label="Clean" value={String(asNumber(evaluationRun?.coverage_summary.clean_candidates))} compact />
+            <Stat label="Need review" value={String(asNumber(evaluationRun?.coverage_summary.context_review_candidates))} compact />
             <Stat label="Policy default" value={String(asNumber(evaluationRun?.coverage_summary.policy_default_availability_candidates))} compact />
             <Stat label="Created" value={String(asNumber(evaluationRun?.created_count))} compact />
           </div>
@@ -3001,9 +3087,11 @@ function FixReadyEdgesCard({
       </div>
       {topBlocker ? (
         <div className="readiness-callout">
-          <strong>{readyEdges ? "Repair remaining blockers" : "No ready edges yet"}</strong>
+          <strong>{readyEdges ? `${readyEdges} ready edges available` : "No ready edges yet"}</strong>
           <span>
-            Top blocker: {topBlocker.label} ({topBlocker.markets} markets, {topBlocker.players} players).
+            {readyEdges
+              ? `Remaining blocker: ${topBlocker.label} (${topBlocker.markets} markets, ${topBlocker.players} players).`
+              : `Top blocker: ${topBlocker.label} (${topBlocker.markets} markets, ${topBlocker.players} players).`}
           </span>
         </div>
       ) : (

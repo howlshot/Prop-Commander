@@ -392,6 +392,12 @@ def _at_watch_context(item: dict[str, Any]) -> dict[str, Any]:
         },
         "top_signals": _loads(item.get("created_from_top_signals_json"), []),
         "known_gaps": _loads(item.get("created_from_known_gaps_json"), []),
+        "context_review": {
+            "status": item.get("created_from_context_review_status") or "unknown",
+            "warning_count": item.get("created_from_context_warning_count") or 0,
+            "messages": _loads(item.get("created_from_context_warnings_json"), []),
+            "sources": _loads(item.get("created_from_context_sources_json"), []),
+        },
         "evaluation_sample": bool(item.get("evaluation_sample")),
     }
 
@@ -600,6 +606,7 @@ def create_watchlist_item(
     conviction = evidence.get("conviction") or {}
     market_vs_model = evidence.get("market_vs_model") or {}
     corroboration = evidence.get("corroboration") or {}
+    context_review = ((evidence.get("context_refresh") or {}).get("context_review") or {})
     top_signals = [
         signal.get("label") or signal.get("name")
         for signal in (corroboration.get("primary_supporting_signals") or [])[:2]
@@ -646,9 +653,11 @@ def create_watchlist_item(
               created_from_availability_freshness,
               created_from_availability_policy_default,
               created_from_top_signals_json, created_from_known_gaps_json,
+              created_from_context_review_status, created_from_context_warning_count,
+              created_from_context_warnings_json, created_from_context_sources_json,
               evaluation_sample, notes, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """,
             (
                 prop_snapshot_id,
@@ -685,6 +694,10 @@ def create_watchlist_item(
                 1 if availability_policy_default else 0,
                 json_dumps(top_signals),
                 json_dumps(known_gaps),
+                context_review.get("context_review_status"),
+                int(context_review.get("warning_count") or 0),
+                json_dumps(context_review.get("messages") or []),
+                json_dumps(context_review.get("sources") or []),
                 1 if evaluation_sample else 0,
                 notes,
             ),

@@ -54,7 +54,7 @@ def _latest_context_refresh_summary() -> dict[str, Any] | None:
 def _context_impacts_for_prop(prop_snapshot_id: int, game_id: int, player_id: int) -> dict[str, Any]:
     latest = _latest_context_refresh_summary()
     if not latest:
-        return {"latest_run": None, "prop_impacts": []}
+        return {"latest_run": None, "prop_impacts": [], "context_review": _context_review_summary([])}
     with connect() as conn:
         impacts = rows_to_dicts(
             conn.execute(
@@ -70,7 +70,87 @@ def _context_impacts_for_prop(prop_snapshot_id: int, game_id: int, player_id: in
         )
     for impact in impacts:
         impact["metadata"] = _loads(impact.pop("metadata_json", None), {})
-    return {"latest_run": latest, "prop_impacts": impacts}
+    return {"latest_run": latest, "prop_impacts": impacts, "context_review": _context_review_summary(impacts, latest)}
+
+
+def _context_source_label(url: str | None, latest: dict[str, Any] | None = None) -> str | None:
+    if not url:
+        return None
+    hermes = ((latest or {}).get("metadata") or {}).get("hermes") or {}
+    output = hermes.get("output") or {}
+    for source in output.get("sources_checked") or []:
+        if isinstance(source, dict) and source.get("url") == url:
+            return source.get("label") or url
+    return url
+
+
+def _context_review_summary(impacts: list[dict[str, Any]], latest: dict[str, Any] | None = None) -> dict[str, Any]:
+    hermes_impacts = [impact for impact in impacts if str(impact.get("impact_type") or "").startswith("hermes_")]
+    warning_impacts = [impact for impact in impacts if impact.get("severity") in {"warning", "danger"}]
+    status = "clean"
+    if any(impact.get("severity") == "danger" for impact in impacts):
+        status = "needs_review"
+    elif warning_impacts:
+        status = "warning"
+    sources: dict[str, dict[str, str]] = {}
+    for impact in impacts:
+        metadata = impact.get("metadata") or {}
+        url = metadata.get("source_url")
+        if url:
+            sources[str(url)] = {"label": str(_context_source_label(str(url), latest) or url), "url": str(url)}
+    return {
+        "context_review_status": status,
+        "hermes_warning_count": sum(1 for impact in hermes_impacts if impact.get("impact_type") == "hermes_ready_edge_warning"),
+        "hermes_role_note_count": sum(1 for impact in hermes_impacts if impact.get("impact_type") == "hermes_role_shift"),
+        "warning_count": len(warning_impacts),
+        "messages": [str(impact.get("message") or "") for impact in warning_impacts[:3] if impact.get("message")],
+        "sources": list(sources.values()),
+    }
+
+
+def _context_impacts_for_latest_run() -> tuple[dict[str, Any] | None, dict[int, list[dict[str, Any]]], dict[tuple[int, int], list[dict[str, Any]]]]:
+    latest = _latest_context_refresh_summary()
+    if not latest:
+        return None, {}, {}
+    with connect() as conn:
+        impacts = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT *
+                FROM context_prop_impacts
+                WHERE context_run_id = ?
+                ORDER BY CASE severity WHEN 'danger' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END, id ASC
+                """,
+                (latest["id"],),
+            ).fetchall()
+        )
+    by_prop: dict[int, list[dict[str, Any]]] = {}
+    by_player: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for impact in impacts:
+        impact["metadata"] = _loads(impact.pop("metadata_json", None), {})
+        if impact.get("prop_snapshot_id") is not None:
+            by_prop.setdefault(int(impact["prop_snapshot_id"]), []).append(impact)
+        if impact.get("game_id") is not None and impact.get("player_id") is not None:
+            by_player.setdefault((int(impact["game_id"]), int(impact["player_id"])), []).append(impact)
+    return latest, by_prop, by_player
+
+
+def _context_review_for_offer(
+    prop_snapshot_id: int | None,
+    game_id: int | None,
+    player_id: int | None,
+    latest: dict[str, Any] | None,
+    impacts_by_prop: dict[int, list[dict[str, Any]]],
+    impacts_by_player: dict[tuple[int, int], list[dict[str, Any]]],
+) -> dict[str, Any]:
+    impacts: list[dict[str, Any]] = []
+    if prop_snapshot_id is not None:
+        impacts.extend(impacts_by_prop.get(int(prop_snapshot_id), []))
+    if game_id is not None and player_id is not None:
+        for impact in impacts_by_player.get((int(game_id), int(player_id)), []):
+            if impact not in impacts:
+                impacts.append(impact)
+    return _context_review_summary(impacts, latest)
 
 
 def latest_sync(source: str | None = None, status: str | None = None) -> dict[str, Any] | None:
@@ -583,7 +663,14 @@ def _blocker_summary(markets: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, Any]], match: dict[str, Any]) -> dict[str, Any]:
+def _market_from_group(
+    group_key: tuple[int, int, str],
+    props: list[dict[str, Any]],
+    match: dict[str, Any],
+    latest_context: dict[str, Any] | None = None,
+    impacts_by_prop: dict[int, list[dict[str, Any]]] | None = None,
+    impacts_by_player: dict[tuple[int, int], list[dict[str, Any]]] | None = None,
+) -> dict[str, Any]:
     first = props[0]
     offers = sorted((_offer_from_prop(prop) for prop in props), key=_offer_sort_key, reverse=True)
     best_offer = offers[0]
@@ -598,6 +685,14 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         game_context=context.get("game_context"),
     )
     for offer in offers:
+        offer["context_review"] = _context_review_for_offer(
+            offer.get("prop_snapshot_id"),
+            first.get("game_id"),
+            first.get("player_id"),
+            latest_context,
+            impacts_by_prop or {},
+            impacts_by_player or {},
+        )
         scored = conviction_for_evidence(
             _conviction_input(
                 prop=first,
@@ -633,6 +728,7 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
         }
     best_offer = offers[0]
     projection_summary = best_offer["projection"]
+    context_review = best_offer.get("context_review") or _context_review_summary([], latest_context)
     return {
         "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
         "game_id": first.get("game_id"),
@@ -664,10 +760,12 @@ def _market_from_group(group_key: tuple[int, int, str], props: list[dict[str, An
             "market_vs_model": best_offer.get("market_vs_model"),
             "corroboration_summary": best_offer.get("corroboration_summary"),
             "conviction": best_offer.get("conviction"),
+            "context_review": best_offer.get("context_review"),
         },
         "market_vs_model": best_offer.get("market_vs_model"),
         "corroboration_summary": best_offer.get("corroboration_summary"),
         "conviction": best_offer.get("conviction"),
+        "context_review": context_review,
         "projection_summary": projection_summary,
         "match": match,
         "team_assignment": team_assignment,
@@ -686,6 +784,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     tz = _app_timezone()
     now_date = datetime.now(tz).date()
     tomorrow_date = now_date + timedelta(days=1)
+    latest_context, impacts_by_prop, impacts_by_player = _context_impacts_for_latest_run()
 
     matches_by_player: dict[int, dict[str, Any]] = {}
     grouped: dict[tuple[int, int, str], list[dict[str, Any]]] = {}
@@ -694,7 +793,14 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         matches_by_player.setdefault(int(prop["player_id"]), _match_block(int(prop["player_id"])))
 
     markets = [
-        _market_from_group(key, group_props, matches_by_player[int(group_props[0]["player_id"])])
+        _market_from_group(
+            key,
+            group_props,
+            matches_by_player[int(group_props[0]["player_id"])],
+            latest_context,
+            impacts_by_prop,
+            impacts_by_player,
+        )
         for key, group_props in grouped.items()
     ]
     markets.sort(key=lambda market: _offer_sort_key(market["best_offer"]), reverse=True)

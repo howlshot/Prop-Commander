@@ -22,6 +22,7 @@ def _candidate_from_market(market: dict[str, Any]) -> dict[str, Any]:
     market_vs_model = best.get("market_vs_model") or market.get("market_vs_model") or {}
     availability = market.get("availability") or {}
     readiness = market.get("readiness") or {}
+    context_review = market.get("context_review") or {}
     return {
         "group_id": market.get("group_id"),
         "prop_snapshot_id": best.get("prop_snapshot_id"),
@@ -40,10 +41,16 @@ def _candidate_from_market(market: dict[str, Any]) -> dict[str, Any]:
         "availability": availability,
         "conviction": conviction,
         "market_vs_model": market_vs_model,
+        "context_review": context_review,
         "warnings": [
             "Availability is policy-default assumed available."
             for _ in [0]
             if availability.get("freshness_status") == "policy_default"
+        ]
+        + [
+            message
+            for message in (context_review.get("messages") or [])[:2]
+            if message
         ],
     }
 
@@ -51,7 +58,10 @@ def _candidate_from_market(market: dict[str, Any]) -> dict[str, Any]:
 def _sort_key(candidate: dict[str, Any]) -> tuple[float, float, float]:
     conviction = candidate.get("conviction") or {}
     market_vs_model = candidate.get("market_vs_model") or {}
+    context_review = candidate.get("context_review") or {}
+    clean_bonus = 1.0 if context_review.get("context_review_status") in {None, "clean"} else 0.0
     return (
+        clean_bonus,
         _num(conviction.get("score")),
         _num(market_vs_model.get("raw_probability_edge")),
         _num(candidate.get("confidence")),
@@ -65,6 +75,7 @@ def conviction_evaluation_run(
     min_conviction_score: float = 58,
     labels: list[str] | None = None,
     dry_run: bool = True,
+    selected_group_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     allowed_labels = {str(label).lower() for label in (labels or DEFAULT_LABELS)}
     board = dashboard_grouped(include_secondary=False)
@@ -79,8 +90,22 @@ def conviction_evaluation_run(
         and candidate.get("prop_snapshot_id")
     ]
     candidates.sort(key=_sort_key, reverse=True)
-    selected = candidates[: max(0, int(max_watch_count))]
+    selected_ids = {str(group_id) for group_id in (selected_group_ids or []) if group_id}
+    clean_candidates = [
+        candidate
+        for candidate in candidates
+        if (candidate.get("context_review") or {}).get("context_review_status") in {None, "clean"}
+    ]
+    review_candidates = [candidate for candidate in candidates if candidate not in clean_candidates]
+    if selected_ids:
+        selected = [candidate for candidate in candidates if str(candidate.get("group_id")) in selected_ids][: max(0, int(max_watch_count))]
+    else:
+        selected = candidates[: max(0, int(max_watch_count))]
+    watch_selected = selected
+    if watch_ready_edges and not dry_run and not selected_ids:
+        watch_selected = clean_candidates[: max(0, int(max_watch_count))]
     policy_default_count = sum(1 for candidate in selected if (candidate.get("availability") or {}).get("freshness_status") == "policy_default")
+    review_selected_count = sum(1 for candidate in selected if (candidate.get("context_review") or {}).get("context_review_status") not in {None, "clean"})
 
     created = 0
     duplicates = 0
@@ -88,7 +113,7 @@ def conviction_evaluation_run(
     items: list[dict[str, Any]] = []
 
     if watch_ready_edges and not dry_run:
-        for candidate in selected:
+        for candidate in watch_selected:
             prop_snapshot_id = candidate.get("prop_snapshot_id")
             if not prop_snapshot_id:
                 skipped.append({"group_id": candidate.get("group_id"), "reason": "missing_prop_snapshot_id"})
@@ -120,6 +145,8 @@ def conviction_evaluation_run(
         next_actions = ["No ready conviction candidates matched the requested labels/score; review Ready Edges and blockers."]
     elif dry_run:
         next_actions.insert(0, "Approve watching selected candidates when ready to create evaluation samples.")
+    elif watch_ready_edges and not selected_ids and review_candidates:
+        next_actions.insert(0, "Context-warning candidates were not auto-watched; select them explicitly after review.")
 
     return {
         "dry_run": dry_run,
@@ -128,15 +155,21 @@ def conviction_evaluation_run(
             "max_watch_count": max_watch_count,
             "min_conviction_score": min_conviction_score,
             "labels": sorted(allowed_labels),
+            "selected_group_ids": sorted(selected_ids),
         },
         "coverage_summary": {
             "ready_edges": len(ready_edges),
             "matching_candidates": len(candidates),
             "selected_candidates": len(selected),
+            "clean_candidates": len(clean_candidates),
+            "context_review_candidates": len(review_candidates),
+            "selected_context_review_candidates": review_selected_count,
             "policy_default_availability_candidates": policy_default_count,
             "active_watchlist": (list_watchlist_items().get("summary") or {}).get("active"),
         },
         "candidates": selected,
+        "clean_candidates": clean_candidates[: max(0, int(max_watch_count))],
+        "context_review_candidates": review_candidates[: max(0, int(max_watch_count))],
         "created_count": created,
         "duplicate_count": duplicates,
         "skipped_count": len(skipped),

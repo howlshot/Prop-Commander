@@ -10,7 +10,7 @@ from app.main import app
 from app.services.conviction_evaluation import conviction_evaluation_run
 from app.services.entity_matching import ensure_player, ensure_team
 from app.services.model_quality import conviction_analytics
-from app.services.queries import dashboard_grouped
+from app.services.queries import dashboard_grouped, prop_evidence
 from app.services.watchlist import list_watchlist_items
 
 
@@ -122,6 +122,55 @@ def _ready_fixture() -> None:
         )
 
 
+def _latest_prop_id() -> int:
+    with connect() as conn:
+        return int(conn.execute("SELECT id FROM player_prop_snapshots ORDER BY id DESC LIMIT 1").fetchone()["id"])
+
+
+def _context_warning_fixture() -> int:
+    prop_id = _latest_prop_id()
+    with connect() as conn:
+        prop = conn.execute(
+            """
+            SELECT pps.game_id, pps.player_id, p.name AS player_name, pps.prop_type
+            FROM player_prop_snapshots pps
+            JOIN players p ON p.id = pps.player_id
+            WHERE pps.id = ?
+            """,
+            (prop_id,),
+        ).fetchone()
+        run_id = int(
+            conn.execute(
+                """
+                INSERT INTO context_refresh_runs(status, finished_at, include_ai, dry_run, games_checked, players_checked, affected_props, ai_status, metadata_json)
+                VALUES ('warning', CURRENT_TIMESTAMP, 0, 0, 1, 1, 1, 'skipped', ?)
+                """,
+                (
+                    '{"hermes":{"status":"success","output":{"sources_checked":[{"label":"Test source","url":"https://example.com/injuries"}]}}}',
+                ),
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO context_prop_impacts(
+              context_run_id, prop_snapshot_id, game_id, player_id, player_name, prop_type,
+              impact_type, severity, message, metadata_json
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 'hermes_ready_edge_warning', 'warning', 'Hermes ready-edge warning: review this edge.', ?)
+            """,
+            (
+                run_id,
+                prop_id,
+                prop["game_id"],
+                prop["player_id"],
+                prop["player_name"],
+                prop["prop_type"],
+                '{"source_url":"https://example.com/injuries"}',
+            ),
+        )
+    return prop_id
+
+
 def test_conviction_evaluation_dry_run_writes_nothing(temp_db: Path) -> None:
     _ready_fixture()
     result = conviction_evaluation_run(dry_run=True, watch_ready_edges=False, max_watch_count=3)
@@ -160,6 +209,56 @@ def test_conviction_evaluation_create_preserves_at_watch_context(temp_db: Path) 
     duplicate = conviction_evaluation_run(dry_run=False, watch_ready_edges=True, max_watch_count=1)
     assert duplicate["created_count"] == 0
     assert duplicate["duplicate_count"] == 1
+
+
+def test_grouped_dashboard_and_evidence_include_context_review(temp_db: Path) -> None:
+    _ready_fixture()
+    prop_id = _context_warning_fixture()
+    grouped = dashboard_grouped()
+    market = grouped["ready_edges"][0]
+    assert market["context_review"]["context_review_status"] == "warning"
+    assert market["context_review"]["hermes_warning_count"] == 1
+    assert market["best_offer"]["context_review"]["sources"][0]["label"] == "Test source"
+    evidence = prop_evidence(prop_id)
+    assert evidence
+    assert evidence["context_refresh"]["context_review"]["context_review_status"] == "warning"
+    assert evidence["context_refresh"]["context_review"]["messages"]
+
+
+def test_conviction_evaluation_separates_context_warning_candidates(temp_db: Path) -> None:
+    _ready_fixture()
+    _context_warning_fixture()
+    result = conviction_evaluation_run(dry_run=True, watch_ready_edges=False, max_watch_count=3)
+    assert result["coverage_summary"]["clean_candidates"] == 0
+    assert result["coverage_summary"]["context_review_candidates"] == 1
+    assert result["candidates"][0]["context_review"]["context_review_status"] == "warning"
+
+
+def test_conviction_evaluation_auto_watch_skips_warning_candidates_without_selection(temp_db: Path) -> None:
+    _ready_fixture()
+    _context_warning_fixture()
+    result = conviction_evaluation_run(dry_run=False, watch_ready_edges=True, max_watch_count=3)
+    assert result["coverage_summary"]["context_review_candidates"] == 1
+    assert result["created_count"] == 0
+    assert list_watchlist_items()["summary"]["active"] == 0
+
+
+def test_conviction_evaluation_selected_warning_candidate_preserves_context(temp_db: Path) -> None:
+    _ready_fixture()
+    _context_warning_fixture()
+    grouped = dashboard_grouped()
+    group_id = grouped["ready_edges"][0]["group_id"]
+    result = conviction_evaluation_run(
+        dry_run=False,
+        watch_ready_edges=True,
+        max_watch_count=3,
+        selected_group_ids=[group_id],
+    )
+    assert result["created_count"] == 1
+    context = result["items"][0]["at_watch_context"]
+    assert context["context_review"]["status"] == "warning"
+    assert context["context_review"]["warning_count"] == 1
+    assert context["context_review"]["messages"]
 
 
 def test_model_quality_conviction_segments_policy_default(temp_db: Path) -> None:

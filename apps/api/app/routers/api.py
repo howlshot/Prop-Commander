@@ -156,6 +156,7 @@ class ConvictionEvaluationRunIn(BaseModel):
     min_conviction_score: float = 58
     labels: list[str] = Field(default_factory=lambda: ["lean", "play", "strong_play"])
     dry_run: bool = True
+    selected_group_ids: list[str] | None = None
 
 
 class PreGameContextRefreshIn(BaseModel):
@@ -1153,6 +1154,7 @@ async def post_model_quality_conviction_evaluation_run(payload: ConvictionEvalua
         min_conviction_score=payload.min_conviction_score,
         labels=payload.labels,
         dry_run=payload.dry_run,
+        selected_group_ids=payload.selected_group_ids,
     )
 
 

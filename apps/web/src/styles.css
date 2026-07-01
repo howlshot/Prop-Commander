@@ -915,6 +915,14 @@ tbody tr {
   @apply cursor-pointer text-xs font-black uppercase text-white/55;
 }
 
+.review-details {
+  @apply mt-3 rounded-md border border-command-amber/20 bg-command-amber/[0.055] p-3;
+}
+
+.review-details summary {
+  @apply cursor-pointer text-xs font-black uppercase text-command-amber;
+}
+
 .checklist-group {
   @apply mb-4 rounded-md border border-white/10 bg-black/20 p-3;
 }
