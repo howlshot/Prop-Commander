@@ -230,6 +230,34 @@ def test_edge_analysis_reuses_cached_success(temp_db: Path, tmp_path: Path, monk
         assert conn.execute("SELECT COUNT(*) FROM hermes_edge_analyses").fetchone()[0] == 1
 
 
+def test_edge_analysis_does_not_caution_for_blocked_official_source_only(
+    temp_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prop_id = _prop_fixture()
+    script = _fake_hermes(
+        tmp_path,
+        """
+        {
+          "status":"success",
+          "verdict":"caution",
+          "confidence":"medium",
+          "recommended_action":"review_manually",
+          "sources_checked":[],
+          "supporting_context":[],
+          "risk_context":[],
+          "what_would_change":[],
+          "warnings":["Official WNBA game page returned Access Denied, so no official check was verified there."]
+        }
+        """,
+    )
+    monkeypatch.setenv("HERMES_ENABLED", "true")
+    monkeypatch.setenv("HERMES_BIN", str(script))
+    result = asyncio.run(run_edge_analysis(prop_snapshot_id=prop_id))
+    assert result["analysis"]["status"] == "success"
+    assert result["analysis"]["verdict"] == "no_new_info"
+    assert result["analysis"]["recommended_action"] == "no_change"
+
+
 def test_prop_evidence_prefers_current_context_over_stale_projection_evidence(temp_db: Path) -> None:
     prop_id = _stale_context_fixture()
     evidence = prop_evidence(prop_id) or {}

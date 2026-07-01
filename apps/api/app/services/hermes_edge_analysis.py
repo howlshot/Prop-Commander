@@ -216,9 +216,12 @@ def build_edge_packet(
         "rules": [
             "Return JSON only. No Markdown, code fences, or prose outside JSON.",
             "Use public source-backed evidence only.",
+            "Do not require or prioritize WNBA official injury report or WNBA official game pages; they often block local automation.",
+            "Prefer accessible public sources such as ESPN team injury pages, ESPN player pages, RotoWire WNBA injuries, team news, and reputable news/beat sources.",
             "No source_url plus snippet means no hard supporting or risk claim.",
             "Do not invent starting lineups, defender assignments, usage shifts, odds, or availability statuses.",
-            "If source evidence is weak, return no_new_info or caution with warnings instead of speculation.",
+            "Do not set caution solely because a source is blocked or because no starter, defender, or usage-shift evidence was found.",
+            "If source evidence is weak and no source-backed risk exists, return no_new_info or clean with warnings instead of speculation.",
             "Your output is advisory only and does not change Prop Commander projections, readiness, statuses, or watchlist rows.",
         ],
     }
@@ -256,9 +259,12 @@ def _edge_prompt(packet: dict[str, Any]) -> str:
         "Return JSON only. No Markdown, no code fences, no prose outside JSON.\n"
         "Analyze only this exact prop/offer using the provided packet plus public web/browser source checks when needed.\n"
         "Work fast. Check the highest-signal public sources for late availability, teammate absence, role risk, matchup context, and ready-edge warnings.\n"
+        "Do not require or prioritize WNBA official injury report or WNBA official game pages; they often block local automation.\n"
+        "Prefer accessible public sources such as ESPN team injury pages, ESPN player pages, RotoWire WNBA injuries, team news, and reputable news/beat sources.\n"
         "No source_url plus snippet means no hard support or risk claim.\n"
         "Do not invent starters, defender assignments, usage shifts, odds, or availability statuses.\n"
-        "If you cannot verify anything useful, return verdict no_new_info with warnings or empty arrays.\n"
+        "Do not set caution solely because a source is blocked or because no starter, defender, or usage-shift evidence was found.\n"
+        "If you cannot verify anything useful and no source-backed risk exists, return verdict no_new_info with warnings or empty arrays.\n"
         "This is advisory only and must not imply the model changed.\n"
         f"Required schema example: {json_dumps(schema)}\n"
         f"Focused prop packet: {compact}\n"
@@ -267,6 +273,18 @@ def _edge_prompt(packet: dict[str, Any]) -> str:
 
 def _source_backed(row: dict[str, Any], text_key: str) -> bool:
     return bool(row.get("source_url") and row.get("snippet") and row.get(text_key))
+
+
+def _non_actionable_warning(text: str) -> bool:
+    value = text.lower()
+    return (
+        ("wnba" in value and ("access denied" in value or "blocked" in value))
+        or ("official" in value and "access denied" in value)
+        or ("no verified starters" in value)
+        or ("no verified starter" in value)
+        or ("defender assignment" in value and "not" in value)
+        or ("usage" in value and "not verified" in value)
+    )
 
 
 def _validate_edge_output(payload: dict[str, Any]) -> dict[str, Any]:
@@ -296,6 +314,11 @@ def _validate_edge_output(payload: dict[str, Any]) -> dict[str, Any]:
             risks.append(row)
         elif isinstance(row, dict):
             warnings.append(f"Dropped unsupported risk claim: {row.get('risk') or row}")
+    warnings = list(dict.fromkeys(str(warning) for warning in warnings))
+    if verdict == "caution" and not risks and warnings and all(_non_actionable_warning(warning) for warning in warnings):
+        verdict = "no_new_info"
+        if action in {"review_manually", "skip"}:
+            action = "no_change"
     return {
         "status": status,
         "verdict": verdict,
@@ -305,7 +328,7 @@ def _validate_edge_output(payload: dict[str, Any]) -> dict[str, Any]:
         "supporting_context": supporting,
         "risk_context": risks,
         "what_would_change": list(payload.get("what_would_change") or [])[:8],
-        "warnings": list(dict.fromkeys(str(warning) for warning in warnings)),
+        "warnings": warnings,
         "raw": payload,
     }
 

@@ -235,6 +235,44 @@ function statHelp(label: string) {
   }
 }
 
+function marketHelp(label: string | null | undefined, propType?: string | null) {
+  const key = String(propType || "").toLowerCase();
+  const text = String(label || "").toLowerCase();
+  const fullNames: Record<string, string> = {
+    player_points: "Points",
+    points: "Points",
+    player_rebounds: "Rebounds",
+    rebounds: "Rebounds",
+    player_assists: "Assists",
+    assists: "Assists",
+    player_threes: "Made three-pointers",
+    threes: "Made three-pointers",
+    player_points_rebounds_assists: "PRA: Points + Rebounds + Assists",
+    pra: "PRA: Points + Rebounds + Assists",
+    player_points_rebounds: "PR: Points + Rebounds",
+    pr: "PR: Points + Rebounds",
+    player_points_assists: "PA: Points + Assists",
+    pa: "PA: Points + Assists",
+    player_rebounds_assists: "RA: Rebounds + Assists",
+    ra: "RA: Rebounds + Assists",
+    player_fantasy_points: "Fantasy points",
+    fantasy: "Fantasy points",
+    player_steals: "Steals",
+    steals: "Steals",
+    player_blocks: "Blocks",
+    blocks: "Blocks",
+    player_blocks_steals: "Stocks: Steals + Blocks",
+    stocks: "Stocks: Steals + Blocks",
+    player_turnovers: "Turnovers",
+    turnovers: "Turnovers",
+    player_field_goals: "Field goals made",
+    player_free_throws: "Free throws made",
+    player_double_double: "Double-double",
+    player_triple_double: "Triple-double"
+  };
+  return fullNames[key] || fullNames[text] || `${label || "Market"} prop market.`;
+}
+
 function sortValue(market: GroupedMarket, sortBy: string) {
   const offer = market.best_offer;
   if (sortBy === "conviction") return Number(market.conviction?.score ?? -1);
@@ -1561,7 +1599,9 @@ function GroupedSpotlight({
                 />
               </div>
               <strong>{market.player_name}</strong>
-              <span className="spotlight-market">{market.market_label}</span>
+              <InfoTip text={marketHelp(market.market_label, market.prop_type)}>
+                <span className="spotlight-market">{market.market_label}</span>
+              </InfoTip>
             </div>
             <div className="spotlight-meta">
               <span>{market.game.display_name}</span>
@@ -1693,7 +1733,9 @@ function GroupedMarketCard({
       <div className="market-focus">
         <div className="market-focus-primary">
           <span>Market focus</span>
-          <strong>{market.market_label}</strong>
+          <InfoTip text={marketHelp(market.market_label, market.prop_type)}>
+            <strong>{market.market_label}</strong>
+          </InfoTip>
         </div>
         <div>
           <span>Best line</span>
@@ -1886,7 +1928,10 @@ function PropStack({ props, empty, compact = false }: { props: PropRow[]; empty:
               <span className="truncate text-sm font-bold">{prop.player_name}</span>
             </div>
             <div className="mt-1 truncate text-xs text-white/55">
-              {prop.market_label} {prop.line_value} | {prop.bookmaker}
+              <InfoTip text={marketHelp(prop.market_label, prop.prop_type)}>
+                <span>{prop.market_label}</span>
+              </InfoTip>{" "}
+              {prop.line_value} | {prop.bookmaker}
             </div>
           </div>
           <div className="text-right">
@@ -1910,7 +1955,10 @@ function PropTable({ props }: { props: PropRow[] }) {
               <div className="min-w-0">
                 <div className="truncate text-sm font-black">{prop.player_name}</div>
                 <div className="mt-1 text-xs text-white/50">
-                  {prop.market_label} {prop.line_value} | {prop.bookmaker}
+                  <InfoTip text={marketHelp(prop.market_label, prop.prop_type)}>
+                    <span>{prop.market_label}</span>
+                  </InfoTip>{" "}
+                  {prop.line_value} | {prop.bookmaker}
                 </div>
               </div>
               <span className={labelClass[prop.label] ?? "label"}>{prop.label}</span>
@@ -1954,7 +2002,11 @@ function PropTable({ props }: { props: PropRow[] }) {
                   </Link>
                   <div className="cell-sub">{fmtTime(prop.commence_time)}</div>
                 </td>
-                <td>{prop.market_label}</td>
+                <td>
+                  <InfoTip text={marketHelp(prop.market_label, prop.prop_type)}>
+                    <span>{prop.market_label}</span>
+                  </InfoTip>
+                </td>
                 <td>{prop.bookmaker}</td>
                 <td>{prop.line_value}</td>
                 <td>{fmtNum(prop.projected_mean)}</td>
@@ -2042,7 +2094,10 @@ function PropPage() {
           <div className="eyebrow">{detail.bookmaker}</div>
           <h1>{detail.player_name}</h1>
           <p>
-            {detail.market_label} {detail.line_value} | {detail.away_team} @ {detail.home_team}
+            <InfoTip text={marketHelp(detail.market_label, detail.prop_type)}>
+              <span>{detail.market_label}</span>
+            </InfoTip>{" "}
+            {detail.line_value} | {detail.away_team} @ {detail.home_team}
           </p>
         </div>
         <div className="verdict-box">
@@ -2505,7 +2560,9 @@ function WatchlistCard({
     <article className="watch-card">
       <div className="watch-card-top">
         <div>
-          <div className="grouped-kicker">{item.market_label}</div>
+          <InfoTip text={marketHelp(item.market_label, item.prop_type)}>
+            <div className="grouped-kicker">{item.market_label}</div>
+          </InfoTip>
           <h3>{item.player_name}</h3>
           <p>{sideText(item.watched_side)} · watched {item.watched_bookmaker ?? "any book"} at {item.watched_line_value ?? "-"}</p>
         </div>
