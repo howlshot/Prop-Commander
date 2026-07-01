@@ -18,6 +18,7 @@ from .readiness import market_readiness
 from .stat_math import prop_type_to_stat_key
 from .team_repair import team_assignment_provenance
 from .model_quality import model_quality_status
+from .hermes_edge_analysis import latest_edge_analysis, latest_edge_analysis_compact
 
 
 def _loads(value: str | None, default: Any) -> Any:
@@ -707,6 +708,7 @@ def _market_from_group(
             recommendation_id=offer.get("recommendation_id"),
             store=True,
         )
+        offer["hermes_edge_analysis"] = latest_edge_analysis_compact(offer.get("prop_snapshot_id"))
         offer["market_vs_model"] = scored["market_vs_model"]
         offer["corroboration_summary"] = {
             "score": scored["corroboration"]["score"],
@@ -761,11 +763,13 @@ def _market_from_group(
             "corroboration_summary": best_offer.get("corroboration_summary"),
             "conviction": best_offer.get("conviction"),
             "context_review": best_offer.get("context_review"),
+            "hermes_edge_analysis": best_offer.get("hermes_edge_analysis"),
         },
         "market_vs_model": best_offer.get("market_vs_model"),
         "corroboration_summary": best_offer.get("corroboration_summary"),
         "conviction": best_offer.get("conviction"),
         "context_review": context_review,
+        "hermes_edge_analysis": best_offer.get("hermes_edge_analysis"),
         "projection_summary": projection_summary,
         "match": match,
         "team_assignment": team_assignment,
@@ -1244,6 +1248,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             int(detail.get("game_id") or 0),
             int(detail.get("player_id") or 0),
         ),
+        "hermes_edge_analysis": latest_edge_analysis(prop_snapshot_id),
         "readiness": readiness,
         "drivers": detail.get("drivers") or [],
         "risks": detail.get("risks") or [],

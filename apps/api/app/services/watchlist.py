@@ -6,6 +6,7 @@ from typing import Any
 
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
 from .clv import clv_block
+from .hermes_edge_analysis import latest_edge_analysis_compact
 from .notifications import create_notification
 from .queries import latest_sync, prop_detail, prop_evidence
 
@@ -452,6 +453,7 @@ def _item_response(item: dict[str, Any], *, persist_snapshot: bool = False, crea
         "movement": movement,
         "clv": clv,
         "at_watch_context": _at_watch_context(item),
+        "hermes_edge_analysis": latest_edge_analysis_compact(item.get("prop_snapshot_id")),
         "supplemental_offers": _supplemental_offers(item),
         "result": result,
         "recent_events": recent_events,

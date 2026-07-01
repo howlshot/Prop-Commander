@@ -21,6 +21,7 @@ import type {
   OperatorStepResult,
   OperatorStepRunPayload,
   ContextStatus,
+  HermesEdgeAnalysis,
   HermesStatus,
   ModelQualityPerformance,
   OddsRefreshEstimate,
@@ -148,6 +149,23 @@ export const api = {
   hermesStatus: () => request<HermesStatus>("/hermes/status"),
   hermesContextReview: (payload: { game_ids?: number[] | null; packet?: Record<string, unknown> | null; dry_run?: boolean } = {}) =>
     request<Record<string, unknown>>("/hermes/context-review", { method: "POST", body: JSON.stringify(payload) }),
+  hermesEdgeAnalysis: (payload: {
+    prop_snapshot_id: number;
+    group_id?: string | null;
+    watchlist_item_id?: number | null;
+    dry_run?: boolean;
+    force_refresh?: boolean;
+  }) => request<{ dry_run: boolean; cached: boolean; inputs_hash: string; analysis: HermesEdgeAnalysis | null; warnings: string[] }>(
+    "/hermes/edge-analysis",
+    { method: "POST", body: JSON.stringify(payload) }
+  ),
+  hermesEdgeAnalyses: (params: { prop_snapshot_id?: number; group_id?: string; watchlist_item_id?: number; limit?: number } = {}) => {
+    const search = new URLSearchParams();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null) search.set(key, String(value));
+    });
+    return request<{ analyses: HermesEdgeAnalysis[] }>(`/hermes/edge-analyses${search.size ? `?${search.toString()}` : ""}`);
+  },
   preGameContextRefresh: (payload: PreGameContextPayload = {}) =>
     request<PreGameContextResult>("/context/pre-game-refresh", { method: "POST", body: JSON.stringify(payload) }),
   preGameAiReview: (payload: PreGameContextPayload = {}) =>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "react";
 import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
 import {
   Activity,
@@ -35,6 +35,7 @@ import type {
   GroupedDashboardData,
   GroupedMarket,
   GroupedOffer,
+  HermesEdgeAnalysis,
   HermesStatus,
   InjuryStatusData,
   MatchingCandidate,
@@ -138,6 +139,34 @@ function recommendationHelp(label: string | null | undefined) {
 function convictionHelp(label: string | null | undefined, score: number | null | undefined) {
   const text = label ? label.replace(/_/g, " ") : "conviction";
   return `${text} ${score ?? ""}: combined score from model edge, data quality, corroboration, and market movement.`;
+}
+
+function hermesEdgeLabel(analysis: HermesEdgeAnalysis | null | undefined) {
+  if (!analysis) return "Ask Hermes";
+  const verdict = String(analysis.verdict || analysis.status || "review").replace(/_/g, " ");
+  if (analysis.status && analysis.status !== "success") return `Hermes ${analysis.status.replace(/_/g, " ")}`;
+  return `Hermes ${verdict}`;
+}
+
+function hermesEdgeTone(analysis: HermesEdgeAnalysis | null | undefined) {
+  const verdict = String(analysis?.verdict || analysis?.status || "").toLowerCase();
+  if (["avoid", "failed", "timeout", "invalid_json", "unavailable"].includes(verdict)) return "danger";
+  if (["caution", "disabled", "no_new_info"].includes(verdict) || Number(analysis?.warning_count ?? analysis?.warnings?.length ?? 0) > 0) return "warning";
+  return "info";
+}
+
+function hermesEdgeSummary(analysis: HermesEdgeAnalysis | null | undefined) {
+  if (!analysis) return "Ask Hermes for a focused, source-backed second look at this exact edge.";
+  const parts = [
+    analysis.recommended_action ? `Action: ${String(analysis.recommended_action).replace(/_/g, " ")}` : null,
+    analysis.confidence ? `Confidence: ${analysis.confidence}` : null,
+    analysis.source_count !== undefined ? `${analysis.source_count} sources` : analysis.sources_checked?.length ? `${analysis.sources_checked.length} sources` : null,
+    analysis.top_risk ? `Risk: ${analysis.top_risk}` : null,
+    analysis.top_support ? `Support: ${analysis.top_support}` : null,
+    analysis.error_message ? `Error: ${analysis.error_message}` : null,
+    analysis.warnings?.[0] ? `Warning: ${analysis.warnings[0]}` : null
+  ].filter(Boolean);
+  return parts.join(" · ") || "Focused Hermes result is stored for this prop.";
 }
 
 function readinessHelp(status: string | null | undefined) {
@@ -649,6 +678,7 @@ function OperatorCandidateList({
                 <Stat label="Edge" value={fmtEdgePoints(candidate.market_vs_model?.edge_percentage_points ?? candidate.market_vs_model?.raw_probability_edge)} compact />
               </div>
             </Link>
+            <HermesEdgeButton propSnapshotId={candidate.prop_snapshot_id} groupId={groupId} compact />
           </div>
         );
       })}
@@ -1060,6 +1090,7 @@ function Dashboard() {
                     empty="No clean ready edges in the current filter."
                     selectable
                     selectedIds={selectedReadyEdges}
+                    onHermesComplete={() => void load()}
                     onToggleSelected={(groupId) => {
                       setSelectedReadyEdges((current) => {
                         const next = new Set(current);
@@ -1072,7 +1103,7 @@ function Dashboard() {
                   {reviewReadyEdges.length > 0 && (
                     <details className="review-details">
                       <summary>Needs context review ({reviewReadyEdges.length})</summary>
-                      <GroupedSpotlight markets={spotlightReviewReadyEdges} empty="No context-warning ready edges in this filter." reviewMode />
+                      <GroupedSpotlight markets={spotlightReviewReadyEdges} empty="No context-warning ready edges in this filter." reviewMode onHermesComplete={() => void load()} />
                     </details>
                   )}
                 </>
@@ -1082,7 +1113,7 @@ function Dashboard() {
             </Panel>
             <Panel title={`Top passes (${topPasses.length})`} icon={ShieldCheck}>
               <p className="panel-subtitle">Showing top 10 passes so the board leads with the clearest decisions.</p>
-              <GroupedSpotlight markets={spotlightTopPasses} empty="Pass candidates appear after projections run." passMode />
+              <GroupedSpotlight markets={spotlightTopPasses} empty="Pass candidates appear after projections run." passMode onHermesComplete={() => void load()} />
             </Panel>
             <Panel title={`Edges needing review (${edgesNeedingReview.length})`} icon={AlertTriangle}>
               <button className="collapse-button" onClick={() => setReviewExpanded((value) => !value)}>
@@ -1090,7 +1121,7 @@ function Dashboard() {
                 <span>{reviewExpanded ? "Hide review queue" : "Show review queue"}</span>
               </button>
               {reviewExpanded ? (
-                <GroupedSpotlight markets={spotlightReviewEdges} empty="No blocked edges right now." reviewMode />
+                <GroupedSpotlight markets={spotlightReviewEdges} empty="No blocked edges right now." reviewMode onHermesComplete={() => void load()} />
               ) : (
                 <div className="empty-state compact">Collapsed by default. {edgesNeedingReview.length} markets can be reviewed when needed.</div>
               )}
@@ -1130,7 +1161,7 @@ function Dashboard() {
               showAllOffers={showAllOffers}
               onShowAllOffersChange={setShowAllOffers}
             />
-            <GroupedMarketBoard markets={filteredMarkets} showAllOffers={showAllOffers} watchedKeys={watchedKeys} onWatch={watchOffer} />
+            <GroupedMarketBoard markets={filteredMarkets} showAllOffers={showAllOffers} watchedKeys={watchedKeys} onWatch={watchOffer} onHermesComplete={() => void load()} />
           </section>
         </>
       ) : (
@@ -1390,6 +1421,66 @@ function InfoTip({ text, children }: { text: string; children: React.ReactNode }
   );
 }
 
+function HermesEdgeButton({
+  propSnapshotId,
+  groupId,
+  watchlistItemId,
+  analysis,
+  compact = false,
+  onComplete
+}: {
+  propSnapshotId: number;
+  groupId?: string | null;
+  watchlistItemId?: number | null;
+  analysis?: HermesEdgeAnalysis | null;
+  compact?: boolean;
+  onComplete?: (analysis: HermesEdgeAnalysis | null, cached?: boolean) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [localAnalysis, setLocalAnalysis] = useState<HermesEdgeAnalysis | null>(analysis ?? null);
+  const current = localAnalysis ?? analysis ?? null;
+
+  useEffect(() => {
+    setLocalAnalysis(analysis ?? null);
+  }, [analysis?.id, analysis?.status, analysis?.verdict]);
+
+  async function run(event: MouseEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    event.stopPropagation();
+    setBusy(true);
+    try {
+      const result = await api.hermesEdgeAnalysis({
+        prop_snapshot_id: propSnapshotId,
+        group_id: groupId ?? null,
+        watchlist_item_id: watchlistItemId ?? null,
+        dry_run: false,
+        force_refresh: false
+      });
+      setLocalAnalysis(result.analysis);
+      onComplete?.(result.analysis, result.cached);
+    } catch (err) {
+      const failed: HermesEdgeAnalysis = {
+        status: "failed",
+        verdict: "no_new_info",
+        warnings: [err instanceof Error ? err.message : "Hermes edge analysis failed"]
+      };
+      setLocalAnalysis(failed);
+      onComplete?.(failed, false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <InfoTip text={hermesEdgeSummary(current)}>
+      <button className={`tiny-button hermes-edge-button context-${hermesEdgeTone(current)} ${compact ? "hermes-edge-button-compact" : ""}`} onClick={run} disabled={busy}>
+        {busy ? <Loader2 className="animate-spin" size={13} /> : <Zap size={13} />}
+        <span>{busy ? "Hermes" : hermesEdgeLabel(current)}</span>
+      </button>
+    </InfoTip>
+  );
+}
+
 function GroupedSpotlight({
   markets,
   empty,
@@ -1397,7 +1488,8 @@ function GroupedSpotlight({
   reviewMode = false,
   selectable = false,
   selectedIds,
-  onToggleSelected
+  onToggleSelected,
+  onHermesComplete
 }: {
   markets: GroupedMarket[];
   empty: string;
@@ -1406,6 +1498,7 @@ function GroupedSpotlight({
   selectable?: boolean;
   selectedIds?: Set<string>;
   onToggleSelected?: (groupId: string) => void;
+  onHermesComplete?: () => void;
 }) {
   if (!markets.length) return <div className="empty-state">{empty}</div>;
   return (
@@ -1459,6 +1552,13 @@ function GroupedSpotlight({
                     <span className="risk-badge">{market.readiness?.status ?? "review"}</span>
                   </InfoTip>
                 )}
+                <HermesEdgeButton
+                  propSnapshotId={offer.prop_snapshot_id}
+                  groupId={market.group_id}
+                  analysis={offer.hermes_edge_analysis ?? market.hermes_edge_analysis}
+                  compact
+                  onComplete={onHermesComplete}
+                />
               </div>
               <strong>{market.player_name}</strong>
               <span className="spotlight-market">{market.market_label}</span>
@@ -1488,18 +1588,20 @@ function GroupedMarketBoard({
   markets,
   showAllOffers,
   watchedKeys,
-  onWatch
+  onWatch,
+  onHermesComplete
 }: {
   markets: GroupedMarket[];
   showAllOffers: boolean;
   watchedKeys: Set<string>;
   onWatch: (market: GroupedMarket, offer: GroupedOffer) => Promise<void>;
+  onHermesComplete?: () => void;
 }) {
   if (!markets.length) return <div className="empty-state large">No grouped markets match the current filters.</div>;
   return (
     <div className="grouped-board">
       {markets.map((market) => (
-        <GroupedMarketCard key={market.group_id} market={market} showAllOffers={showAllOffers} watchedKeys={watchedKeys} onWatch={onWatch} />
+        <GroupedMarketCard key={market.group_id} market={market} showAllOffers={showAllOffers} watchedKeys={watchedKeys} onWatch={onWatch} onHermesComplete={onHermesComplete} />
       ))}
     </div>
   );
@@ -1509,12 +1611,14 @@ function GroupedMarketCard({
   market,
   showAllOffers,
   watchedKeys,
-  onWatch
+  onWatch,
+  onHermesComplete
 }: {
   market: GroupedMarket;
   showAllOffers: boolean;
   watchedKeys: Set<string>;
   onWatch: (market: GroupedMarket, offer: GroupedOffer) => Promise<void>;
+  onHermesComplete?: () => void;
 }) {
   const offer = market.best_offer;
   const visibleOffers = showAllOffers ? market.offers : [offer];
@@ -1530,6 +1634,13 @@ function GroupedMarketCard({
             <Bookmark size={13} />
             <span>{bestWatched ? "Watched" : "Watch best"}</span>
           </button>
+          <HermesEdgeButton
+            propSnapshotId={offer.prop_snapshot_id}
+            groupId={market.group_id}
+            analysis={market.hermes_edge_analysis ?? offer.hermes_edge_analysis}
+            compact
+            onComplete={onHermesComplete}
+          />
         </div>
         <div className="grouped-labels">
           <InfoTip text={recommendationHelp(offer.recommendation)}>
@@ -1652,6 +1763,8 @@ function GroupedMarketCard({
             best={slot.prop_snapshot_id === offer.prop_snapshot_id}
             watched={watchedKeys.has(watchKey(market.group_id, slot.recommended_side, slot.bookmaker))}
             onWatch={() => onWatch(market, slot)}
+            groupId={market.group_id}
+            onHermesComplete={onHermesComplete}
           />
         ))}
       </div>
@@ -1659,7 +1772,21 @@ function GroupedMarketCard({
   );
 }
 
-function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; best: boolean; watched: boolean; onWatch: () => void }) {
+function OfferSlot({
+  offer,
+  best,
+  watched,
+  onWatch,
+  groupId,
+  onHermesComplete
+}: {
+  offer: GroupedOffer;
+  best: boolean;
+  watched: boolean;
+  onWatch: () => void;
+  groupId?: string | null;
+  onHermesComplete?: () => void;
+}) {
   return (
     <div className={`offer-slot ${best ? "offer-slot-best" : ""}`}>
       <Link to={`/props/${offer.prop_snapshot_id}`} className="offer-slot-link">
@@ -1709,6 +1836,13 @@ function OfferSlot({ offer, best, watched, onWatch }: { offer: GroupedOffer; bes
         <Bookmark size={13} />
         <span>{watched ? "Watched" : "Watch"}</span>
       </button>
+      <HermesEdgeButton
+        propSnapshotId={offer.prop_snapshot_id}
+        groupId={groupId}
+        analysis={offer.hermes_edge_analysis}
+        compact
+        onComplete={onHermesComplete}
+      />
     </div>
   );
 }
@@ -1920,6 +2054,11 @@ function PropPage() {
             {watching ? <Loader2 className="animate-spin" size={16} /> : <Bookmark size={16} />}
             <span>{watching ? "Watching" : "Watch this prop"}</span>
           </button>
+          <HermesEdgeButton
+            propSnapshotId={detail.id}
+            analysis={evidence?.hermes_edge_analysis}
+            onComplete={() => void load()}
+          />
         </div>
       </section>
 
@@ -2075,6 +2214,12 @@ function PropPage() {
           </div>
           <FactList title="Game notes" items={evidence?.game_context?.notes ?? []} />
         </Panel>
+        <Panel title="Focused Hermes analysis" icon={Zap}>
+          <HermesEdgeAnalysisPanel analysis={evidence?.hermes_edge_analysis} propSnapshotId={detail.id} onComplete={() => void load()} />
+        </Panel>
+      </section>
+
+      <section className="detail-grid">
         <Panel title="AI analyst notes" icon={Sparkles}>
           {evidence?.context_refresh?.latest_run?.metadata?.hermes ? (
             <>
@@ -2343,8 +2488,10 @@ function WatchlistCard({
   const movement = item.movement;
   const clv = item.clv;
   const atWatch = item.at_watch_context;
+  const hermesEdge = item.hermes_edge_analysis;
   const chips = [
     atWatch?.evaluation_sample ? "evaluation sample" : null,
+    hermesEdge ? hermesEdgeLabel(hermesEdge) : null,
     atWatch?.context_review && contextReviewStatus(atWatch.context_review) !== "clean" ? contextReviewLabel(atWatch.context_review) : null,
     movement.line_moved ? `${movement.line_direction} line` : null,
     movement.price_moved ? "price moved" : null,
@@ -2413,6 +2560,13 @@ function WatchlistCard({
       {item.notes && <p className="watch-note">{item.notes}</p>}
       <div className="watch-actions">
         <Link className="tiny-button" to={`/props/${best?.prop_snapshot_id ?? item.prop_snapshot_id}`}>View prop</Link>
+        <HermesEdgeButton
+          propSnapshotId={best?.prop_snapshot_id ?? item.prop_snapshot_id}
+          groupId={item.group_key}
+          watchlistItemId={item.id}
+          analysis={hermesEdge}
+          compact
+        />
         <button className="tiny-button" onClick={onHistory}><History size={13} /> History</button>
         <button className="tiny-button" onClick={onRefresh}><RefreshCcw size={13} /> Refresh</button>
         <button className="tiny-button" onClick={onEdit}><Pencil size={13} /> Notes</button>
@@ -4778,6 +4932,81 @@ function HermesFindings({ metadata }: { metadata: Record<string, unknown> }) {
         items={edgeWarnings.map((row) => `${asText(row.player_name, "Player")} ${asText(row.prop_type, "")}: ${asText(row.warning, "Review edge.")}`)}
       />
       <FactList title="Hermes warnings" items={warnings} />
+    </div>
+  );
+}
+
+function HermesEdgeAnalysisPanel({
+  analysis,
+  propSnapshotId,
+  onComplete
+}: {
+  analysis?: HermesEdgeAnalysis | null;
+  propSnapshotId: number;
+  onComplete?: () => void;
+}) {
+  if (!analysis) {
+    return (
+      <div className="space-y-3">
+        <div className="empty-state">No focused Hermes analysis has been run for this prop yet.</div>
+        <HermesEdgeButton propSnapshotId={propSnapshotId} onComplete={onComplete} />
+      </div>
+    );
+  }
+  return (
+    <div className="hermes-edge-panel">
+      <div className="spotlight-tags">
+        <span className={`context-chip context-${hermesEdgeTone(analysis)}`}>{hermesEdgeLabel(analysis)}</span>
+        {analysis.confidence && <span className="status-chip">confidence {analysis.confidence}</span>}
+        {analysis.recommended_action && <span className="status-chip">{analysis.recommended_action.replace(/_/g, " ")}</span>}
+        {analysis.cached && <span className="status-chip">cached</span>}
+      </div>
+      <p className="note">{hermesEdgeSummary(analysis)}</p>
+      <HermesEdgeButton propSnapshotId={propSnapshotId} analysis={analysis} onComplete={onComplete} />
+      <FactList title="Warnings" items={analysis.warnings ?? []} />
+      <HermesEvidenceRows title="Supporting context" rows={analysis.supporting_context ?? []} textKey="claim" />
+      <HermesEvidenceRows title="Risk context" rows={analysis.risk_context ?? []} textKey="risk" />
+      <FactList title="What would change" items={analysis.what_would_change ?? []} />
+      {Boolean(analysis.sources_checked?.length) && (
+        <div className="source-list">
+          <h3 className="mini-heading">Sources checked</h3>
+          {analysis.sources_checked?.map((source, index) => (
+            <a key={`${source.url ?? source.label}-${index}`} href={source.url} target="_blank" rel="noreferrer">
+              {source.label || source.url || "source"}
+            </a>
+          ))}
+        </div>
+      )}
+      {analysis.error_message && <p className="watch-note">{analysis.error_message}</p>}
+    </div>
+  );
+}
+
+function HermesEvidenceRows({
+  title,
+  rows,
+  textKey
+}: {
+  title: string;
+  rows: Array<Record<string, unknown>>;
+  textKey: "claim" | "risk";
+}) {
+  if (!rows.length) return null;
+  return (
+    <div className="event-list">
+      <h3 className="mini-heading">{title}</h3>
+      {rows.map((row, index) => (
+        <div className="event-row" key={`${textKey}-${index}`}>
+          <strong>{asText(row[textKey], title)}</strong>
+          <span>{asText(row.confidence, "unknown confidence")}</span>
+          <p>{asText(row.snippet)}</p>
+          {Boolean(row.source_url) && (
+            <a href={String(row.source_url)} target="_blank" rel="noreferrer">
+              Source
+            </a>
+          )}
+        </div>
+      ))}
     </div>
   );
 }

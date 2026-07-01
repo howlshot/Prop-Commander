@@ -222,6 +222,36 @@ export type HermesStatus = {
   detail?: string | null;
 };
 
+export type HermesEdgeAnalysis = {
+  id?: number | null;
+  prop_snapshot_id?: number | null;
+  group_id?: string | null;
+  watchlist_item_id?: number | null;
+  prompt_version?: string | null;
+  inputs_hash?: string | null;
+  status?: string | null;
+  verdict?: "clean" | "caution" | "avoid" | "no_new_info" | string | null;
+  confidence?: "low" | "medium" | "high" | string | null;
+  recommended_action?: "watch" | "review_manually" | "skip" | "no_change" | string | null;
+  sources_checked?: Array<{ label?: string; url?: string; checked_at?: string }>;
+  supporting_context?: Array<{ claim?: string; source_url?: string; snippet?: string; confidence?: string }>;
+  risk_context?: Array<{ risk?: string; source_url?: string; snippet?: string; confidence?: string }>;
+  what_would_change?: string[];
+  warnings?: string[];
+  raw_output?: Record<string, unknown>;
+  error_message?: string | null;
+  cached?: boolean;
+  source_count?: number;
+  supporting_count?: number;
+  risk_count?: number;
+  warning_count?: number;
+  top_support?: string | null;
+  top_risk?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at?: string | null;
+};
+
 export type CorroborationSummaryBlock = {
   score: number;
   supporting: number;
@@ -258,6 +288,7 @@ export type GroupedOffer = {
   corroboration_summary?: CorroborationSummaryBlock;
   conviction?: CompactConvictionBlock;
   context_review?: ContextReviewBlock;
+  hermes_edge_analysis?: HermesEdgeAnalysis | null;
 };
 
 export type AvailabilityBlock = {
@@ -339,6 +370,7 @@ export type GroupedMarket = {
   corroboration_summary?: CorroborationSummaryBlock;
   conviction?: CompactConvictionBlock;
   context_review?: ContextReviewBlock;
+  hermes_edge_analysis?: HermesEdgeAnalysis | null;
   projection_summary: GroupedOfferProjection;
   match: {
     matched: boolean;
@@ -486,6 +518,7 @@ export type EvidencePacket = {
   corroboration?: CorroborationBlock;
   data_quality?: DataQualityBlock;
   conviction?: ConvictionBlock;
+  hermes_edge_analysis?: HermesEdgeAnalysis | null;
   drivers: string[];
   risks: string[];
   missing_data: string[];
@@ -685,6 +718,7 @@ export type ConvictionEvaluationCandidate = {
   conviction?: CompactConvictionBlock;
   market_vs_model?: MarketVsModelBlock;
   context_review?: ContextReviewBlock;
+  hermes_edge_analysis?: HermesEdgeAnalysis | null;
   warnings?: string[];
 };
 
@@ -1172,6 +1206,7 @@ export type WatchlistItem = {
     known_gaps?: string[];
     evaluation_sample?: boolean;
   };
+  hermes_edge_analysis?: HermesEdgeAnalysis | null;
   supplemental_offers?: SupplementalOffer[];
   result: Record<string, unknown> | null;
   recent_events: WatchlistEvent[];

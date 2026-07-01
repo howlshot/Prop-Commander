@@ -842,6 +842,26 @@ tbody tr {
   @apply mr-2 mt-1 inline-flex h-8 items-center justify-center rounded-md border border-white/10 bg-white/[0.055] px-3 text-xs font-black text-white hover:border-command-mint/50 hover:text-command-mint;
 }
 
+.hermes-edge-button {
+  @apply gap-1 whitespace-nowrap;
+}
+
+.hermes-edge-button.context-info {
+  @apply border-command-cyan/40 bg-command-cyan/10 text-command-cyan;
+}
+
+.hermes-edge-button.context-warning {
+  @apply border-command-amber/40 bg-command-amber/10 text-command-amber;
+}
+
+.hermes-edge-button.context-danger {
+  @apply border-command-pink/40 bg-command-pink/10 text-command-pink;
+}
+
+.hermes-edge-button-compact span {
+  @apply max-w-28 truncate;
+}
+
 .watch-button {
   @apply gap-1;
 }
@@ -972,6 +992,23 @@ tbody tr {
 
 .event-row p {
   @apply mt-2 text-sm text-white/65;
+}
+
+.event-row a,
+.source-list a {
+  @apply mt-2 inline-flex text-xs font-black text-command-cyan underline-offset-4 hover:underline;
+}
+
+.hermes-edge-panel {
+  @apply space-y-3;
+}
+
+.source-list {
+  @apply rounded-md border border-white/10 bg-black/25 p-3;
+}
+
+.source-list a {
+  @apply mr-3;
 }
 
 .event-important {

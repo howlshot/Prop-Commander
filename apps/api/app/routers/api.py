@@ -27,6 +27,7 @@ from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
 from ..services.grading_audit import grading_coverage
 from ..services.hermes_agent import hermes_status, run_hermes_context_review
+from ..services.hermes_edge_analysis import list_edge_analyses, run_edge_analysis
 from ..services.injuries import (
     availability_review_queue,
     clear_review_statuses,
@@ -172,6 +173,14 @@ class HermesContextReviewIn(BaseModel):
     game_ids: list[int] | None = None
     packet: dict[str, Any] | None = None
     dry_run: bool = False
+
+
+class HermesEdgeAnalysisIn(BaseModel):
+    prop_snapshot_id: int
+    group_id: str | None = None
+    watchlist_item_id: int | None = None
+    dry_run: bool = False
+    force_refresh: bool = False
 
 
 class DailyPrepRunIn(BaseModel):
@@ -446,6 +455,35 @@ async def post_hermes_context_review(payload: HermesContextReviewIn | None = Non
             "warnings": ["Dry run only; Hermes was not called."],
         }
     return await run_hermes_context_review(packet)
+
+
+@router.post("/hermes/edge-analysis")
+async def post_hermes_edge_analysis(payload: HermesEdgeAnalysisIn) -> dict[str, Any]:
+    try:
+        return await run_edge_analysis(
+            prop_snapshot_id=payload.prop_snapshot_id,
+            group_id=payload.group_id,
+            watchlist_item_id=payload.watchlist_item_id,
+            dry_run=payload.dry_run,
+            force_refresh=payload.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/hermes/edge-analyses")
+async def get_hermes_edge_analyses(
+    prop_snapshot_id: int | None = Query(default=None),
+    group_id: str | None = Query(default=None),
+    watchlist_item_id: int | None = Query(default=None),
+    limit: int = Query(default=25, ge=1, le=100),
+) -> dict[str, Any]:
+    return list_edge_analyses(
+        prop_snapshot_id=prop_snapshot_id,
+        group_id=group_id,
+        watchlist_item_id=watchlist_item_id,
+        limit=limit,
+    )
 
 
 @router.post("/context/pre-game-refresh")

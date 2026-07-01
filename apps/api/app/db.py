@@ -652,6 +652,39 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(player_id) REFERENCES players(id)
         );
 
+        CREATE TABLE IF NOT EXISTS hermes_edge_analyses (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL,
+          group_id TEXT,
+          watchlist_item_id INTEGER,
+          prompt_version TEXT NOT NULL,
+          inputs_hash TEXT NOT NULL,
+          status TEXT NOT NULL,
+          verdict TEXT,
+          confidence TEXT,
+          recommended_action TEXT,
+          sources_checked_json TEXT NOT NULL DEFAULT '[]',
+          supporting_context_json TEXT NOT NULL DEFAULT '[]',
+          risk_context_json TEXT NOT NULL DEFAULT '[]',
+          what_would_change_json TEXT NOT NULL DEFAULT '[]',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          raw_output_json TEXT NOT NULL DEFAULT '{}',
+          error_message TEXT,
+          cached_from_analysis_id INTEGER,
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          finished_at TEXT,
+          duration_ms INTEGER,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(watchlist_item_id) REFERENCES watchlist_items(id),
+          FOREIGN KEY(cached_from_analysis_id) REFERENCES hermes_edge_analyses(id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_hermes_edge_analyses_prop
+          ON hermes_edge_analyses(prop_snapshot_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_hermes_edge_analyses_inputs
+          ON hermes_edge_analyses(inputs_hash, status, created_at DESC);
+
         CREATE TABLE IF NOT EXISTS operator_step_runs (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           step TEXT NOT NULL,
