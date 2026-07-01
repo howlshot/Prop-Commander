@@ -19,6 +19,7 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `APP_TIMEZONE=America/Chicago`
    - `WNBA_INJURY_REPORT_URL=https://www.wnba.com/wnba-injury-report`
    - `PROP_COMMANDER_DB=data/app.db`
+   - `AVAILABILITY_DEFAULT_POLICY=assume_available_unless_listed`
    - `ODDS_REFRESH_DEFAULT_MODE=major`
    - `ODDS_INCLUDE_H2H_DEFAULT=false`
    - `ODDS_MIN_REQUESTS_REMAINING=50`
@@ -71,7 +72,7 @@ cd apps/api
 
 FastAPI serves `apps/web/dist` when it exists. Direct frontend routes such as `/dashboard`, `/settings`, `/watchlist`, `/results`, and `/props/{id}` fall back to `index.html`; `/api/*`, `/docs`, `/openapi.json`, `/redoc`, and static assets keep their normal behavior. The private deployment target remains a Cloudflare Tunnel or Cloudflare Access-protected origin pointed at the FastAPI service, with no public app accounts required for MVP/private use.
 
-See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks.
+See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison.
 
 ## Operating Workflow
 
@@ -114,15 +115,17 @@ curl -X POST http://127.0.0.1:8000/api/ops/repair-current-board-teams
 
 Team repair uses existing explicit teams first, then verified/manual/source-ID/logged-team evidence, then exact single logged team-aware candidates. It only assigns teams that are one of the current Odds game teams. Ambiguous or off-game candidates remain unassigned with skipped reasons. The response includes repaired counts, skipped reasons, warnings, and readiness impact.
 
-5. Infer availability from fresh official injury report absence when safe:
+5. Review availability policy and infer explicit availability when safe:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/infer-current-board-availability
 ```
 
-Inference returns one decision row per current-board player with `inference_result`, `skip_reason`, matchup/team, current status, and markets affected. It only marks a current-board player available when the official report is fresh, parser coverage confidently confirms the relevant team/game, the player is not listed with an injury status, and no manual status overrides it. Unknown availability remains a blocker when these checks are not satisfied.
+Inference returns one decision row per current-board player with `inference_result`, `skip_reason`, matchup/team, current status, and markets affected. It only writes a current-board player available when the official report is fresh, parser coverage confidently confirms the relevant team/game, the player is not listed with an injury status, and no manual status overrides it.
 
-6. Manually review remaining unknown or stale statuses in the Settings game-day availability checklist. Rows are grouped by matchup and team, show inference skip reasons, and support selected/team bulk actions:
+Local MVP default is `AVAILABILITY_DEFAULT_POLICY=assume_available_unless_listed`. Under that policy, players with no explicit injury status are treated as policy-default available for readiness and conviction, without writing rows to `player_status_snapshots`. Dashboard, evidence, Settings, and conviction output label these rows with `source="availability_default_policy"` / `freshness_status="policy_default"` and a warning. Set `AVAILABILITY_DEFAULT_POLICY=strict_unknown_blocks` to restore the older conservative behavior where unknown availability blocks readiness.
+
+6. Manually review explicit stale, questionable, doubtful, out, inactive, or disputed statuses in the Settings game-day availability checklist. Rows are grouped by matchup and team, show inference skip reasons, policy-default assumptions when applicable, and support selected/team bulk actions:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
@@ -130,7 +133,7 @@ curl -X POST http://127.0.0.1:8000/api/injuries/review/mark-selected \
   -d '{"prop_player_ids":[123],"status":"available","note":"cleared before tip","status_scope":"game_day"}'
 ```
 
-Bulk “available today” actions are explicit manual writes and should be confirmed against the report/source you trust. Game-day manual statuses expire after the player’s current-board game plus buffer when start time is known, otherwise after 24 hours.
+Bulk “available today” actions are explicit manual writes and should be confirmed against the report/source you trust. Game-day manual statuses expire after the player’s current-board game plus buffer when start time is known, otherwise after 24 hours. Explicit statuses always override policy-default availability.
 
 7. Review the Board Blockers cards on Dashboard and Settings. They summarize blocked markets by low-confidence identity, missing team, unknown/stale availability, missing logs, low sample size, missing game context, unavailable players, and no strong model edge.
 8. Review Ready Edges on the grouped board. These are actionability-gated `PLAY`/`LEAN` markets only.
@@ -218,6 +221,7 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/model-quality/performance`
 - `GET /api/model-quality/probability-coverage`
 - `GET /api/model-quality/clv-readiness`
+- `GET /api/model-quality/conviction`
 - `GET /api/watchlist`
 - `POST /api/watchlist`
 - `PATCH /api/watchlist/{id}`
@@ -260,7 +264,14 @@ Manual overrides and safe verified rows set confidence to `1.0` and verified to 
 
 ## Injury And Availability
 
-The official injury parser is conservative. Use the Settings Availability Review queue when current-board players are unknown, missing, or stale. Availability inference can mark a player available only when a fresh official report confirms team/game coverage and the player is not listed. Manual status entry remains the reliable fallback when parser coverage is missing or status needs immediate correction.
+The official injury parser is conservative. Availability inference can write a player available only when a fresh official report confirms team/game coverage and the player is not listed. Manual status entry remains the reliable fallback when parser coverage is missing or status needs immediate correction.
+
+Availability default policy:
+
+- `strict_unknown_blocks`: original conservative mode. Missing or unknown availability blocks readiness.
+- `assume_available_unless_listed`: local MVP default. Missing or unknown availability is dynamically treated as available for readiness/conviction, but the assumption is labeled as `policy_default` and never written to the status table.
+
+Explicit source/manual statuses always win over the policy default. `out` and `inactive` still force unavailable; `questionable` and `doubtful` still carry risk and limit confidence/actionability.
 
 `GET /api/injuries/status` includes compact report metadata only: report ID/source, fetched/report dates, parsed count, warning count, raw lengths, parser status, status counts, freshness summary, and a coverage block with `teams_covered`, `games_covered`, `parser_confidence`, `coverage_confidence`, and warnings. Raw report text is available only through `GET /api/injuries/reports/{id}/raw`.
 
@@ -471,14 +482,14 @@ The report includes candidate row counts and rough storage estimates for raw API
 
 Grouped dashboard markets and prop evidence include a readiness block:
 
-- `ready`: high-confidence identity, player-history projection, known/fresh availability, and no major context gaps.
+- `ready`: high-confidence identity, player-history projection, usable availability, and no major context gaps.
 - `limited`: projection is usable but has warnings such as stale/unknown availability, low sample size, or missing spread/total.
 - `needs_review`: identity is low-confidence/ambiguous/unmatched or matched logs are missing.
 - `unavailable`: player is out or inactive.
 
 The board keeps model labels visible but gates actionability. A `PLAY` can appear as “needs review” until identity, logs, availability, and game context are repaired.
 
-The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/`LEAN` grouped markets with verified/high-confidence identity, enough matched logs, fresh known or inferred availability, player-history projections, and spread/total context. Blocked edges stay in Edges Needing Review. If there are no Ready Edges, the dashboard shows the next blocker instead of a dead empty queue.
+The grouped board exposes a Ready Edge queue. Ready Edges are actionable `PLAY`/`LEAN` grouped markets with verified/high-confidence identity, enough matched logs, player-history projections, spread/total context, and availability that is explicit/manual/official/inferred or policy-default under `assume_available_unless_listed`. Policy-default ready edges are usable for the private MVP, but they carry an assumption warning. Blocked edges stay in Edges Needing Review. If there are no Ready Edges, the dashboard shows the next blocker instead of a dead empty queue.
 
 Dashboard, Settings, and projection audit also expose a Board Blockers summary. The blocker summary is derived from the latest grouped board and includes counts plus next-action text for missing team, low-confidence identity, unknown or stale availability, missing logs, low sample size, missing spread/total, unavailable players, and no strong model edge.
 
@@ -511,7 +522,25 @@ Recommended daily flow:
 7. Watch ready edges when they appear.
 8. Let the scheduler collect movement and local Model Quality updates.
 
-Unknown availability remains blocking unless official inference or manual review resolves it. Manual “available today” statuses are explicit user actions and follow the existing game-day expiry/staleness rules. Readiness repair can still end with zero ready edges when the board has no strong model edge or when data quality remains insufficient.
+In strict mode, unknown availability remains blocking unless official inference or manual review resolves it. In the local MVP default mode, unknown availability can be policy-default available and will no longer block readiness by itself. Manual “available today” statuses are explicit user actions and follow the existing game-day expiry/staleness rules. Readiness repair can still end with zero ready edges when the board has no strong model edge or when identity, logs, or game context remain insufficient.
+
+## Corroboration And Conviction
+
+v0.7 adds a deterministic evidence layer on top of existing projections and readiness. It does not replace `player_history_v1`, does not weaken readiness gates, and does not promote supplemental sources.
+
+Prop evidence and grouped dashboard markets now include:
+
+- Market vs Model: model probability, market-implied probability, no-vig probability when both sides are present, probability edge, and selected side.
+- Corroboration: deterministic support/conflict/missing signals for minutes, rates, recent role, opponent/team context, game environment, teammate context, availability, and available movement context.
+- Data quality: readiness-aware quality score and caps for identity, logs, availability, game context, model version, and missing data.
+- Conviction: an explainable score/label using edge, data quality, corroboration, and market movement, with hard caps for unavailable or needs-review records.
+
+Conviction labels are `strong_play`, `play`, `lean`, `pass`, `avoid`, `needs_review`, and `unavailable`. Conviction is an evidence/triage score, not a profitability claim. Historical conviction analytics remain sparse until snapshots are generated and graded outcomes accumulate.
+
+```bash
+curl http://127.0.0.1:8000/api/model-quality/conviction
+curl http://127.0.0.1:8000/api/props/{prop_snapshot_id}/evidence
+```
 
 ## Current-Board Team Repair
 
@@ -640,12 +669,14 @@ pnpm build
 ## Current Limitations
 
 - Identity matching may need manual overrides, especially when Odds and ESPN names are only normalized-name matches.
-- WNBA injury parsing is best effort; manual availability entry is the reliable fallback.
+- WNBA injury parsing is best effort; manual availability entry is the reliable fallback for explicit statuses.
+- Local MVP default assumes players are available unless explicitly listed or manually marked otherwise. This is transparent and reversible, but it is still an assumption.
 - Opponent context is team-level from ESPN logs only.
 - Game spread/total context only appears when stored game odds snapshots include those markets.
 - Watchlist movement uses stored Odds sync snapshots; no paid historical odds feed is included.
 - Closing-line and CLV analytics depend on refresh frequency and overlap between watched/graded rows and stored closing proxies.
 - Calibration remains directional until probability coverage is high and buckets have enough graded rows.
+- Conviction analytics remain directional until enough conviction snapshots overlap graded results and closing-line proxies.
 - The local scheduler only runs while the backend process is running and does not keep the machine awake.
 - No-paid-calls mode does not refresh live odds or live supplemental source data.
 - Retention is report-only; there is no destructive cleanup endpoint.
