@@ -69,6 +69,89 @@ def _prop_fixture() -> int:
     return prop_id
 
 
+def _stale_context_fixture() -> int:
+    washington_id = ensure_team("the_odds_api", "wsh", "Washington Mystics")
+    atlanta_id = ensure_team("espn", "atl", "Atlanta Dream")
+    portland_id = ensure_team("espn", "por", "Portland Fire")
+    player_id = ensure_player("the_odds_api", "shakira-austin-test", "Shakira Austin", washington_id)
+    with connect() as conn:
+        old_game_id = int(
+            conn.execute(
+                """
+                INSERT INTO games(source, source_event_id, sport, game_date, home_team, away_team, status)
+                VALUES ('espn', 'latest-old-portland', 'WNBA', '2026-06-28', 'Washington Mystics', 'Portland Fire', 'final')
+                """
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO player_game_logs(
+              player_id, game_id, source, source_game_id, source_player_id, game_date,
+              team_id, opponent_team_id, minutes, points, rebounds, assists
+            )
+            VALUES (?, ?, 'espn', 'latest-old-portland', 'shakira-austin-test', '2026-06-28', ?, ?, 28, 10, 8, 2)
+            """,
+            (player_id, old_game_id, washington_id, portland_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO player_game_logs(
+              player_id, game_id, source, source_game_id, source_player_id, game_date,
+              team_id, opponent_team_id, minutes, points, rebounds, assists
+            )
+            VALUES (?, ?, 'espn', 'allowed-atlanta', 'atl-test', '2026-06-20', ?, ?, 25, 12, 9, 3)
+            """,
+            (player_id, old_game_id, washington_id, atlanta_id),
+        )
+        game_id = int(
+            conn.execute(
+                """
+                INSERT INTO games(source, source_event_id, sport, commence_time, game_date, home_team, away_team, status)
+                VALUES ('the_odds_api', 'stale-context-game', 'WNBA', '2026-07-02T23:30:00Z', '2026-07-02', 'Washington Mystics', 'Atlanta Dream', 'scheduled')
+                """
+            ).lastrowid
+        )
+        sync_id = int(
+            conn.execute(
+                "INSERT INTO source_sync_runs(source, sync_type, status, metadata_json) VALUES ('the_odds_api', 'test', 'success', '{}')"
+            ).lastrowid
+        )
+        prop_id = int(
+            conn.execute(
+                """
+                INSERT INTO player_prop_snapshots(
+                  source, bookmaker, game_id, player_id, prop_type, line_value,
+                  over_price, under_price, market_key, sync_run_id
+                )
+                VALUES ('the_odds_api', 'Book', ?, ?, 'player_rebounds', 7.5, -110, -110, 'player_rebounds', ?)
+                """,
+                (game_id, player_id, sync_id),
+            ).lastrowid
+        )
+        projection_id = int(
+            conn.execute(
+                """
+                INSERT INTO prop_projections(
+                  prop_snapshot_id, model_version, projected_mean, projected_median,
+                  prob_over, prob_under, probability_more, probability_less,
+                  fair_line, confidence, inputs_hash, evidence_json
+                )
+                VALUES (?, 'player_history_v1', 9, 9, 0.60, 0.40, 0.60, 0.40, 9, 72, ?, ?)
+                """,
+                (
+                    prop_id,
+                    f"hash-stale-{prop_id}",
+                    '{"opponent_context":{"opponent":"Portland Fire","notes":["stale opponent"]}}',
+                ),
+            ).lastrowid
+        )
+        conn.execute(
+            "INSERT INTO recommendations(projection_id, label, side, quick_reason) VALUES (?, 'PLAY', 'MORE', 'test edge')",
+            (projection_id,),
+        )
+    return prop_id
+
+
 def _fake_hermes(tmp_path: Path, body: str) -> Path:
     script = tmp_path / "fake-hermes-edge"
     script.write_text(
@@ -145,3 +228,12 @@ def test_edge_analysis_reuses_cached_success(temp_db: Path, tmp_path: Path, monk
     assert second["analysis"]["id"] == first["analysis"]["id"]
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM hermes_edge_analyses").fetchone()[0] == 1
+
+
+def test_prop_evidence_prefers_current_context_over_stale_projection_evidence(temp_db: Path) -> None:
+    prop_id = _stale_context_fixture()
+    evidence = prop_evidence(prop_id) or {}
+    assert evidence["game"]["home_team"] == "Washington Mystics"
+    assert evidence["game"]["away_team"] == "Atlanta Dream"
+    assert evidence["opponent_context"]["opponent"] == "Atlanta Dream"
+    assert evidence["opponent_context"]["opponent"] != "Portland Fire"

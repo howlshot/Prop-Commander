@@ -1077,7 +1077,7 @@ function Dashboard() {
                       <span>Watch selected</span>
                     </button>
                     <button className="ghost-button" onClick={() => watchReadyEdges(true)}>
-                      <Zap size={16} />
+                      <Bookmark size={16} />
                       <span>Watch all ready</span>
                     </button>
                     <button className="ghost-button" onClick={watchConvictionEvaluationCandidates}>

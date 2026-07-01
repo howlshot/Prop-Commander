@@ -1239,10 +1239,10 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "match_provenance": provenance,
         "team_assignment": team_assignment_provenance(int(detail["player_id"])),
         "availability": availability,
-        "teammate_context": evidence.get("teammate_context") or context.get("teammate_context"),
-        "opponent_context": evidence.get("opponent_context") or context.get("opponent_context"),
+        "teammate_context": context.get("teammate_context") or evidence.get("teammate_context"),
+        "opponent_context": context.get("opponent_context") or evidence.get("opponent_context"),
         "game_context": game_context_block,
-        "context_adjustments": evidence.get("context_adjustments") or context.get("context_adjustments"),
+        "context_adjustments": context.get("context_adjustments") or evidence.get("context_adjustments"),
         "context_refresh": _context_impacts_for_prop(
             prop_snapshot_id,
             int(detail.get("game_id") or 0),
