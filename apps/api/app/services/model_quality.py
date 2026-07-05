@@ -8,6 +8,7 @@ from ..db import connect, rows_to_dicts
 from .clv import clv_block
 from .closing_lines import closing_lines_summary
 from .calibration import calibrate_recommendation, cluster_family, market_family
+from .grading import _find_player_log
 from .grading_audit import grading_coverage
 from .reconciliation_audit import reconciliation_audit
 
@@ -189,6 +190,181 @@ def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_market_type": _segment(rows, "prop_type", min_count=min_count),
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
         "by_side": _segment(rows, "side", min_count=min_count),
+    }
+
+
+def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    filters = filters or {}
+    clauses = ["o.result IN ('hit', 'miss')"]
+    params: list[Any] = []
+    if filters.get("market_type"):
+        clauses.append("pps.prop_type = ?")
+        params.append(filters["market_type"])
+    if filters.get("model_version"):
+        clauses.append("pp.model_version = ?")
+        params.append(filters["model_version"])
+    if filters.get("date_from"):
+        clauses.append("o.graded_at >= ?")
+        params.append(filters["date_from"])
+    if filters.get("date_to"):
+        clauses.append("o.graded_at <= ?")
+        params.append(filters["date_to"])
+    where = " AND ".join(clauses)
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT
+                  gr.id AS graded_result_id,
+                  gr.hit,
+                  gr.projection_error,
+                  o.actual_value,
+                  o.graded_at,
+                  pps.id AS prop_snapshot_id,
+                  pps.game_id AS odds_game_id,
+                  pps.player_id,
+                  players.name AS player_name,
+                  pps.prop_type,
+                  pps.line_value,
+                  pp.model_version,
+                  pp.projected_mean,
+                  pp.projected_minutes,
+                  pp.evidence_json,
+                  gsl.espn_game_id
+                FROM graded_results gr
+                JOIN outcomes o ON o.id = gr.outcome_id
+                JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
+                LEFT JOIN players ON players.id = pps.player_id
+                LEFT JOIN recommendations r ON r.id = gr.recommendation_id
+                LEFT JOIN prop_projections pp ON pp.id = r.projection_id
+                LEFT JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id AND gsl.deleted_at IS NULL
+                WHERE {where}
+                ORDER BY o.graded_at DESC, gr.id DESC
+                """,
+                params,
+            ).fetchall()
+        )
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        evidence: dict[str, Any] = {}
+        if row.get("evidence_json"):
+            try:
+                evidence = json.loads(str(row.get("evidence_json") or "{}"))
+            except json.JSONDecodeError:
+                evidence = {}
+        minutes_projection = evidence.get("minutes_projection") if isinstance(evidence.get("minutes_projection"), dict) else {}
+        component_projection = evidence.get("component_projection") if isinstance(evidence.get("component_projection"), dict) else {}
+        role_context = evidence.get("role_usage_context") if isinstance(evidence.get("role_usage_context"), dict) else {}
+        matchup = evidence.get("role_matchup_context") if isinstance(evidence.get("role_matchup_context"), dict) else {}
+        teammate = evidence.get("teammate_context") if isinstance(evidence.get("teammate_context"), dict) else {}
+        actual_minutes = None
+        if row.get("espn_game_id") and row.get("player_id"):
+            log = _find_player_log(int(row["player_id"]), int(row["espn_game_id"]))
+            if log and log.get("minutes") is not None:
+                actual_minutes = float(log["minutes"])
+        projected_minutes = row.get("projected_minutes")
+        minutes_error = None
+        if actual_minutes is not None and projected_minutes is not None:
+            minutes_error = actual_minutes - float(projected_minutes)
+        projection_error = float(row.get("projection_error") or 0)
+        minutes_driven = bool(minutes_error is not None and abs(minutes_error) >= 5 and abs(projection_error) >= 2)
+        rate_driven = bool(not minutes_driven and abs(projection_error) >= 2)
+        large_edge_failure = bool(int(row.get("hit") or 0) == 0 and abs(float(row.get("projected_mean") or 0) - float(row.get("line_value") or 0)) >= 2)
+        volatility_score = minutes_projection.get("volatility_score")
+        if volatility_score is None:
+            volatility_bucket = "unknown"
+        elif float(volatility_score) < 35:
+            volatility_bucket = "stable"
+        elif float(volatility_score) < 65:
+            volatility_bucket = "mixed"
+        else:
+            volatility_bucket = "volatile"
+        teammate_segment = "clean"
+        if teammate.get("out_teammates"):
+            teammate_segment = "teammate_out"
+        elif teammate.get("questionable_teammates") or teammate.get("doubtful_teammates"):
+            teammate_segment = "teammate_unresolved"
+        out.append(
+            {
+                **row,
+                "market_family": market_family(row.get("prop_type")),
+                "role_bucket": role_context.get("player_role") or matchup.get("player_role") or "unknown",
+                "minutes_volatility_bucket": volatility_bucket,
+                "matchup_rating": matchup.get("rating") or "unknown",
+                "teammate_context_segment": teammate_segment,
+                "component_kind": component_projection.get("kind") or "unknown",
+                "actual_minutes": actual_minutes,
+                "minutes_error": minutes_error,
+                "minutes_driven_miss": minutes_driven,
+                "rate_driven_miss": rate_driven,
+                "large_edge_failure": large_edge_failure,
+            }
+        )
+    return out
+
+
+def _diagnostic_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[str, Any]:
+    errors = [float(row["projection_error"]) for row in rows if row.get("projection_error") is not None]
+    hits = [float(row["hit"]) for row in rows if row.get("hit") is not None]
+    minutes_errors = [float(row["minutes_error"]) for row in rows if row.get("minutes_error") is not None]
+    return {
+        "count": len(rows),
+        "graded_count": len(rows),
+        "hit_rate": _avg(hits),
+        "mae": _avg([abs(error) for error in errors]),
+        "bias": _avg(errors),
+        "minutes_mae": _avg([abs(error) for error in minutes_errors]),
+        "minutes_bias": _avg(minutes_errors),
+        "minutes_driven_misses": sum(1 for row in rows if row.get("minutes_driven_miss")),
+        "rate_driven_misses": sum(1 for row in rows if row.get("rate_driven_miss")),
+        "large_edge_failures": sum(1 for row in rows if row.get("large_edge_failure")),
+        "small_sample_warning": len(rows) < min_count,
+    }
+
+
+def _diagnostic_segment(rows: list[dict[str, Any]], key: str, min_count: int = 10) -> list[dict[str, Any]]:
+    values = sorted({str(row.get(key) or "unknown") for row in rows})
+    return [{"key": value, **_diagnostic_metric([row for row in rows if str(row.get(key) or "unknown") == value], min_count=min_count)} for value in values]
+
+
+def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    filters = filters or {}
+    min_count = int(filters.get("min_count") or 10)
+    rows = _diagnostic_rows(filters)
+    examples = [
+        {
+            "prop_snapshot_id": row.get("prop_snapshot_id"),
+            "player_name": row.get("player_name"),
+            "prop_type": row.get("prop_type"),
+            "model_version": row.get("model_version"),
+            "line_value": row.get("line_value"),
+            "projected_mean": row.get("projected_mean"),
+            "actual_value": row.get("actual_value"),
+            "projection_error": row.get("projection_error"),
+            "minutes_error": row.get("minutes_error"),
+            "market_family": row.get("market_family"),
+            "role_bucket": row.get("role_bucket"),
+        }
+        for row in sorted(
+            [row for row in rows if row.get("large_edge_failure")],
+            key=lambda item: abs(float(item.get("projection_error") or 0)),
+            reverse=True,
+        )[:10]
+    ]
+    return {
+        "summary": _diagnostic_metric(rows, min_count=min_count),
+        "by_model_version": _diagnostic_segment(rows, "model_version", min_count=min_count),
+        "by_market_family": _diagnostic_segment(rows, "market_family", min_count=min_count),
+        "by_role_bucket": _diagnostic_segment(rows, "role_bucket", min_count=min_count),
+        "by_minutes_volatility": _diagnostic_segment(rows, "minutes_volatility_bucket", min_count=min_count),
+        "by_teammate_context": _diagnostic_segment(rows, "teammate_context_segment", min_count=min_count),
+        "by_matchup_rating": _diagnostic_segment(rows, "matchup_rating", min_count=min_count),
+        "by_component_kind": _diagnostic_segment(rows, "component_kind", min_count=min_count),
+        "large_edge_examples": examples,
+        "warnings": [
+            "Projection diagnostics require graded outcomes and linked ESPN player logs for minutes attribution.",
+            "Older projection rows may not include v2 evidence, so role/component segments can show as unknown until new projections accumulate.",
+        ],
     }
 
 

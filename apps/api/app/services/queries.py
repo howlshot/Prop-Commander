@@ -513,6 +513,12 @@ def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
         "raw_confidence": raw_confidence,
         "calibrated_model": evidence.get("calibrated_model"),
         "calibration": calibration,
+        "minutes_projection": evidence.get("minutes_projection"),
+        "component_projection": evidence.get("component_projection"),
+        "role_usage_context": evidence.get("role_usage_context"),
+        "mean_adjustments": evidence.get("mean_adjustments"),
+        "uncertainty": evidence.get("uncertainty"),
+        "projection_diagnostics": evidence.get("projection_diagnostics"),
     }
 
 
@@ -1007,7 +1013,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         and not (market.get("match") or {}).get("is_low_confidence")
         and ((market.get("availability") or {}).get("player_status") not in {None, "unknown"})
         and (market.get("availability") or {}).get("freshness_status") in {"fresh", "policy_default"}
-        and (market.get("projection_summary") or {}).get("model_version") == "player_history_v1"
+        and (market.get("projection_summary") or {}).get("model_version") in {"player_history_v1", "player_history_v2"}
         and (market.get("game_context") or {}).get("spread") is not None
         and (market.get("game_context") or {}).get("total") is not None
     ]
@@ -1080,6 +1086,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "markets": len(markets),
             "offers": len(props),
             "player_history_v1": model_counts.get("player_history_v1", 0),
+            "player_history_v2": model_counts.get("player_history_v2", 0),
             "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
             "unmatched_players": len(unmatched_players),
             "low_confidence_matches": low_confidence,
@@ -1468,6 +1475,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "last_10_avg": None,
             "volatility": None,
         },
+        "minutes_projection": evidence.get("minutes_projection"),
         "rates": evidence.get("rates")
         or {
             "stat_key": stat_key,
@@ -1475,6 +1483,11 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "last_5_per_min": detail.get("last5_rate"),
             "last_10_per_min": detail.get("last10_rate"),
         },
+        "component_projection": evidence.get("component_projection"),
+        "role_usage_context": evidence.get("role_usage_context"),
+        "mean_adjustments": evidence.get("mean_adjustments") or [],
+        "uncertainty": evidence.get("uncertainty"),
+        "projection_diagnostics": evidence.get("projection_diagnostics"),
         "recent_logs": logs,
         "match_provenance": provenance,
         "team_assignment": team_assignment_provenance(int(detail["player_id"])),
@@ -1542,6 +1555,7 @@ def projection_audit() -> dict[str, Any]:
         "total_latest_props": len(props),
         "model_counts": model_counts,
         "player_history_v1": model_counts.get("player_history_v1", 0),
+        "player_history_v2": model_counts.get("player_history_v2", 0),
         "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
         "missing_logs": missing_logs,
         "low_sample_size": low_sample_size,

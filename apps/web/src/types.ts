@@ -64,6 +64,12 @@ export type GroupedOfferProjection = {
   original_recommendation?: string | null;
   original_confidence?: number | null;
   calibration?: CalibrationBlock | null;
+  minutes_projection?: Record<string, unknown> | null;
+  component_projection?: Record<string, unknown> | null;
+  role_usage_context?: Record<string, unknown> | null;
+  mean_adjustments?: Array<Record<string, unknown>> | null;
+  uncertainty?: Record<string, unknown> | null;
+  projection_diagnostics?: Record<string, unknown> | null;
 };
 
 export type MarketVsModelBlock = {
@@ -504,6 +510,7 @@ export type GroupedDashboardData = {
     markets: number;
     offers: number;
     player_history_v1: number;
+    player_history_v2?: number;
     fallback_market_proxy_v0: number;
     unmatched_players: number;
     low_confidence_matches: number;
@@ -577,7 +584,13 @@ export type EvidencePacket = {
   };
   projection: Record<string, unknown>;
   minutes: Record<string, number | null>;
+  minutes_projection?: Record<string, unknown> | null;
   rates: Record<string, number | string | null>;
+  component_projection?: Record<string, unknown> | null;
+  role_usage_context?: Record<string, unknown> | null;
+  mean_adjustments?: Array<Record<string, unknown>> | null;
+  uncertainty?: Record<string, unknown> | null;
+  projection_diagnostics?: Record<string, unknown> | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
     matched: boolean;
@@ -720,6 +733,7 @@ export type ProjectionAudit = {
   total_latest_props: number;
   model_counts: Record<string, number>;
   player_history_v1: number;
+  player_history_v2?: number;
   fallback_market_proxy_v0: number;
   missing_logs: number;
   low_sample_size: number;
@@ -778,6 +792,26 @@ export type ModelQualityGroupedPerformance = ModelQualityPerformance & {
   by_availability_source?: QualityMetric[];
   by_context_status?: QualityMetric[];
   by_cluster_primary?: QualityMetric[];
+  warnings?: string[];
+};
+
+export type ProjectionDiagnostics = {
+  summary: QualityMetric & {
+    bias?: number | null;
+    minutes_mae?: number | null;
+    minutes_bias?: number | null;
+    minutes_driven_misses?: number;
+    rate_driven_misses?: number;
+    large_edge_failures?: number;
+  };
+  by_model_version: QualityMetric[];
+  by_market_family: QualityMetric[];
+  by_role_bucket: QualityMetric[];
+  by_minutes_volatility: QualityMetric[];
+  by_teammate_context: QualityMetric[];
+  by_matchup_rating: QualityMetric[];
+  by_component_kind: QualityMetric[];
+  large_edge_examples?: Array<Record<string, unknown>>;
   warnings?: string[];
 };
 

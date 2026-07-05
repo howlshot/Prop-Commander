@@ -251,7 +251,7 @@ def calibrate_recommendation(
         and hermes_warning_count == 0
         and role_note_count == 0
         and logs_sample_size >= 10
-        and model_version == "player_history_v1"
+        and model_version in {"player_history_v1", "player_history_v2"}
     )
     if calibrated_label == "PLAY":
         if selected_prob is None or selected_prob < float(threshold["probability"]):

@@ -4,7 +4,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, field
-from statistics import pstdev
+from statistics import mean, pstdev
 from typing import Any
 
 from ..db import connect
@@ -13,9 +13,18 @@ from .player_splits import player_logs, player_splits
 from .stat_math import FANTASY_SCORING_NOTE, is_noisy_stat, prop_type_to_stat_key, safe_float, stat_value
 
 
-PLAYER_MODEL_VERSION = "player_history_v1"
+PLAYER_MODEL_VERSION = "player_history_v2"
+PLAYER_MODEL_V1_VERSION = "player_history_v1"
 FALLBACK_MODEL_VERSION = "fallback_market_proxy_v0"
 MODEL_VERSION = FALLBACK_MODEL_VERSION
+
+COMPONENT_STATS = ("points", "rebounds", "assists")
+COMBO_COMPONENTS = {
+    "pra": ("points", "rebounds", "assists"),
+    "pr": ("points", "rebounds"),
+    "pa": ("points", "assists"),
+    "ra": ("rebounds", "assists"),
+}
 
 
 def american_to_implied_probability(price: int | None) -> float | None:
@@ -79,7 +88,14 @@ def _normal_cdf(value: float) -> float:
     return 0.5 * (1.0 + math.erf(value / math.sqrt(2.0)))
 
 
-def _prob_more(mean: float, line: float, logs: list[dict[str, Any]], stat_key: str, noisy: bool) -> float:
+def _prob_more(
+    mean: float,
+    line: float,
+    logs: list[dict[str, Any]],
+    stat_key: str,
+    noisy: bool,
+    uncertainty_scale: float = 1.0,
+) -> float:
     values = [stat_value(log, stat_key) for log in logs[:10]]
     if len(values) > 1:
         stdev = max(0.75, pstdev(values))
@@ -87,7 +103,192 @@ def _prob_more(mean: float, line: float, logs: list[dict[str, Any]], stat_key: s
         stdev = max(1.0, math.sqrt(max(abs(mean), 1.0)))
     if noisy:
         stdev *= 1.35
+    stdev *= max(0.75, uncertainty_scale)
     return max(0.01, min(0.99, 1.0 - _normal_cdf((line - mean) / stdev)))
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
+
+
+def _avg(values: list[float]) -> float | None:
+    clean = [value for value in values if value is not None]
+    return mean(clean) if clean else None
+
+
+def _minutes_projection_v2(logs: list[dict[str, Any]], minutes: dict[str, Any], context: dict[str, Any] | None) -> dict[str, Any]:
+    projected = _weighted_average(
+        [
+            (minutes.get("season_avg"), 0.25),
+            (minutes.get("last_10_avg"), 0.30),
+            (minutes.get("last_5_avg"), 0.25),
+            (minutes.get("last_3_avg"), 0.15),
+            (minutes.get("last_game"), 0.05),
+        ]
+    )
+    values = [safe_float(log.get("minutes")) for log in logs[:10] if log.get("minutes") is not None]
+    volatility = float(minutes.get("volatility") or (pstdev(values) if len(values) > 1 else 0.0))
+    volatility_score = int(round(_clamp((volatility / 8.0) * 100, 0, 100)))
+    last_game = minutes.get("last_game")
+    last5 = minutes.get("last_5_avg")
+    trend = None
+    warnings: list[str] = []
+    adjustments: list[dict[str, Any]] = []
+    if len(values) >= 3:
+        trend = round(values[0] - _avg(values[:5]) if _avg(values[:5]) is not None else 0.0, 3)
+    if last_game is not None and last5 is not None and abs(float(last_game) - float(last5)) > max(6.0, volatility * 1.5):
+        warnings.append("Last-game minutes look like an outlier; v2 limits last-game weight.")
+    minutes_floor = max(0.0, min(values) - 2.0) if values else None
+    minutes_ceiling = max(values) + 2.0 if values else None
+    if projected is not None and minutes_floor is not None and minutes_ceiling is not None:
+        projected = _clamp(projected, minutes_floor, minutes_ceiling)
+
+    game = (context or {}).get("game_context") or {}
+    spread = game.get("spread")
+    if projected is not None and spread is not None and abs(float(spread)) >= 10 and projected >= 26:
+        pct = -0.06 if abs(float(spread)) >= 14 else -0.03
+        before = projected
+        projected = projected * (1 + pct)
+        adjustments.append({"type": "blowout_minutes", "percent": pct, "before": round(before, 3), "after": round(projected, 3)})
+
+    teammate = (context or {}).get("teammate_context") or {}
+    if teammate.get("questionable_teammates"):
+        warnings.append("Impact teammate status is unresolved; minutes confidence is reduced.")
+    if teammate.get("out_teammates"):
+        adjustments.append({"type": "teammate_out_role_context", "percent": 0.0, "note": "Confirmed teammate absence is handled in bounded mean adjustments."})
+
+    confidence = 90 - int(volatility_score * 0.35)
+    if teammate.get("questionable_teammates"):
+        confidence -= 8
+    if warnings:
+        confidence -= min(12, 4 * len(warnings))
+    return {
+        "projected": projected,
+        "season_avg": minutes.get("season_avg"),
+        "last_game": minutes.get("last_game"),
+        "last_3_avg": minutes.get("last_3_avg"),
+        "last_5_avg": minutes.get("last_5_avg"),
+        "last_10_avg": minutes.get("last_10_avg"),
+        "volatility": volatility,
+        "volatility_score": volatility_score,
+        "minutes_floor": round(minutes_floor, 3) if minutes_floor is not None else None,
+        "minutes_ceiling": round(minutes_ceiling, 3) if minutes_ceiling is not None else None,
+        "minutes_confidence": max(20, min(95, confidence)),
+        "recent_trend": trend,
+        "adjustments": adjustments,
+        "warnings": warnings,
+    }
+
+
+def _split_rate(splits: dict[str, Any], key: str, window: str) -> float | None:
+    block = (splits.get("stats") or {}).get(key) or {}
+    value = (block.get(window) or {}).get("per_minute")
+    return float(value) if value is not None else None
+
+
+def _project_rate_v2(splits: dict[str, Any], stat_key: str, noisy: bool) -> dict[str, Any]:
+    if noisy:
+        parts = [(_split_rate(splits, stat_key, "season"), 0.55), (_split_rate(splits, stat_key, "last10"), 0.30), (_split_rate(splits, stat_key, "last5"), 0.15)]
+    else:
+        parts = [(_split_rate(splits, stat_key, "season"), 0.35), (_split_rate(splits, stat_key, "last10"), 0.35), (_split_rate(splits, stat_key, "last5"), 0.20), (_split_rate(splits, stat_key, "last3"), 0.10)]
+    return {
+        "stat_key": stat_key,
+        "projected_per_minute": _weighted_average(parts),
+        "season_per_minute": _split_rate(splits, stat_key, "season"),
+        "last_10_per_minute": _split_rate(splits, stat_key, "last10"),
+        "last_5_per_minute": _split_rate(splits, stat_key, "last5"),
+        "last_3_per_minute": _split_rate(splits, stat_key, "last3"),
+    }
+
+
+def _three_projection_v2(logs: list[dict[str, Any]], splits: dict[str, Any], projected_minutes: float) -> dict[str, Any]:
+    attempts_rate = _project_rate_v2(splits, "three_pointers_attempted", noisy=False)
+    made = sum(safe_float(log.get("three_pointers_made")) for log in logs[:20])
+    attempts = sum(safe_float(log.get("three_pointers_attempted")) for log in logs[:20])
+    make_rate = (made / attempts) if attempts > 0 else None
+    attempts_mean = projected_minutes * float(attempts_rate.get("projected_per_minute") or 0.0)
+    mean_value = attempts_mean * (make_rate if make_rate is not None else 0.34)
+    return {
+        "kind": "three_attempts_make_rate",
+        "components": {
+            "three_point_attempts": round(attempts_mean, 3),
+            "make_rate": round(make_rate, 4) if make_rate is not None else None,
+        },
+        "mean": mean_value,
+        "projected_per_minute": (mean_value / projected_minutes) if projected_minutes > 0 else None,
+    }
+
+
+def _component_projection_v2(prop_type: str, stat_key: str, logs: list[dict[str, Any]], splits: dict[str, Any], projected_minutes: float) -> dict[str, Any] | None:
+    if stat_key == "three_pointers_made":
+        return _three_projection_v2(logs, splits, projected_minutes)
+    if stat_key in COMBO_COMPONENTS:
+        components: dict[str, Any] = {}
+        total = 0.0
+        for key in COMBO_COMPONENTS[stat_key]:
+            rate = _project_rate_v2(splits, key, noisy=False)
+            value = projected_minutes * float(rate.get("projected_per_minute") or 0.0)
+            components[key] = {"mean": round(value, 3), **rate}
+            total += value
+        return {"kind": "component_sum", "components": components, "mean": total, "projected_per_minute": total / projected_minutes if projected_minutes > 0 else None}
+    if stat_key == "fantasy_points":
+        components = {}
+        total = 0.0
+        weights = {"points": 1.0, "rebounds": 1.2, "assists": 1.5, "steals": 3.0, "blocks": 3.0, "turnovers": -1.0}
+        for key, weight in weights.items():
+            rate = _project_rate_v2(splits, key, noisy=is_noisy_stat(key))
+            value = projected_minutes * float(rate.get("projected_per_minute") or 0.0)
+            components[key] = {"mean": round(value, 3), "weight": weight, **rate}
+            total += value * weight
+        return {"kind": "fantasy_component_sum", "components": components, "mean": total, "projected_per_minute": total / projected_minutes if projected_minutes > 0 else None}
+    rate = _project_rate_v2(splits, stat_key, noisy=is_noisy_stat(stat_key))
+    if rate.get("projected_per_minute") is None:
+        return None
+    return {"kind": "single_stat_rate", "components": {stat_key: rate}, "mean": projected_minutes * float(rate["projected_per_minute"]), "projected_per_minute": rate["projected_per_minute"]}
+
+
+def _bounded_mean_adjustments(projected_mean: float, prop_type: str, stat_key: str, context: dict[str, Any] | None) -> tuple[float, list[dict[str, Any]], list[str]]:
+    if not context:
+        return projected_mean, [], []
+    adjustments: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    adjusted = projected_mean
+
+    def apply_adjustment(kind: str, pct: float, reason: str) -> None:
+        nonlocal adjusted
+        pct = _clamp(pct, -0.06, 0.06)
+        before = adjusted
+        adjusted = max(0.0, adjusted * (1 + pct))
+        adjustments.append({"type": kind, "percent": round(pct, 4), "before": round(before, 3), "after": round(adjusted, 3), "reason": reason})
+
+    role = context.get("role_matchup_context") or {}
+    sample = int((role.get("allowance") or {}).get("season_sample_size") or 0)
+    if sample >= 8 and role.get("rating") in {"favorable", "tough"}:
+        apply_adjustment(
+            "role_matchup",
+            0.04 if role.get("rating") == "favorable" else -0.04,
+            role.get("fact") or f"Role matchup is {role.get('rating')}.",
+        )
+    elif role.get("rating") in {"favorable", "tough"}:
+        warnings.append("Role matchup sample is too small for a mean adjustment.")
+
+    game = context.get("game_context") or {}
+    implied = game.get("team_implied_total")
+    if implied is not None and stat_key in {"points", "pra", "pr", "pa", "fantasy_points"}:
+        if float(implied) >= 84:
+            apply_adjustment("game_environment", 0.03, "Team implied total is elevated.")
+        elif float(implied) <= 76:
+            apply_adjustment("game_environment", -0.03, "Team implied total is low.")
+
+    teammate = context.get("teammate_context") or {}
+    if teammate.get("out_teammates"):
+        if stat_key in {"points", "assists", "pra", "pa", "pr", "ra", "fantasy_points"}:
+            pct = 0.04 if stat_key in {"points", "assists"} else 0.03
+            apply_adjustment("teammate_out", pct, "Confirmed impact teammate absence may increase available role volume.")
+    if teammate.get("questionable_teammates"):
+        warnings.append("Unresolved impact teammate status increases uncertainty but does not change mean.")
+
+    return adjusted, adjustments, warnings
 
 
 def _recommendation(
@@ -250,26 +451,17 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
     line = float(snapshot["line_value"])
     splits = player_splits(player_id)
     stat_splits = splits["stats"].get(stat_key)
-    if not stat_splits:
+    if not stat_splits and stat_key not in COMBO_COMPONENTS and stat_key != "fantasy_points":
         return None
 
     minutes = splits["minutes"]
-    projected_minutes = _weighted_average(
-        [
-            (minutes.get("last_5_avg"), 0.45),
-            (minutes.get("last_10_avg"), 0.25),
-            (minutes.get("season_avg"), 0.20),
-            (minutes.get("last_game"), 0.10),
-        ]
-    )
-    season_rate = stat_splits["season"].get("per_minute")
-    last5_rate = stat_splits["last5"].get("per_minute")
-    last10_rate = stat_splits["last10"].get("per_minute")
+    minutes_projection = _minutes_projection_v2(logs, minutes, context)
+    projected_minutes = minutes_projection.get("projected")
     noisy = is_noisy_stat(stat_key)
-    if noisy:
-        projected_rate = _weighted_average([(season_rate, 0.60), (last10_rate, 0.25), (last5_rate, 0.15)])
-    else:
-        projected_rate = _weighted_average([(last10_rate, 0.50), (season_rate, 0.30), (last5_rate, 0.20)])
+    rate_projection = _project_rate_v2(splits, stat_key, noisy) if stat_splits else {}
+    season_rate = rate_projection.get("season_per_minute")
+    last5_rate = rate_projection.get("last_5_per_minute")
+    last10_rate = rate_projection.get("last_10_per_minute")
 
     missing_data: list[str] = []
     if len(logs) < 3:
@@ -278,23 +470,50 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         missing_data.append("Last 5 sample is incomplete.")
     if projected_minutes is None:
         missing_data.append("Projected minutes could not be calculated.")
-    if projected_rate is None:
-        missing_data.append(f"Projected {stat_key} rate could not be calculated.")
-    if projected_minutes is None or projected_rate is None:
+    if projected_minutes is None:
         return None
 
-    projected_mean = max(0.0, projected_minutes * projected_rate)
+    component_projection = _component_projection_v2(prop_type, stat_key, logs, splits, float(projected_minutes))
+    if component_projection is None:
+        missing_data.append(f"Projected {stat_key} components could not be calculated.")
+        return None
+
+    projected_rate = component_projection.get("projected_per_minute")
+    projected_mean = max(0.0, float(component_projection["mean"]))
     if stat_key in {"double_double", "triple_double"}:
         event_rate = stat_splits["season"].get("average") or 0
         projected_mean = max(0.0, min(1.0, event_rate))
         missing_data.append("Milestone projection is a limited v0.2 event-rate proxy.")
 
-    probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy)
+    adjusted_mean, mean_adjustments, mean_adjustment_warnings = _bounded_mean_adjustments(
+        projected_mean,
+        prop_type,
+        stat_key,
+        context,
+    )
+    for warning in mean_adjustment_warnings:
+        if warning not in missing_data:
+            missing_data.append(warning)
+    projected_mean = adjusted_mean
+
+    uncertainty_scale = 1.0
+    uncertainty_scale += float(minutes_projection.get("volatility_score") or 0) / 180.0
+    if int(minutes_projection.get("minutes_confidence") or 75) < 65:
+        uncertainty_scale += 0.12
+    if noisy:
+        uncertainty_scale += 0.10
+    if mean_adjustment_warnings:
+        uncertainty_scale += 0.08
+    uncertainty_scale = min(1.85, max(0.9, uncertainty_scale))
+
+    probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
     probability_less = 1.0 - probability_more
 
     market_more, market_less = no_vig_probabilities(snapshot.get("over_price"), snapshot.get("under_price"))
     edge = abs(max(probability_more, probability_less) - 0.5)
     confidence = int(round(50 + edge * 180 + min(len(logs), 10) * 2))
+    confidence = int(round(confidence * (0.78 + (int(minutes_projection.get("minutes_confidence") or 75) / 100) * 0.22)))
+    confidence -= int(round((uncertainty_scale - 1.0) * 18))
     if noisy:
         confidence -= 8
     if len(logs) < 5:
@@ -313,13 +532,21 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         market_less,
     )
     drivers = [
-        f"Projected minutes from recent history: {projected_minutes:.1f}.",
-        f"Projected {stat_key} rate: {projected_rate:.4f} per minute.",
-        "Projection uses player logs as the source of truth.",
+        f"Projected minutes v2: {projected_minutes:.1f} (confidence {minutes_projection.get('minutes_confidence')}).",
+        f"Component projection v2: {component_projection.get('kind')}.",
+        "Projection uses player logs, component rates, and bounded context adjustments.",
     ]
+    if projected_rate is not None:
+        drivers.append(f"Projected {stat_key} rate: {float(projected_rate):.4f} per minute.")
+    for adjustment in mean_adjustments:
+        drivers.append(f"Mean adjustment {adjustment.get('type')}: {adjustment.get('percent'):+.1%}.")
     risks = []
     if noisy:
         risks.append("High-volatility prop type uses stricter thresholds.")
+    if minutes_projection.get("volatility_score", 0) >= 65:
+        risks.append("Projected minutes are volatile.")
+    for warning in minutes_projection.get("warnings") or []:
+        risks.append(warning)
     if missing_data:
         risks.extend(missing_data)
 
@@ -332,12 +559,31 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
             "last_10_avg": minutes.get("last_10_avg"),
             "volatility": minutes.get("volatility"),
         },
+        "minutes_projection": minutes_projection,
         "rates": {
             "season_per_min": season_rate,
             "last_5_per_min": last5_rate,
             "last_10_per_min": last10_rate,
-            "projected_per_min": round(projected_rate, 6),
+            "projected_per_min": round(float(projected_rate), 6) if projected_rate is not None else None,
             "stat_key": stat_key,
+        },
+        "component_projection": component_projection,
+        "role_usage_context": {
+            "player_role": ((context or {}).get("role_matchup_context") or {}).get("player_role"),
+            "teammate_notes": ((context or {}).get("teammate_context") or {}).get("notes") or [],
+        },
+        "mean_adjustments": mean_adjustments,
+        "uncertainty": {
+            "scale": round(uncertainty_scale, 3),
+            "minutes_confidence": minutes_projection.get("minutes_confidence"),
+            "minutes_volatility_score": minutes_projection.get("volatility_score"),
+            "stat_family_noisy": noisy,
+        },
+        "projection_diagnostics": {
+            "warnings": [*(minutes_projection.get("warnings") or []), *mean_adjustment_warnings],
+            "minutes_volatility_score": minutes_projection.get("volatility_score"),
+            "component_kind": component_projection.get("kind"),
+            "adjustment_count": len(mean_adjustments),
         },
         "recent_logs": logs[:10],
         "fantasy_scoring": FANTASY_SCORING_NOTE if stat_key == "fantasy_points" else None,
@@ -376,6 +622,9 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
                 "line": line,
                 "logs": [(log.get("source_game_id"), log.get("updated_at")) for log in logs[:10]],
                 "context": evidence.get("context_adjustments"),
+                "minutes_projection": evidence.get("minutes_projection"),
+                "component_projection": evidence.get("component_projection"),
+                "mean_adjustments": evidence.get("mean_adjustments"),
             },
             sort_keys=True,
             default=str,
@@ -431,7 +680,7 @@ def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None, 
 
     missing = missing_data or ["No player game logs available; using market proxy fallback."]
     drivers = ["Market price is used only because player-history data is missing."]
-    risks = ["Fallback projection is lower confidence than player_history_v1."] + missing
+    risks = ["Fallback projection is lower confidence than player-history models."] + missing
     label, side, quick_reason = _recommendation(prob_over, prob_under, confidence, noisy, missing, prob_over, prob_under)
     if label == "PLAY":
         label = "LEAN"

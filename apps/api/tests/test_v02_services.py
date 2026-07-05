@@ -216,7 +216,7 @@ def test_entity_matching_resolves_normalized_names_and_reports_unmatched(temp_db
     assert find_player_match("No Match")["matched"] is False
 
 
-def test_player_history_v1_projection_includes_minutes_rates_and_missing_data(temp_db: Path) -> None:
+def test_player_history_v2_projection_includes_minutes_rates_and_missing_data(temp_db: Path) -> None:
     player_id = ensure_player("test", "p2", "History Player")
     _insert_player_logs(player_id, count=10, points=18, minutes=30)
     projection = project_prop(
@@ -230,9 +230,11 @@ def test_player_history_v1_projection_includes_minutes_rates_and_missing_data(te
             "bookmaker": "Test Book",
         }
     )
-    assert projection.model_version == "player_history_v1"
+    assert projection.model_version == "player_history_v2"
     assert projection.projected_minutes == 30
     assert projection.season_rate == pytest.approx(0.6)
+    assert projection.evidence["minutes_projection"]["projected"] == 30
+    assert projection.evidence["component_projection"]["kind"] == "single_stat_rate"
     assert projection.missing_data == []
 
 

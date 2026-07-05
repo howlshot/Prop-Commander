@@ -52,8 +52,8 @@ def market_readiness(
         reasons.append(f"Availability is unresolved: {status_value}.")
         score -= 18
 
-    if projection.get("model_version") != "player_history_v1":
-        reasons.append("Projection is not using player_history_v1.")
+    if projection.get("model_version") not in {"player_history_v1", "player_history_v2"}:
+        reasons.append("Projection is not using a player-history model.")
         score -= 12
 
     if game_context.get("spread") is None or game_context.get("total") is None:

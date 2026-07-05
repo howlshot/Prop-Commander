@@ -85,10 +85,10 @@ def data_quality_for_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         caps.append("low_sample_size")
         reasons.append("Matched player log sample is limited.")
 
-    if projection.get("model_version") != "player_history_v1":
+    if projection.get("model_version") not in {"player_history_v1", "player_history_v2"}:
         score -= 15
         caps.append("fallback_model")
-        reasons.append("Projection is not using player_history_v1.")
+        reasons.append("Projection is not using a player-history model.")
     if game.get("spread") is None or game.get("total") is None:
         score -= 8
         caps.append("missing_game_context")

@@ -16,6 +16,7 @@ import type {
   ModelQualityActivation,
   ModelQualityConviction,
   ModelQualityGroupedPerformance,
+  ProjectionDiagnostics,
   ConvictionEvaluationRun,
   ConvictionEvaluationRunPayload,
   OperatorSlate,
@@ -125,6 +126,7 @@ export const api = {
   modelQualityCalibration: () => request<ModelQualityCalibration>("/model-quality/calibration"),
   modelQualityPerformance: () => request<ModelQualityPerformance>("/model-quality/performance"),
   modelQualityGroupedPerformance: () => request<ModelQualityGroupedPerformance>("/model-quality/grouped-performance"),
+  modelQualityProjectionDiagnostics: () => request<ProjectionDiagnostics>("/model-quality/projection-diagnostics"),
   modelQualityConviction: () => request<ModelQualityConviction>("/model-quality/conviction"),
   convictionEvaluationRun: (payload: ConvictionEvaluationRunPayload = {}) =>
     request<ConvictionEvaluationRun>("/model-quality/conviction-evaluation-run", { method: "POST", body: JSON.stringify(payload) }),

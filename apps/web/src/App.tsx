@@ -56,6 +56,7 @@ import type {
   OperatorStepResult,
   PreGameContextResult,
   ProbabilityCoverage,
+  ProjectionDiagnostics,
   ReadinessRepairPlan,
   ProjectionAudit,
   ReconciliationAudit,
@@ -337,6 +338,52 @@ function asText(value: unknown, fallback = "-") {
 function asNumber(value: unknown, fallback = 0) {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function maybeNumber(value: unknown): number | null {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function projectionV2Chips(projection: { minutes_projection?: Record<string, unknown> | null; component_projection?: Record<string, unknown> | null; mean_adjustments?: Array<Record<string, unknown>> | null; projection_diagnostics?: Record<string, unknown> | null }) {
+  const chips: Array<{ text: string; tone: "info" | "warning" | "danger"; help: string }> = [];
+  const minutes = projection.minutes_projection ?? {};
+  const volatility = Number(minutes.volatility_score ?? 0);
+  if (minutes.projected !== undefined) {
+    chips.push({
+      text: volatility >= 65 ? "minutes volatile" : "minutes stable",
+      tone: volatility >= 65 ? "warning" : "info",
+      help: `Projected minutes v2: ${fmtNum(maybeNumber(minutes.projected), 1)}. Confidence ${minutes.minutes_confidence ?? "-"}, volatility ${minutes.volatility_score ?? "-"}.`
+    });
+  }
+  const component = projection.component_projection ?? {};
+  if (component.kind) {
+    chips.push({
+      text: String(component.kind).includes("component") ? "component model" : String(component.kind).replace(/_/g, " "),
+      tone: "info",
+      help: "Projection mean is built from stat-specific components where possible instead of one direct blended rate."
+    });
+  }
+  const adjustments = projection.mean_adjustments ?? [];
+  const matchupAdjustment = adjustments.find((item) => item.type === "role_matchup");
+  if (matchupAdjustment) {
+    const pct = Number(matchupAdjustment.percent ?? 0);
+    chips.push({
+      text: `matchup ${pct >= 0 ? "+" : ""}${Math.round(pct * 100)}%`,
+      tone: pct >= 0 ? "info" : "warning",
+      help: String(matchupAdjustment.reason ?? "Bounded matchup context changed the projected mean.")
+    });
+  }
+  const diagnostics = projection.projection_diagnostics ?? {};
+  const warnings = Array.isArray(diagnostics.warnings) ? diagnostics.warnings : [];
+  if (warnings.length) {
+    chips.push({
+      text: "role risk",
+      tone: "warning",
+      help: warnings.map(String).slice(0, 2).join(" ")
+    });
+  }
+  return chips;
 }
 
 function watchKey(groupKey: string | null | undefined, side: string | null | undefined, book: string | null | undefined) {
@@ -1811,6 +1858,11 @@ function GroupedMarketCard({
               </span>
             </InfoTip>
           )}
+          {projectionV2Chips(market.projection_summary).map((chip) => (
+            <InfoTip key={chip.text} text={chip.help}>
+              <span className={`context-chip context-${chip.tone}`}>{chip.text}</span>
+            </InfoTip>
+          ))}
         </div>
       </div>
       <div className="market-focus">
@@ -2238,6 +2290,43 @@ function PropPage() {
           <FactList title="Risks" items={detail.risks} />
         </Panel>
       </section>
+
+      {(evidence?.minutes_projection || evidence?.component_projection || evidence?.mean_adjustments?.length || evidence?.projection_diagnostics) && (
+        <section className="detail-grid">
+          <Panel title="Minutes Projection" icon={Gauge}>
+            <div className="stat-grid">
+              <Stat label="Projected" value={fmtNum(maybeNumber(evidence.minutes_projection?.projected), 1)} compact />
+              <Stat label="Confidence" value={String(evidence.minutes_projection?.minutes_confidence ?? "-")} compact />
+              <Stat label="Volatility" value={String(evidence.minutes_projection?.volatility_score ?? "-")} compact />
+              <Stat label="Floor" value={fmtNum(maybeNumber(evidence.minutes_projection?.minutes_floor), 1)} compact />
+              <Stat label="Ceiling" value={fmtNum(maybeNumber(evidence.minutes_projection?.minutes_ceiling), 1)} compact />
+              <Stat label="Trend" value={fmtNum(maybeNumber(evidence.minutes_projection?.recent_trend), 1)} compact />
+            </div>
+            <FactList title="Minutes warnings" items={(evidence.minutes_projection?.warnings as string[] | undefined) ?? []} />
+          </Panel>
+          <Panel title="Component Projection" icon={BarChart3}>
+            <div className="stat-grid">
+              <Stat label="Kind" value={String(evidence.component_projection?.kind ?? "-").replace(/_/g, " ")} compact />
+              <Stat label="Mean" value={fmtNum(maybeNumber(evidence.component_projection?.mean), 2)} compact />
+              <Stat label="Per min" value={fmtNum(maybeNumber(evidence.component_projection?.projected_per_minute), 3)} compact />
+              <Stat label="Uncertainty" value={String(evidence.uncertainty?.scale ?? "-")} compact />
+            </div>
+            <FactList
+              title="Components"
+              items={Object.entries((evidence.component_projection?.components as Record<string, Record<string, unknown>> | undefined) ?? {}).map(
+                ([key, value]) => `${key.replace(/_/g, " ")}: ${fmtNum(maybeNumber(value.mean), 2)}`
+              )}
+            />
+          </Panel>
+          <Panel title="Role / Mean Adjustments" icon={Activity}>
+            <FactList
+              title="Adjustments"
+              items={(evidence.mean_adjustments ?? []).map((item) => `${String(item.type ?? "adjustment").replace(/_/g, " ")} ${Number(item.percent ?? 0) >= 0 ? "+" : ""}${Math.round(Number(item.percent ?? 0) * 100)}%: ${String(item.reason ?? "")}`)}
+            />
+            <FactList title="Diagnostics" items={((evidence.projection_diagnostics?.warnings as string[] | undefined) ?? []).map(String)} />
+          </Panel>
+        </section>
+      )}
 
       {evidence?.calibration?.changed && (
         <section className="detail-grid">
@@ -2822,6 +2911,7 @@ function ModelQualityPage() {
   const [calibration, setCalibration] = useState<ModelQualityCalibration | null>(null);
   const [performance, setPerformance] = useState<ModelQualityPerformance | null>(null);
   const [groupedPerformance, setGroupedPerformance] = useState<ModelQualityGroupedPerformance | null>(null);
+  const [projectionDiagnostics, setProjectionDiagnostics] = useState<ProjectionDiagnostics | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
@@ -2836,10 +2926,11 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
+      api.modelQualityProjectionDiagnostics(),
       api.modelQualityConviction(),
       api.resultsCoverage(),
       api.closingLines(),
@@ -2851,6 +2942,7 @@ function ModelQualityPage() {
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
     setGroupedPerformance(nextGroupedPerformance);
+    setProjectionDiagnostics(nextProjectionDiagnostics);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
@@ -3010,6 +3102,28 @@ function ModelQualityPage() {
         <Metric title="Hit rate" value={fmtPct(summary.hit_rate as number | null | undefined)} detail="Graded hit/miss" icon={ShieldCheck} />
         <Metric title="MAE" value={fmtNum(summary.mae as number | null | undefined)} detail="Abs projection error" icon={Gauge} />
         <Metric title="CLV cover" value={String(asNumber(summary.clv_available_count))} detail={`${fmtPct(summary.beat_closing_line_rate as number | null | undefined)} beat close`} icon={Activity} />
+      </section>
+      <section className="detail-grid">
+        <Panel title="Projection Accuracy" icon={Gauge}>
+          <div className="stat-grid">
+            <Stat label="Rows" value={String(asNumber(projectionDiagnostics?.summary.graded_count))} compact />
+            <Stat label="Hit rate" value={fmtPct(projectionDiagnostics?.summary.hit_rate as number | null | undefined)} compact />
+            <Stat label="MAE" value={fmtNum(projectionDiagnostics?.summary.mae as number | null | undefined, 2)} compact />
+            <Stat label="Bias" value={fmtNum(projectionDiagnostics?.summary.bias as number | null | undefined, 2)} compact />
+            <Stat label="Minutes misses" value={String(asNumber(projectionDiagnostics?.summary.minutes_driven_misses))} compact />
+            <Stat label="Rate misses" value={String(asNumber(projectionDiagnostics?.summary.rate_driven_misses))} compact />
+            <Stat label="Large-edge fails" value={String(asNumber(projectionDiagnostics?.summary.large_edge_failures))} compact />
+          </div>
+          <FactList title="Notes" items={projectionDiagnostics?.warnings ?? []} />
+        </Panel>
+        <Panel title="Projection Segments" icon={BarChart3}>
+          <QualityTable rows={projectionDiagnostics?.by_model_version ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_market_family ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_minutes_volatility ?? []} labelKey="key" />
+        </Panel>
+        <Panel title="Large Edge Failures" icon={AlertTriangle}>
+          <MiniRows rows={projectionDiagnostics?.large_edge_examples ?? []} labelKey="player_name" valueKey="projection_error" />
+        </Panel>
       </section>
       <section className="layout-grid">
         <Panel title="Conviction Evaluation" icon={Star}>
@@ -3589,7 +3703,7 @@ function SettingsPage() {
       <section className="metric-grid">
         <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
         <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail={`${matching?.manual_overrides ?? 0} manual overrides`} icon={Activity} />
-        <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${audit?.player_history_v1 ?? "-"} player-history`} icon={Gauge} />
+        <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${(audit?.player_history_v1 ?? 0) + (audit?.player_history_v2 ?? 0)} player-history`} icon={Gauge} />
         <Metric title="Injuries" value={String(injuries?.playersCovered ?? "-")} detail={`${injuries?.staleOrMissingCount ?? "-"} stale or missing`} icon={AlertTriangle} />
       </section>
       {coverage && <CoverageSection coverage={coverage} />}

@@ -187,7 +187,7 @@ def capture_history(source: str = SOURCE, days: int = 7, limit: int = 50) -> dic
                 SELECT *
                 FROM source_coverage_snapshots
                 WHERE source = ?
-                  AND datetime(created_at) >= datetime('now', ?)
+                  AND date(created_at) >= date('now', ?)
                 ORDER BY datetime(created_at) DESC, id DESC
                 LIMIT ?
                 """,
