@@ -46,7 +46,7 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
-from ..services.model_quality import calibration, clv_readiness, conviction_analytics, model_quality_status, performance, probability_coverage
+from ..services.model_quality import calibration, clv_readiness, conviction_analytics, grouped_performance, model_quality_status, performance, probability_coverage
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
@@ -1176,6 +1176,27 @@ async def get_model_quality_performance(
             "market_type": market_type,
             "recommendation": recommendation,
             "readiness": readiness,
+            "model_version": model_version,
+            "min_count": min_count,
+            "date_from": date_from,
+            "date_to": date_to,
+        }
+    )
+
+
+@router.get("/model-quality/grouped-performance")
+async def get_model_quality_grouped_performance(
+    market_type: str | None = Query(None),
+    recommendation: str | None = Query(None),
+    model_version: str | None = Query(None),
+    min_count: int = Query(10, ge=1, le=500),
+    date_from: str | None = Query(None),
+    date_to: str | None = Query(None),
+) -> dict[str, Any]:
+    return grouped_performance(
+        {
+            "market_type": market_type,
+            "recommendation": recommendation,
             "model_version": model_version,
             "min_count": min_count,
             "date_from": date_from,

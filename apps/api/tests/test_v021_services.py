@@ -205,8 +205,9 @@ def test_grouped_dashboard_best_offer_prefers_label_confidence_probability_and_s
 
     assert {offer["prop_snapshot_id"] for offer in market["offers"]} == {avoid, lean, play_worse_line, play_best_line}
     assert market["best_offer"]["prop_snapshot_id"] == play_best_line
-    assert market["best_offer"]["recommendation"] == "PLAY"
-    assert market["projection_summary"]["recommendation"] == "PLAY"
+    assert market["best_offer"]["original_recommendation"] == "PLAY"
+    assert market["best_offer"]["recommendation"] == "LEAN"
+    assert market["projection_summary"]["recommendation"] == "LEAN"
 
 
 def test_grouped_dashboard_matchup_counts_and_low_confidence_match(temp_db: Path) -> None:

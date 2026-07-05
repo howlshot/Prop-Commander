@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..config import get_settings
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
+from .calibration import calibrate_recommendation, cluster_family, market_family, store_calibration_snapshot
 from .conviction import conviction_for_evidence
 from .entity_matching import match_provenance
 from .injuries import injuries_status
@@ -252,6 +253,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_st
             "lastEstimatedCredits": odds_sync.get("estimated_credits") if odds_sync else None,
             "lastMarketCount": odds_sync.get("market_count") if odds_sync else None,
             "lastEventCount": odds_sync.get("event_count") if odds_sync else None,
+            "excludedBookmakers": list(get_settings().odds_excluded_bookmakers),
         },
         "stats": {
             "source": "espn",
@@ -313,6 +315,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
     filter_state = _latest_board_filter_state()
     sync = filter_state["sync"]
     markets = None if include_secondary else MAJOR_MARKETS
+    excluded_books = list(get_settings().odds_excluded_bookmakers)
     clauses: list[str] = []
     params: list[Any] = []
     latest_props_join_filter = ""
@@ -331,6 +334,12 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
     if markets:
         clauses.append(f"pps.prop_type IN ({','.join('?' for _ in markets)})")
         params.extend(markets)
+    if excluded_books:
+        placeholders = ",".join("?" for _ in excluded_books)
+        clauses.append(f"pps.bookmaker NOT IN ({placeholders})")
+        params.extend(excluded_books)
+        latest_props_join_filter += f" AND pps.bookmaker NOT IN ({placeholders})"
+        games_params.extend(excluded_books)
     market_filter = f"WHERE {' AND '.join(clauses)}" if clauses else ""
 
     with connect() as conn:
@@ -395,6 +404,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                   pp.probability_more,
                   pp.probability_less,
                   pp.missing_data_json AS projection_missing_data_json,
+                  pp.evidence_json,
                   r.label,
                   r.id AS recommendation_id,
                   r.side,
@@ -469,6 +479,18 @@ def _offer_sort_key(offer: dict[str, Any]) -> tuple[Any, ...]:
 
 
 def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
+    evidence = _loads(prop.get("evidence_json"), {})
+    raw_model = evidence.get("raw_model") if isinstance(evidence.get("raw_model"), dict) else {}
+    calibration = evidence.get("calibration") if isinstance(evidence.get("calibration"), dict) else {}
+    raw_label = raw_model.get("recommendation") or calibration.get("original_label") or prop.get("label")
+    raw_side = raw_model.get("side") or calibration.get("original_side") or prop.get("side")
+    raw_confidence = (
+        raw_model.get("confidence")
+        if raw_model.get("confidence") is not None
+        else calibration.get("original_confidence")
+        if calibration.get("original_confidence") is not None
+        else prop.get("confidence")
+    )
     return {
         "model_version": prop.get("model_version"),
         "projected_mean": prop.get("projected_mean"),
@@ -486,6 +508,11 @@ def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
         "drivers": prop.get("drivers") or [],
         "risks": prop.get("risks") or [],
         "missing_data": prop.get("missing_data") or [],
+        "raw_recommendation": raw_label,
+        "raw_side": raw_side,
+        "raw_confidence": raw_confidence,
+        "calibrated_model": evidence.get("calibrated_model"),
+        "calibration": calibration,
     }
 
 
@@ -509,7 +536,63 @@ def _offer_from_prop(prop: dict[str, Any]) -> dict[str, Any]:
         "projection_id": prop.get("projection_id"),
         "recommendation_id": prop.get("recommendation_id"),
         "projection": projection,
+        "calibration": projection.get("calibration"),
     }
+
+
+def _apply_offer_calibration(
+    *,
+    offer: dict[str, Any],
+    prop: dict[str, Any],
+    availability: dict[str, Any] | None,
+    context_review: dict[str, Any] | None,
+    match: dict[str, Any],
+    readiness: dict[str, Any],
+    role_matchup_context: dict[str, Any] | None = None,
+    game_context: dict[str, Any] | None = None,
+    store_snapshot: bool = False,
+) -> dict[str, Any]:
+    projection = offer.get("projection") or {}
+    calibration = calibrate_recommendation(
+        projection=projection,
+        prop_type=prop.get("prop_type"),
+        availability=availability,
+        context_review=context_review,
+        match=match,
+        readiness=readiness,
+        role_matchup_context=role_matchup_context,
+        game_context=game_context,
+        missing_data=projection.get("missing_data") or [],
+        model_version=projection.get("model_version"),
+    )
+    offer["original_recommendation"] = calibration.get("original_label")
+    offer["original_side"] = calibration.get("original_side")
+    offer["original_confidence"] = calibration.get("original_confidence")
+    offer["calibration"] = calibration
+    projection["calibration"] = calibration
+    projection["original_recommendation"] = calibration.get("original_label")
+    projection["original_side"] = calibration.get("original_side")
+    projection["original_confidence"] = calibration.get("original_confidence")
+    if calibration.get("changed"):
+        offer["recommendation"] = calibration.get("calibrated_label")
+        offer["recommended_side"] = calibration.get("calibrated_side")
+        offer["confidence"] = calibration.get("calibrated_confidence")
+        projection["recommendation"] = calibration.get("calibrated_label")
+        projection["recommended_side"] = calibration.get("calibrated_side")
+        projection["confidence"] = calibration.get("calibrated_confidence")
+        if calibration.get("reasons"):
+            projection["risks"] = [*(projection.get("risks") or [])]
+            for reason in calibration.get("reasons") or []:
+                if reason not in projection["risks"]:
+                    projection["risks"].append(reason)
+    if store_snapshot and offer.get("prop_snapshot_id"):
+        store_calibration_snapshot(
+            prop_snapshot_id=int(offer["prop_snapshot_id"]),
+            projection_id=offer.get("projection_id"),
+            recommendation_id=offer.get("recommendation_id"),
+            calibration=calibration,
+        )
+    return calibration
 
 
 def _conviction_input(
@@ -674,16 +757,15 @@ def _market_from_group(
     impacts_by_player: dict[tuple[int, int], list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     first = props[0]
-    offers = sorted((_offer_from_prop(prop) for prop in props), key=_offer_sort_key, reverse=True)
-    best_offer = offers[0]
-    projection_summary = best_offer["projection"]
+    offers = [_offer_from_prop(prop) for prop in props]
     team_assignment = team_assignment_provenance(int(first["player_id"]))
     team_name = team_assignment.get("team_name")
     context = prop_context(first)
+    provisional_projection = offers[0]["projection"] if offers else {}
     readiness = market_readiness(
         match=match,
         availability=context.get("availability"),
-        projection=projection_summary,
+        projection=provisional_projection,
         game_context=context.get("game_context"),
     )
     for offer in offers:
@@ -694,6 +776,17 @@ def _market_from_group(
             latest_context,
             impacts_by_prop or {},
             impacts_by_player or {},
+        )
+        _apply_offer_calibration(
+            offer=offer,
+            prop=first,
+            availability=context.get("availability"),
+            context_review=offer.get("context_review"),
+            match=match,
+            readiness=readiness,
+            role_matchup_context=context.get("role_matchup_context"),
+            game_context=context.get("game_context"),
+            store_snapshot=True,
         )
         scored = conviction_for_evidence(
             _conviction_input(
@@ -729,8 +822,15 @@ def _market_from_group(
             ],
             "top_gaps": (scored["conviction"].get("known_gaps") or [])[:2],
         }
+    offers = sorted(offers, key=_offer_sort_key, reverse=True)
     best_offer = offers[0]
     projection_summary = best_offer["projection"]
+    readiness = market_readiness(
+        match=match,
+        availability=context.get("availability"),
+        projection=projection_summary,
+        game_context=context.get("game_context"),
+    )
     context_review = best_offer.get("context_review") or _context_review_summary([], latest_context)
     return {
         "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
@@ -740,6 +840,7 @@ def _market_from_group(
         "team": team_name,
         "opponent": None,
         "prop_type": first.get("prop_type"),
+        "market_family": market_family(first.get("prop_type")),
         "market_label": first.get("market_label"),
         "game": {
             "start_time": first.get("commence_time"),
@@ -757,6 +858,9 @@ def _market_from_group(
             "probability": best_offer.get("probability"),
             "confidence": best_offer.get("confidence"),
             "recommendation": best_offer.get("recommendation"),
+            "original_recommendation": best_offer.get("original_recommendation"),
+            "original_confidence": best_offer.get("original_confidence"),
+            "calibration": best_offer.get("calibration"),
             "edge_score": best_offer.get("edge_score"),
             "projection_mean": best_offer.get("projection_mean"),
             "source_updated_at": best_offer.get("source_updated_at"),
@@ -785,9 +889,49 @@ def _market_from_group(
     }
 
 
+def _cluster_score(market: dict[str, Any]) -> tuple[Any, ...]:
+    offer = market.get("best_offer") or {}
+    conviction = market.get("conviction") or {}
+    probability = offer.get("probability") or 0
+    confidence = offer.get("confidence") or 0
+    edge = abs((offer.get("projection_mean") or 0) - (offer.get("line_value") or 0))
+    return (
+        1 if offer.get("recommendation") == "PLAY" else 0,
+        conviction.get("score") or 0,
+        confidence,
+        probability,
+        edge,
+    )
+
+
+def _apply_cluster_metadata(markets: list[dict[str, Any]], ready_edges: list[dict[str, Any]]) -> None:
+    primary_by_key: dict[tuple[int, int, str], dict[str, Any]] = {}
+    for market in ready_edges:
+        cluster = cluster_family(market.get("prop_type"))
+        key = (int(market["game_id"]), int(market["player_id"]), cluster)
+        if key not in primary_by_key or _cluster_score(market) > _cluster_score(primary_by_key[key]):
+            primary_by_key[key] = market
+    primary_ids = {market.get("group_id") for market in primary_by_key.values()}
+    for market in markets:
+        cluster = cluster_family(market.get("prop_type"))
+        cluster_key = f"{market.get('game_id')}:{market.get('player_id')}:{cluster}"
+        primary = market.get("group_id") in primary_ids
+        metadata = {
+            "family": cluster,
+            "cluster_key": cluster_key,
+            "cluster_primary": primary,
+            "is_secondary": not primary,
+            "reason": None if primary else "Correlated player/stat-family edge; default board highlights only the strongest cluster candidate.",
+        }
+        market["cluster"] = metadata
+        if isinstance(market.get("best_offer"), dict):
+            market["best_offer"]["cluster"] = metadata
+
+
 def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     board = dashboard(include_secondary=include_secondary)
     props = board["props"]
+    excluded_books = list(get_settings().odds_excluded_bookmakers)
     tz = _app_timezone()
     now_date = datetime.now(tz).date()
     tomorrow_date = now_date + timedelta(days=1)
@@ -855,7 +999,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         model_counts[model] = model_counts.get(model, 0) + 1
 
     edge_markets = [market for market in markets if market["best_offer"].get("recommendation") in {"PLAY", "LEAN"}]
-    ready_edges = [
+    all_ready_edges = [
         market
         for market in edge_markets
         if market.get("readiness", {}).get("actionable")
@@ -867,9 +1011,41 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         and (market.get("game_context") or {}).get("spread") is not None
         and (market.get("game_context") or {}).get("total") is not None
     ]
+    _apply_cluster_metadata(markets, all_ready_edges)
+    ready_edges = [market for market in all_ready_edges if (market.get("cluster") or {}).get("cluster_primary")]
+    cluster_secondary_edges = [market for market in all_ready_edges if not (market.get("cluster") or {}).get("cluster_primary")]
     top_edges = ready_edges[:8]
-    edges_needing_review = [market for market in edge_markets if market not in ready_edges]
+    edges_needing_review = [market for market in edge_markets if market not in all_ready_edges]
     top_passes = [market for market in markets if market["best_offer"].get("recommendation") == "PASS"][:8]
+    calibration_transitions: dict[str, int] = {}
+    downgrade_reasons: dict[str, int] = {}
+    raw_play_count = 0
+    calibrated_play_count = 0
+    play_to_lean_count = 0
+    for market in markets:
+        offer = market.get("best_offer") or {}
+        calibration = offer.get("calibration") or {}
+        raw_label = str(calibration.get("original_label") or offer.get("original_recommendation") or offer.get("recommendation") or "").upper()
+        calibrated_label = str(calibration.get("calibrated_label") or offer.get("recommendation") or "").upper()
+        if raw_label == "PLAY":
+            raw_play_count += 1
+        if calibrated_label == "PLAY":
+            calibrated_play_count += 1
+        if raw_label and calibrated_label:
+            key = f"{raw_label}->{calibrated_label}"
+            calibration_transitions[key] = calibration_transitions.get(key, 0) + 1
+        if raw_label == "PLAY" and calibrated_label == "LEAN":
+            play_to_lean_count += 1
+        for reason in [
+            *(calibration.get("reasons") or []),
+            *[cap.get("reason") for cap in calibration.get("caps") or [] if isinstance(cap, dict)],
+        ]:
+            if reason:
+                downgrade_reasons[str(reason)] = downgrade_reasons.get(str(reason), 0) + 1
+    top_downgrade_reasons = [
+        {"reason": reason, "count": count}
+        for reason, count in sorted(downgrade_reasons.items(), key=lambda item: item[1], reverse=True)[:8]
+    ]
     blockers = _blocker_summary(markets)
     policy_default_markets = sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "policy_default")
     alerts = list(board["alerts"])
@@ -893,6 +1069,8 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "matchups": list(matchup_map.values()),
         "markets": markets,
         "ready_edges": ready_edges,
+        "all_ready_edges": all_ready_edges,
+        "cluster_secondary_edges": cluster_secondary_edges,
         "top_edges": top_edges,
         "edges_needing_review": edges_needing_review,
         "top_passes": top_passes,
@@ -908,11 +1086,20 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "manual_override_matches": sum(1 for market in markets if market["match"].get("match_method") == "manual_override"),
             "policy_default_availability_markets": policy_default_markets,
             "ready_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "ready"),
+            "all_ready_edges": len(all_ready_edges),
+            "cluster_primary_ready_edges": len(ready_edges),
+            "cluster_secondary_ready_edges": len(cluster_secondary_edges),
+            "raw_play_markets": raw_play_count,
+            "calibrated_play_markets": calibrated_play_count,
+            "play_to_lean_markets": play_to_lean_count,
+            "calibration_transitions": calibration_transitions,
+            "top_calibration_reasons": top_downgrade_reasons,
             "limited_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "limited"),
             "needs_review_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "needs_review"),
             "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
         },
         "marketMode": board["marketMode"],
+        "excluded_bookmakers": excluded_books,
         "context_refresh": _latest_context_refresh_summary(),
         "alerts": alerts,
     }
@@ -1181,6 +1368,9 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "probability_more": detail.get("probability_more") or detail.get("prob_over"),
         "probability_less": detail.get("probability_less") or detail.get("prob_under"),
         "confidence": detail.get("confidence"),
+        "raw_recommendation": (evidence.get("raw_model") or {}).get("recommendation") or (evidence.get("calibration") or {}).get("original_label"),
+        "raw_side": (evidence.get("raw_model") or {}).get("side") or (evidence.get("calibration") or {}).get("original_side"),
+        "raw_confidence": (evidence.get("raw_model") or {}).get("confidence") if (evidence.get("raw_model") or {}).get("confidence") is not None else (evidence.get("calibration") or {}).get("original_confidence"),
         "recommendation": detail.get("label"),
         "side": detail.get("side"),
         "quick_reason": detail.get("quick_reason"),
@@ -1190,6 +1380,11 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
     provenance = match_provenance(int(detail["player_id"]))
     availability = context.get("availability") or evidence.get("availability")
     game_context_block = context.get("game_context") or evidence.get("game_context")
+    context_refresh = _context_impacts_for_prop(
+        prop_snapshot_id,
+        int(detail.get("game_id") or 0),
+        int(detail.get("player_id") or 0),
+    )
     readiness = market_readiness(
         match={
             "matched": provenance.get("matched"),
@@ -1200,6 +1395,48 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         availability=availability,
         projection=projection,
         game_context=game_context_block,
+    )
+    calibration = calibrate_recommendation(
+        projection=projection,
+        prop_type=detail.get("prop_type"),
+        availability=availability,
+        context_review=context_refresh.get("context_review"),
+        match={
+            "matched": provenance.get("matched"),
+            "is_low_confidence": bool(provenance.get("matched")) and float(provenance.get("match_confidence") or 0) < 0.85,
+            "match_confidence": provenance.get("match_confidence"),
+            "logs_sample_size": provenance.get("logs_sample_size"),
+        },
+        readiness=readiness,
+        role_matchup_context=context.get("role_matchup_context") or evidence.get("role_matchup_context"),
+        game_context=game_context_block,
+        missing_data=detail.get("missing_data") or [],
+        model_version=detail.get("model_version"),
+    )
+    projection["calibration"] = calibration
+    projection["original_recommendation"] = calibration.get("original_label")
+    projection["original_side"] = calibration.get("original_side")
+    projection["original_confidence"] = calibration.get("original_confidence")
+    if calibration.get("changed"):
+        projection["recommendation"] = calibration.get("calibrated_label")
+        projection["side"] = calibration.get("calibrated_side")
+        projection["confidence"] = calibration.get("calibrated_confidence")
+        readiness = market_readiness(
+            match={
+                "matched": provenance.get("matched"),
+                "is_low_confidence": bool(provenance.get("matched")) and float(provenance.get("match_confidence") or 0) < 0.85,
+                "match_confidence": provenance.get("match_confidence"),
+                "logs_sample_size": provenance.get("logs_sample_size"),
+            },
+            availability=availability,
+            projection=projection,
+            game_context=game_context_block,
+        )
+    store_calibration_snapshot(
+        prop_snapshot_id=prop_snapshot_id,
+        projection_id=detail.get("projection_id"),
+        recommendation_id=detail.get("recommendation_id"),
+        calibration=calibration,
     )
     packet = {
         "player": {
@@ -1247,15 +1484,12 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "role_matchup_context": context.get("role_matchup_context") or evidence.get("role_matchup_context"),
         "game_context": game_context_block,
         "context_adjustments": context.get("context_adjustments") or evidence.get("context_adjustments"),
-        "context_refresh": _context_impacts_for_prop(
-            prop_snapshot_id,
-            int(detail.get("game_id") or 0),
-            int(detail.get("player_id") or 0),
-        ),
+        "context_refresh": context_refresh,
         "hermes_edge_analysis": latest_edge_analysis(prop_snapshot_id),
         "readiness": readiness,
+        "calibration": calibration,
         "drivers": detail.get("drivers") or [],
-        "risks": detail.get("risks") or [],
+        "risks": [*(detail.get("risks") or []), *(calibration.get("reasons") or [])],
         "missing_data": detail.get("missing_data") or [],
         "formula": evidence.get("fantasy_scoring")
         or "Projected minutes x weighted per-minute rate; fallback uses market-price proxy when logs are unavailable.",

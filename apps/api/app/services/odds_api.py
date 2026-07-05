@@ -502,6 +502,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
 
 
 def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int, sync_run_id: int | None = None) -> int:
+    excluded = {book.lower() for book in get_settings().odds_excluded_bookmakers}
     event = {
         "id": payload["id"],
         "commence_time": payload.get("commence_time"),
@@ -513,6 +514,8 @@ def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int, sync_ru
     for bookmaker in payload.get("bookmakers", []):
         bookmaker_id = _upsert_bookmaker(bookmaker)
         bookmaker_title = bookmaker.get("title") or bookmaker.get("key") or "Unknown Book"
+        if bookmaker_title.lower() in excluded or str(bookmaker.get("key") or "").lower() in excluded:
+            continue
         for market in bookmaker.get("markets", []):
             market_key = market.get("key")
             if market_key not in ALL_MARKETS:
@@ -662,6 +665,10 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
             markets = ",".join(plan.player_markets)
             for event in events:
                 odds_url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events/{event['id']}/odds"
+                response = None
+                raw_id = None
+                game_odds_response = None
+                game_raw_id = None
                 if markets:
                     odds_params = {
                         "apiKey": settings.odds_api_key,
@@ -672,10 +679,6 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
                     }
                     response = await client.get(odds_url, params=odds_params)
                     raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
-                    if response.status_code == 422:
-                        continue
-                    response.raise_for_status()
-                    props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
 
                 if plan.game_markets:
                     game_odds_params = {
@@ -687,10 +690,19 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
                     }
                     game_odds_response = await client.get(odds_url, params=game_odds_params)
                     game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
+
+                if game_odds_response is not None:
                     if game_odds_response.status_code == 422:
+                        pass
+                    else:
+                        game_odds_response.raise_for_status()
+                        game_odds_inserted += _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
+
+                if response is not None:
+                    if response.status_code == 422:
                         continue
-                    game_odds_response.raise_for_status()
-                    game_odds_inserted += _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
+                    response.raise_for_status()
+                    props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
 
         reconciliation = reconcile_games()
         _finish_sync_run(
@@ -754,6 +766,8 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
         async with httpx.AsyncClient(timeout=30) as client:
             odds_url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events/{game['source_event_id']}/odds"
             props_inserted = 0
+            response = None
+            raw_id = None
             if plan.player_markets:
                 response = await client.get(
                     odds_url,
@@ -766,9 +780,9 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
                     },
                 )
                 raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
-                response.raise_for_status()
-                props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
             game_odds_inserted = 0
+            game_odds_response = None
+            game_raw_id = None
             if plan.game_markets:
                 game_odds_response = await client.get(
                     odds_url,
@@ -784,6 +798,10 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
                 if game_odds_response.status_code != 422:
                     game_odds_response.raise_for_status()
                     game_odds_inserted = _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
+            if response is not None:
+                if response.status_code != 422:
+                    response.raise_for_status()
+                    props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
         reconciliation = reconcile_games()
         _finish_sync_run(
             sync_run_id,

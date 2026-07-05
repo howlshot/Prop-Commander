@@ -47,6 +47,7 @@ import type {
   ConvictionEvaluationRun,
   ContextStatus,
   ModelQualityConviction,
+  ModelQualityGroupedPerformance,
   ModelQualityPerformance,
   NotificationsData,
   OddsRefreshEstimate,
@@ -140,6 +141,15 @@ function recommendationHelp(label: string | null | undefined) {
 function convictionHelp(label: string | null | undefined, score: number | null | undefined) {
   const text = label ? label.replace(/_/g, " ") : "conviction";
   return `${text} ${score ?? ""}: combined score from model edge, data quality, corroboration, and market movement.`;
+}
+
+function calibrationHelp(calibration: GroupedOffer["calibration"] | null | undefined) {
+  if (!calibration) return "Calibration guardrails were not applied.";
+  const before = `${calibration.original_label ?? "raw"} ${calibration.original_confidence ?? "-"}`;
+  const after = `${calibration.calibrated_label ?? "calibrated"} ${calibration.calibrated_confidence ?? "-"}`;
+  const capReasons = calibration.caps?.map((cap) => cap.reason).filter(Boolean) ?? [];
+  const reasons = [...(calibration.reasons ?? []), ...capReasons].filter(Boolean);
+  return `Raw model: ${before}. Calibrated: ${after}. ${reasons.slice(0, 2).join(" ") || "No cap reason."}`;
 }
 
 function hermesEdgeLabel(analysis: HermesEdgeAnalysis | null | undefined) {
@@ -1082,9 +1092,30 @@ function Dashboard() {
       <section className="metric-grid">
         <Metric title="Games" value={String(summary?.games ?? rawData?.games.length ?? 0)} detail="Current WNBA slate" icon={Trophy} />
         <Metric title="Markets" value={String(summary?.markets ?? rawData?.props.length ?? 0)} detail={`${summary?.offers ?? rawData?.props.length ?? 0} sportsbook offers`} icon={Database} />
-        <Metric title="Ready edges" value={String(readyEdges.length || rawData?.topEdges.length || 0)} detail={`${edgesNeedingReview.length} need review`} icon={Sparkles} />
+        <Metric
+          title="Ready edges"
+          value={String(readyEdges.length || rawData?.topEdges.length || 0)}
+          detail={`${groupedData?.summary.cluster_secondary_ready_edges ?? 0} correlated hidden, ${edgesNeedingReview.length} need review`}
+          icon={Sparkles}
+        />
+        <Metric
+          title="Calibration"
+          value={`${summary?.raw_play_markets ?? "-"} → ${summary?.calibrated_play_markets ?? "-"}`}
+          detail={`${summary?.play_to_lean_markets ?? 0} raw PLAYs held at LEAN`}
+          icon={ShieldCheck}
+        />
         <Metric title="Match risk" value={String(summary?.low_confidence_matches ?? "-")} detail="Low-confidence grouped markets" icon={ShieldCheck} />
       </section>
+      {summary?.top_calibration_reasons?.length ? (
+        <section className="operator-callout">
+          <div>
+            <strong>Calibration guardrails</strong>
+            <span>
+              Top reason: {summary.top_calibration_reasons[0].reason} ({summary.top_calibration_reasons[0].count} markets).
+            </span>
+          </div>
+        </section>
+      ) : null}
       {groupedData && (
         <section className="operator-callout">
           <div>
@@ -1128,7 +1159,7 @@ function Dashboard() {
               {readyEdges.length ? (
                 <>
                   <p className="panel-subtitle">
-                    Showing top 10 clean candidates first. {reviewReadyEdges.length} ready edges have Hermes/context warnings and should be reviewed manually.
+                    Showing top 10 cluster-primary clean candidates first. {groupedData.summary.cluster_secondary_ready_edges ?? 0} correlated ready edges remain available in the full board.
                   </p>
                   <div className="button-row mb-3">
                     <button className="ghost-button" onClick={() => watchReadyEdges(false)} disabled={!selectedReadyEdges.size}>
@@ -1592,6 +1623,11 @@ function GroupedSpotlight({
                     <span className={convictionClass[market.conviction.label] ?? "label"}>{market.conviction.label.replace(/_/g, " ")} {market.conviction.score}</span>
                   </InfoTip>
                 )}
+                {offer.calibration?.changed && (
+                  <InfoTip text={calibrationHelp(offer.calibration)}>
+                    <span className="context-chip context-warning">calibrated</span>
+                  </InfoTip>
+                )}
                 {market.availability && (
                   <InfoTip text={availabilityHelp(market.availability.source, market.availability.freshness_status)}>
                     <span className={`context-chip context-${market.availability.freshness_status === "policy_default" ? "warning" : statusTone(market.availability.player_status)}`}>
@@ -1763,6 +1799,18 @@ function GroupedMarketCard({
               </span>
             </InfoTip>
           )}
+          {market.cluster?.is_secondary && (
+            <InfoTip text={market.cluster.reason ?? "This is correlated with another stronger player/stat-family edge."}>
+              <span className="context-chip context-warning">cluster secondary</span>
+            </InfoTip>
+          )}
+          {offer.calibration?.changed && (
+            <InfoTip text={calibrationHelp(offer.calibration)}>
+              <span className="context-chip context-warning">
+                {`calibrated ${offer.calibration.original_label}->${offer.calibration.calibrated_label}`}
+              </span>
+            </InfoTip>
+          )}
         </div>
       </div>
       <div className="market-focus">
@@ -1800,6 +1848,15 @@ function GroupedMarketCard({
           <strong>{market.conviction.summary}</strong>
           {market.conviction.top_signals.map((signal) => <span key={signal}>{signal}</span>)}
           {market.conviction.top_gaps.slice(0, 1).map((gap) => <span className="reason-risk" key={gap}>{gap}</span>)}
+        </div>
+      )}
+      {offer.calibration?.changed && (
+        <div className="readiness-callout calibration-callout">
+          <strong>Calibration applied</strong>
+          <span>
+            {`${offer.calibration.original_label} C${offer.calibration.original_confidence ?? "-"} -> ${offer.calibration.calibrated_label} C${offer.calibration.calibrated_confidence ?? "-"}`}
+          </span>
+          <FactList title="Calibration reasons" items={offer.calibration.reasons?.length ? offer.calibration.reasons : offer.calibration.caps?.map((cap) => cap.reason || `Cap ${cap.cap}`).filter(Boolean) ?? []} />
         </div>
       )}
       <div className="reason-row">
@@ -1903,6 +1960,13 @@ function OfferSlot({
             </InfoTip>
             <InfoTip text={statHelp("Edge")}>
               <span>{fmtEdgePoints(offer.market_vs_model?.edge_percentage_points)}</span>
+            </InfoTip>
+          </div>
+        )}
+        {offer.calibration?.changed && (
+          <div className="offer-foot">
+            <InfoTip text={calibrationHelp(offer.calibration)}>
+              <span>calibrated C{offer.calibration.calibrated_confidence ?? "-"}</span>
             </InfoTip>
           </div>
         )}
@@ -2174,6 +2238,23 @@ function PropPage() {
           <FactList title="Risks" items={detail.risks} />
         </Panel>
       </section>
+
+      {evidence?.calibration?.changed && (
+        <section className="detail-grid">
+          <Panel title="Calibration guardrails" icon={ShieldCheck}>
+            <div className="stat-grid">
+              <Stat label="Raw label" value={String(evidence.calibration.original_label ?? "-")} compact />
+              <Stat label="Raw conf" value={String(evidence.calibration.original_confidence ?? "-")} compact />
+              <Stat label="Calibrated" value={String(evidence.calibration.calibrated_label ?? "-")} compact />
+              <Stat label="Cal conf" value={String(evidence.calibration.calibrated_confidence ?? "-")} compact />
+              <Stat label="Threshold" value={`${fmtPct(evidence.calibration.play_threshold?.probability)} · C${evidence.calibration.play_threshold?.confidence ?? "-"}`} compact />
+              <Stat label="Changed" value={evidence.calibration.downgraded ? "Downgraded" : "Capped"} compact />
+            </div>
+            <FactList title="Reasons" items={evidence.calibration.reasons ?? []} />
+            <FactList title="Caps" items={(evidence.calibration.caps ?? []).map((cap) => `${cap.reason ?? "Confidence cap"} (${cap.cap ?? "-"})`)} />
+          </Panel>
+        </section>
+      )}
 
       <section className="detail-grid">
         <Panel title="Market vs Model" icon={BarChart3}>
@@ -2740,6 +2821,7 @@ function WatchlistHistoryPanel({ history, onClose }: { history: WatchlistHistory
 function ModelQualityPage() {
   const [calibration, setCalibration] = useState<ModelQualityCalibration | null>(null);
   const [performance, setPerformance] = useState<ModelQualityPerformance | null>(null);
+  const [groupedPerformance, setGroupedPerformance] = useState<ModelQualityGroupedPerformance | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
@@ -2754,9 +2836,10 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
+      api.modelQualityGroupedPerformance(),
       api.modelQualityConviction(),
       api.resultsCoverage(),
       api.closingLines(),
@@ -2767,6 +2850,7 @@ function ModelQualityPage() {
     ]);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
+    setGroupedPerformance(nextGroupedPerformance);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
@@ -2992,6 +3076,26 @@ function ModelQualityPage() {
       </section>
       <ReconciliationRepairCard reconciliation={reconciliation} busy={busy} onLink={linkCandidate} onUnlink={unlinkGameLink} />
       <section className="layout-grid">
+        <Panel title="Grouped calibration" icon={ShieldCheck}>
+          <div className="stat-grid">
+            <Stat label="Grouped" value={String(asNumber(groupedPerformance?.grouped_count))} compact />
+            <Stat label="Raw rows" value={String(asNumber(groupedPerformance?.raw_duplicate_count))} compact />
+            <Stat label="Reduced" value={String(asNumber(groupedPerformance?.duplicate_reduction))} compact />
+            <Stat label="Hit rate" value={fmtPct(groupedPerformance?.summary.hit_rate as number | null | undefined)} compact />
+            <Stat label="MAE" value={fmtNum(groupedPerformance?.summary.mae as number | null | undefined, 2)} compact />
+            <Stat label="Avg conf" value={fmtNum(groupedPerformance?.summary.average_confidence as number | null | undefined, 1)} compact />
+          </div>
+          <QualityTable rows={groupedPerformance?.by_recommendation ?? []} labelKey="key" />
+          <FactList title="Warnings" items={groupedPerformance?.warnings ?? []} />
+        </Panel>
+        <Panel title="Calibration stability" icon={Gauge}>
+          <div className="stat-grid">
+            <Stat label="Primary clusters" value={String(asNumber(groupedPerformance?.by_cluster_primary?.find((row) => row.key === "primary")?.count))} compact />
+            <Stat label="Secondary clusters" value={String(asNumber(groupedPerformance?.by_cluster_primary?.find((row) => row.key === "secondary")?.count))} compact />
+          </div>
+          <QualityTable rows={groupedPerformance?.by_calibration_transition ?? []} labelKey="key" />
+          <QualityTable rows={groupedPerformance?.by_market_family ?? []} labelKey="key" />
+        </Panel>
         <Panel title="Conviction analytics" icon={Star}>
           <div className="stat-grid">
             <Stat label="Snapshots" value={`${asNumber(conviction?.summary.with_conviction)}/${asNumber(conviction?.summary.total_prop_snapshots)}`} compact />
@@ -3004,6 +3108,22 @@ function ModelQualityPage() {
         </Panel>
         <Panel title="Probability calibration" icon={BarChart3}>
           <QualityTable rows={calibration?.probability_buckets ?? []} labelKey="bucket" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="Grouped by calibrated confidence" icon={Gauge}>
+          <QualityTable rows={groupedPerformance?.by_calibrated_confidence_bucket ?? []} labelKey="key" />
+        </Panel>
+        <Panel title="Grouped by cluster" icon={ShieldCheck}>
+          <QualityTable rows={groupedPerformance?.by_cluster_primary ?? []} labelKey="key" />
+        </Panel>
+      </section>
+      <section className="layout-grid">
+        <Panel title="Grouped by availability source" icon={AlertTriangle}>
+          <QualityTable rows={groupedPerformance?.by_availability_source ?? []} labelKey="key" />
+        </Panel>
+        <Panel title="Grouped by context status" icon={Sparkles}>
+          <QualityTable rows={groupedPerformance?.by_context_status ?? []} labelKey="key" />
         </Panel>
       </section>
       <section className="layout-grid">

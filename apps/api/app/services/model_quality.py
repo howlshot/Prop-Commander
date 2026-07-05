@@ -7,6 +7,7 @@ from typing import Any
 from ..db import connect, rows_to_dicts
 from .clv import clv_block
 from .closing_lines import closing_lines_summary
+from .calibration import calibrate_recommendation, cluster_family, market_family
 from .grading_audit import grading_coverage
 from .reconciliation_audit import reconciliation_audit
 
@@ -188,6 +189,221 @@ def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_market_type": _segment(rows, "prop_type", min_count=min_count),
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
         "by_side": _segment(rows, "side", min_count=min_count),
+    }
+
+
+def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    filters = filters or {}
+    clauses = ["o.result IN ('hit', 'miss')"]
+    params: list[Any] = []
+    if filters.get("market_type"):
+        clauses.append("pps.prop_type = ?")
+        params.append(filters["market_type"])
+    if filters.get("recommendation"):
+        clauses.append("r.label = ?")
+        params.append(filters["recommendation"])
+    if filters.get("model_version"):
+        clauses.append("pp.model_version = ?")
+        params.append(filters["model_version"])
+    if filters.get("date_from"):
+        clauses.append("o.graded_at >= ?")
+        params.append(filters["date_from"])
+    if filters.get("date_to"):
+        clauses.append("o.graded_at <= ?")
+        params.append(filters["date_to"])
+    where = " AND ".join(clauses)
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                WITH latest_calibration AS (
+                  SELECT MAX(id) AS id, prop_snapshot_id
+                  FROM calibration_snapshots
+                  GROUP BY prop_snapshot_id
+                ),
+                latest_conviction AS (
+                  SELECT MAX(id) AS id, prop_snapshot_id
+                  FROM prop_conviction_snapshots
+                  GROUP BY prop_snapshot_id
+                ),
+                joined AS (
+                  SELECT
+                    gr.id AS graded_result_id,
+                    gr.hit,
+                    gr.projection_error,
+                    ABS(gr.projection_error) AS absolute_error,
+                    o.actual_value,
+                    o.result,
+                    o.graded_at,
+                    pps.id AS prop_snapshot_id,
+                    pps.game_id,
+                    pps.player_id,
+                    pps.prop_type,
+                    pps.bookmaker,
+                    pps.line_value,
+                    pps.over_price,
+                    pps.under_price,
+                    pp.model_version,
+                    pp.confidence,
+                    pp.projected_mean,
+                    pp.probability_more,
+                    pp.probability_less,
+                    pp.prob_over,
+                    pp.prob_under,
+                    r.label,
+                    r.side,
+                    cs.calibrated_label,
+                    cs.calibrated_confidence,
+                    cs.original_label AS calibration_original_label,
+                    cs.original_confidence AS calibration_original_confidence,
+                    cs.payload_json AS calibration_payload_json,
+                    pcs.readiness_status,
+                    pcs.availability_status,
+                    pcs.availability_source,
+                    pcs.availability_freshness,
+                    pcs.availability_policy_default,
+                    ROW_NUMBER() OVER (
+                      PARTITION BY pps.game_id, pps.player_id, pps.prop_type
+                      ORDER BY
+                        CASE COALESCE(cs.calibrated_label, r.label)
+                          WHEN 'PLAY' THEN 1 WHEN 'LEAN' THEN 2 WHEN 'PASS' THEN 3 WHEN 'AVOID' THEN 4 ELSE 5 END,
+                        COALESCE(cs.calibrated_confidence, pp.confidence, 0) DESC,
+                        CASE r.side
+                          WHEN 'MORE' THEN COALESCE(pp.probability_more, pp.prob_over, 0)
+                          WHEN 'LESS' THEN COALESCE(pp.probability_less, pp.prob_under, 0)
+                          ELSE 0 END DESC,
+                        pps.id DESC
+                    ) AS rn
+                  FROM graded_results gr
+                  JOIN outcomes o ON o.id = gr.outcome_id
+                  JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
+                  LEFT JOIN recommendations r ON r.id = gr.recommendation_id
+                  LEFT JOIN prop_projections pp ON pp.id = r.projection_id
+                  LEFT JOIN latest_calibration lc ON lc.prop_snapshot_id = pps.id
+                  LEFT JOIN calibration_snapshots cs ON cs.id = lc.id
+                  LEFT JOIN latest_conviction lcv ON lcv.prop_snapshot_id = pps.id
+                  LEFT JOIN prop_conviction_snapshots pcs ON pcs.id = lcv.id
+                  WHERE {where}
+                )
+                SELECT *
+                FROM joined
+                WHERE rn = 1
+                ORDER BY graded_at DESC, graded_result_id DESC
+                """,
+                params,
+            ).fetchall()
+        )
+    min_count = int(filters.get("min_count") or 10)
+    raw_rows = _graded_rows(filters)
+    calibrated_rows = []
+    for row in rows:
+        next_row = dict(row)
+        payload: dict[str, Any] = {}
+        if next_row.get("calibration_payload_json"):
+            try:
+                payload = json.loads(str(next_row.get("calibration_payload_json") or "{}"))
+            except json.JSONDecodeError:
+                payload = {}
+        raw_label = payload.get("original_label") or next_row.get("calibration_original_label") or next_row.get("label") or "PASS"
+        raw_confidence = (
+            payload.get("original_confidence")
+            if payload.get("original_confidence") is not None
+            else next_row.get("calibration_original_confidence")
+            if next_row.get("calibration_original_confidence") is not None
+            else next_row.get("confidence")
+        )
+        dynamic_calibration = calibrate_recommendation(
+            projection={
+                "raw_recommendation": raw_label,
+                "raw_side": payload.get("original_side") or next_row.get("side") or "NONE",
+                "raw_confidence": raw_confidence,
+                "recommendation": next_row.get("label") or "PASS",
+                "recommended_side": next_row.get("side") or "NONE",
+                "confidence": next_row.get("confidence"),
+                "probability_more": next_row.get("probability_more") if next_row.get("probability_more") is not None else next_row.get("prob_over"),
+                "probability_less": next_row.get("probability_less") if next_row.get("probability_less") is not None else next_row.get("prob_under"),
+                "model_version": next_row.get("model_version"),
+                "missing_data": [],
+            },
+            prop_type=next_row.get("prop_type"),
+            availability={
+                "player_status": next_row.get("availability_status") or "unknown",
+                "source": next_row.get("availability_source") or "missing",
+                "freshness_status": next_row.get("availability_freshness") or "missing",
+            },
+            match={"matched": True, "logs_sample_size": 10},
+            role_matchup_context={"rating": "unknown"},
+            game_context={},
+            model_version=next_row.get("model_version"),
+        )
+        next_row["dynamic_calibration"] = dynamic_calibration
+        next_row["effective_label"] = dynamic_calibration.get("calibrated_label") or next_row.get("label")
+        next_row["raw_label"] = dynamic_calibration.get("original_label") or raw_label
+        next_row["calibration_transition"] = f"{next_row['raw_label']}->{next_row['effective_label']}"
+        next_row["label"] = next_row["effective_label"]
+        next_row["confidence"] = dynamic_calibration.get("calibrated_confidence") if dynamic_calibration.get("calibrated_confidence") is not None else next_row.get("confidence")
+        next_row["market_family"] = dynamic_calibration.get("market_family") or payload.get("market_family") or market_family(next_row.get("prop_type"))
+        confidence = next_row.get("confidence")
+        if confidence is None:
+            next_row["calibrated_confidence_bucket"] = "unknown"
+        elif float(confidence) < 70:
+            next_row["calibrated_confidence_bucket"] = "<70"
+        elif float(confidence) < 80:
+            next_row["calibrated_confidence_bucket"] = "70-79"
+        elif float(confidence) < 85:
+            next_row["calibrated_confidence_bucket"] = "80-84"
+        else:
+            next_row["calibrated_confidence_bucket"] = "85+"
+        availability_source = str(next_row.get("availability_source") or "missing")
+        if int(next_row.get("availability_policy_default") or 0):
+            availability_source = "policy_default"
+        next_row["availability_source_segment"] = availability_source
+        messages = " ".join(
+            str(item)
+            for item in (
+                (dynamic_calibration.get("reasons") or [])
+                + [cap.get("reason", "") for cap in dynamic_calibration.get("caps") or [] if isinstance(cap, dict)]
+                + (payload.get("reasons") or [])
+                + [cap.get("reason", "") for cap in payload.get("caps") or [] if isinstance(cap, dict)]
+            )
+        )
+        next_row["context_status_segment"] = "warning" if any(token in messages.lower() for token in ["hermes", "context", "role-shift"]) else "clean"
+        calibrated_rows.append(next_row)
+    cluster_best: dict[tuple[int, int, str], dict[str, Any]] = {}
+    for row in calibrated_rows:
+        key = (int(row.get("game_id") or 0), int(row.get("player_id") or 0), cluster_family(row.get("prop_type")))
+        score = (
+            1 if row.get("effective_label") == "PLAY" else 0,
+            float(row.get("confidence") or 0),
+            float(_probability(row) or 0),
+            abs(float(row.get("projected_mean") or 0) - float(row.get("line_value") or 0)),
+        )
+        if key not in cluster_best or score > cluster_best[key]["_cluster_score"]:
+            cluster_best[key] = {**row, "_cluster_score": score}
+    primary_ids = {row.get("prop_snapshot_id") for row in cluster_best.values()}
+    for row in calibrated_rows:
+        row["cluster_primary_segment"] = "primary" if row.get("prop_snapshot_id") in primary_ids else "secondary"
+    return {
+        "summary": _metric(calibrated_rows, min_count=min_count),
+        "raw_duplicate_summary": _metric(raw_rows, min_count=min_count),
+        "grouped_count": len(rows),
+        "raw_duplicate_count": len(raw_rows),
+        "duplicate_reduction": len(raw_rows) - len(rows),
+        "by_recommendation": _segment(calibrated_rows, "effective_label", min_count=min_count),
+        "by_raw_recommendation": _segment(calibrated_rows, "raw_label", min_count=min_count),
+        "by_calibration_transition": _segment(calibrated_rows, "calibration_transition", min_count=min_count),
+        "by_market_type": _segment(calibrated_rows, "prop_type", min_count=min_count),
+        "by_market_family": _segment(calibrated_rows, "market_family", min_count=min_count),
+        "by_calibrated_confidence_bucket": _segment(calibrated_rows, "calibrated_confidence_bucket", min_count=min_count),
+        "by_availability_source": _segment(calibrated_rows, "availability_source_segment", min_count=min_count),
+        "by_context_status": _segment(calibrated_rows, "context_status_segment", min_count=min_count),
+        "by_cluster_primary": _segment(calibrated_rows, "cluster_primary_segment", min_count=min_count),
+        "by_model_version": _segment(calibrated_rows, "model_version", min_count=min_count),
+        "by_side": _segment(calibrated_rows, "side", min_count=min_count),
+        "warnings": [
+            "Grouped performance uses one selected offer per game/player/market to avoid sportsbook duplicate inflation.",
+            "Calibrated segments use stored calibration snapshots when available; older rows may still reflect raw labels.",
+        ],
     }
 
 

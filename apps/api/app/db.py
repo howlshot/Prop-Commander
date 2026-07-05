@@ -597,6 +597,24 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
         );
 
+        CREATE TABLE IF NOT EXISTS calibration_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL,
+          projection_id INTEGER,
+          recommendation_id INTEGER,
+          original_label TEXT,
+          calibrated_label TEXT,
+          original_confidence INTEGER,
+          calibrated_confidence INTEGER,
+          cap_reasons_json TEXT NOT NULL DEFAULT '[]',
+          threshold_reason TEXT,
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
+          FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
+        );
+
         CREATE TABLE IF NOT EXISTS context_refresh_runs (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           status TEXT NOT NULL,

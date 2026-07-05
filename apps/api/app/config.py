@@ -43,6 +43,7 @@ class Settings:
     odds_min_requests_remaining: int
     odds_allow_all_mode: bool
     odds_daily_credit_budget: int | None
+    odds_excluded_bookmakers: tuple[str, ...]
     experimental_bovada_enabled: bool
     bovada_base_url: str
     bovada_request_timeout_seconds: int
@@ -82,6 +83,11 @@ def get_settings() -> Settings:
         db_path = ROOT / db_path
     daily_budget = os.getenv("ODDS_DAILY_CREDIT_BUDGET")
     scheduler_budget = os.getenv("SCHEDULER_DAILY_ODDS_REQUEST_BUDGET")
+    excluded_books = tuple(
+        value.strip()
+        for value in os.getenv("ODDS_EXCLUDED_BOOKMAKERS", "BetRivers").split(",")
+        if value.strip()
+    )
     return Settings(
         odds_api_key=os.getenv("ODDS_API_KEY", ""),
         odds_api_base_url=os.getenv("ODDS_API_BASE_URL", "https://api.the-odds-api.com").rstrip("/"),
@@ -91,6 +97,7 @@ def get_settings() -> Settings:
         odds_min_requests_remaining=int(os.getenv("ODDS_MIN_REQUESTS_REMAINING", "50") or "50"),
         odds_allow_all_mode=os.getenv("ODDS_ALLOW_ALL_MODE", "false").lower() in {"1", "true", "yes", "on"},
         odds_daily_credit_budget=int(daily_budget) if daily_budget and daily_budget.isdigit() else None,
+        odds_excluded_bookmakers=excluded_books,
         experimental_bovada_enabled=os.getenv("EXPERIMENTAL_BOVADA_ENABLED", "false").lower() in {"1", "true", "yes", "on"},
         bovada_base_url=os.getenv("BOVADA_BASE_URL", "https://www.bovada.lv").rstrip("/"),
         bovada_request_timeout_seconds=int(os.getenv("BOVADA_REQUEST_TIMEOUT_SECONDS", "15") or "15"),

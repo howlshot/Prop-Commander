@@ -61,6 +61,9 @@ export type GroupedOfferProjection = {
   drivers: string[];
   risks: string[];
   missing_data: string[];
+  original_recommendation?: string | null;
+  original_confidence?: number | null;
+  calibration?: CalibrationBlock | null;
 };
 
 export type MarketVsModelBlock = {
@@ -259,6 +262,28 @@ export type CorroborationSummaryBlock = {
   missing: number;
 };
 
+export type CalibrationBlock = {
+  version?: string;
+  market_family?: string;
+  fragile_market?: boolean;
+  original_label?: string;
+  original_side?: string;
+  original_confidence?: number | null;
+  calibrated_label?: string;
+  calibrated_side?: string;
+  calibrated_confidence?: number | null;
+  effective_label?: string;
+  effective_side?: string;
+  effective_confidence?: number | null;
+  changed?: boolean;
+  downgraded?: boolean;
+  selected_probability?: number | null;
+  play_threshold?: { probability?: number; confidence?: number; reason?: string };
+  caps?: Array<{ cap?: number; reason?: string }>;
+  reasons?: string[];
+  warnings?: string[];
+};
+
 export type ContextReviewBlock = {
   context_review_status?: "clean" | "warning" | "needs_review" | "unknown" | string;
   status?: "clean" | "warning" | "needs_review" | "unknown" | string;
@@ -284,12 +309,24 @@ export type GroupedOffer = {
   edge_score: number | null;
   projection_mean: number | null;
   projection: GroupedOfferProjection;
+  original_recommendation?: string | null;
+  original_confidence?: number | null;
+  calibration?: CalibrationBlock | null;
   market_vs_model?: MarketVsModelBlock;
   corroboration_summary?: CorroborationSummaryBlock;
   conviction?: CompactConvictionBlock;
   context_review?: ContextReviewBlock;
   hermes_edge_analysis?: HermesEdgeAnalysis | null;
   role_matchup_context?: RoleMatchupContextBlock;
+  cluster?: ClusterBlock;
+};
+
+export type ClusterBlock = {
+  family?: string;
+  cluster_key?: string;
+  cluster_primary?: boolean;
+  is_secondary?: boolean;
+  reason?: string | null;
 };
 
 export type AvailabilityBlock = {
@@ -394,6 +431,7 @@ export type GroupedMarket = {
   team: string | null;
   opponent: string | null;
   prop_type: string;
+  market_family?: string;
   market_label: string;
   game: {
     start_time: string | null;
@@ -424,6 +462,7 @@ export type GroupedMarket = {
   context_chips?: ContextChip[];
   game_context?: GameContextBlock;
   readiness?: ReadinessBlock;
+  cluster?: ClusterBlock;
   offers: GroupedOffer[];
 };
 
@@ -453,6 +492,8 @@ export type GroupedDashboardData = {
   matchups: MatchupSummary[];
   markets: GroupedMarket[];
   ready_edges?: GroupedMarket[];
+  all_ready_edges?: GroupedMarket[];
+  cluster_secondary_edges?: GroupedMarket[];
   top_edges: GroupedMarket[];
   edges_needing_review?: GroupedMarket[];
   top_passes: GroupedMarket[];
@@ -468,6 +509,14 @@ export type GroupedDashboardData = {
     low_confidence_matches: number;
     manual_override_matches?: number;
     ready_markets?: number;
+    all_ready_edges?: number;
+    cluster_primary_ready_edges?: number;
+    cluster_secondary_ready_edges?: number;
+    raw_play_markets?: number;
+    calibrated_play_markets?: number;
+    play_to_lean_markets?: number;
+    calibration_transitions?: Record<string, number>;
+    top_calibration_reasons?: Array<{ reason: string; count: number }>;
     limited_markets?: number;
     needs_review_markets?: number;
     unavailable_markets?: number;
@@ -556,6 +605,7 @@ export type EvidencePacket = {
   corroboration?: CorroborationBlock;
   data_quality?: DataQualityBlock;
   conviction?: ConvictionBlock;
+  calibration?: CalibrationBlock;
   hermes_edge_analysis?: HermesEdgeAnalysis | null;
   drivers: string[];
   risks: string[];
@@ -714,6 +764,21 @@ export type ModelQualityPerformance = {
   by_market_type: QualityMetric[];
   by_model_version: QualityMetric[];
   by_side: QualityMetric[];
+};
+
+export type ModelQualityGroupedPerformance = ModelQualityPerformance & {
+  raw_duplicate_summary?: QualityMetric;
+  grouped_count?: number;
+  raw_duplicate_count?: number;
+  duplicate_reduction?: number;
+  by_raw_recommendation?: QualityMetric[];
+  by_calibration_transition?: QualityMetric[];
+  by_market_family?: QualityMetric[];
+  by_calibrated_confidence_bucket?: QualityMetric[];
+  by_availability_source?: QualityMetric[];
+  by_context_status?: QualityMetric[];
+  by_cluster_primary?: QualityMetric[];
+  warnings?: string[];
 };
 
 export type ModelQualityConviction = {

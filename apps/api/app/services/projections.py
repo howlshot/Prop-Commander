@@ -8,6 +8,7 @@ from statistics import pstdev
 from typing import Any
 
 from ..db import connect
+from .calibration import calibrate_recommendation
 from .player_splits import player_logs, player_splits
 from .stat_math import FANTASY_SCORING_NOTE, is_noisy_stat, prop_type_to_stat_key, safe_float, stat_value
 
@@ -166,6 +167,72 @@ def _apply_context(
     return adjusted_confidence, next_label, next_side, next_reason, next_drivers, next_risks, next_missing, evidence
 
 
+def _apply_calibration(
+    *,
+    prop_type: str,
+    probability_more: float,
+    probability_less: float,
+    confidence: int,
+    label: str,
+    side: str,
+    quick_reason: str,
+    risks: list[str],
+    missing_data: list[str],
+    evidence: dict[str, Any],
+    model_version: str,
+) -> tuple[int, str, str, str, list[str], dict[str, Any]]:
+    calibration = calibrate_recommendation(
+        projection={
+            "recommendation": label,
+            "recommended_side": side,
+            "confidence": confidence,
+            "probability_more": probability_more,
+            "probability_less": probability_less,
+            "model_version": model_version,
+            "missing_data": missing_data,
+        },
+        prop_type=prop_type,
+        availability=evidence.get("availability"),
+        context_review=evidence.get("context_review"),
+        match=evidence.get("match_provenance"),
+        readiness=evidence.get("readiness"),
+        role_matchup_context=evidence.get("role_matchup_context"),
+        game_context=evidence.get("game_context"),
+        missing_data=missing_data,
+        model_version=model_version,
+    )
+    raw_model = {
+        "recommendation": label,
+        "side": side,
+        "confidence": confidence,
+        "probability_more": probability_more,
+        "probability_less": probability_less,
+    }
+    next_confidence = int(calibration.get("calibrated_confidence") or confidence)
+    next_label = str(calibration.get("calibrated_label") or label)
+    next_side = str(calibration.get("calibrated_side") or side)
+    next_reason = quick_reason
+    next_risks = [*risks]
+    if calibration.get("changed"):
+        next_reason = f"{quick_reason} Calibrated by confidence guardrails."
+    for reason in calibration.get("reasons") or []:
+        if reason not in next_risks:
+            next_risks.append(reason)
+    evidence = {
+        **evidence,
+        "raw_model": raw_model,
+        "calibrated_model": {
+            "recommendation": next_label,
+            "side": next_side,
+            "confidence": next_confidence,
+            "probability_more": probability_more,
+            "probability_less": probability_less,
+        },
+        "calibration": calibration,
+    }
+    return next_confidence, next_label, next_side, next_reason, next_risks, evidence
+
+
 def _recent_logs_for_player(player_id: int) -> list[dict[str, Any]]:
     return player_logs(player_id, limit=20)
 
@@ -286,6 +353,19 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         evidence,
         context,
     )
+    confidence, label, side, quick_reason, risks, evidence = _apply_calibration(
+        prop_type=prop_type,
+        probability_more=probability_more,
+        probability_less=probability_less,
+        confidence=confidence,
+        label=label,
+        side=side,
+        quick_reason=quick_reason,
+        risks=risks,
+        missing_data=missing_data,
+        evidence=evidence,
+        model_version=PLAYER_MODEL_VERSION,
+    )
     inputs_hash = hashlib.sha256(
         json.dumps(
             {
@@ -386,6 +466,19 @@ def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None, 
         missing,
         evidence,
         context,
+    )
+    confidence, label, side, quick_reason, risks, evidence = _apply_calibration(
+        prop_type=prop_type,
+        probability_more=prob_over,
+        probability_less=prob_under,
+        confidence=confidence,
+        label=label,
+        side=side,
+        quick_reason=quick_reason,
+        risks=risks,
+        missing_data=missing,
+        evidence=evidence,
+        model_version=FALLBACK_MODEL_VERSION,
     )
     return ProjectionResult(
         projected_mean=round(projected_mean, 3),
