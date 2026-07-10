@@ -26,6 +26,7 @@ from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
 from ..services.grading_audit import grading_coverage
+from ..services.evaluation_integrity import evaluation_integrity_status, rebuild_evaluation_samples
 from ..services.hermes_agent import hermes_status, run_hermes_context_review
 from ..services.hermes_edge_analysis import list_edge_analyses, run_edge_analysis
 from ..services.injuries import (
@@ -81,6 +82,7 @@ from ..services.scheduler import (
 from ..services.storage import retention_plan
 from ..services.team_context import team_context
 from ..services.team_repair import repair_current_board_teams
+from ..services.temporal import projection_cutoff
 from ..services.odds_providers import BovadaExperimentalProvider
 from ..services.watchlist import (
     archive_watchlist_item,
@@ -170,6 +172,11 @@ class ModelQualityActivateIn(BaseModel):
 class ProbabilityCalibrationRebuildIn(BaseModel):
     model_version: str = "player_history_v3"
     dry_run: bool = True
+
+
+class EvaluationSamplesRebuildIn(BaseModel):
+    dry_run: bool = True
+    sample_mode: str = "retrospective"
 
 
 class ConvictionEvaluationRunIn(BaseModel):
@@ -459,11 +466,11 @@ async def get_context_status() -> dict[str, Any]:
 
 
 @router.get("/context/matchup/{prop_snapshot_id}")
-async def get_matchup_context(prop_snapshot_id: int) -> dict[str, Any]:
+async def get_matchup_context(prop_snapshot_id: int, as_of: str | None = Query(None)) -> dict[str, Any]:
     detail = prop_detail(prop_snapshot_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="Prop not found.")
-    return matchup_context_for_prop(detail)
+    return matchup_context_for_prop(detail, as_of=as_of)
 
 
 @router.get("/hermes/status")
@@ -806,7 +813,8 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
         )
         prop_snapshot_id = int(cur.lastrowid)
         snapshot = dict(conn.execute("SELECT * FROM player_prop_snapshots WHERE id = ?", (prop_snapshot_id,)).fetchone())
-        context = prop_context(snapshot)
+        cutoff = projection_cutoff(snapshot)["feature_cutoff"]
+        context = prop_context(snapshot, as_of=cutoff)
         projection = project_prop(snapshot, context=context)
         shadow_v2 = project_prop_v2(snapshot, context=context)
         pcur = conn.execute(
@@ -819,9 +827,11 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
               empirical_probability_more, empirical_probability_less,
               calibrated_probability_more, calibrated_probability_less,
               probability_calibration_profile_id,
+              as_of_time, feature_cutoff_time, feature_set_version,
+              source_sync_run_id, context_snapshot_json,
               drivers_json, risks_json, missing_data_json, evidence_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 prop_snapshot_id,
@@ -846,6 +856,11 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
                 projection.calibrated_probability_more,
                 projection.calibrated_probability_less,
                 projection.probability_calibration_profile_id,
+                (projection.evidence.get("projection_provenance") or {}).get("as_of"),
+                (projection.evidence.get("projection_provenance") or {}).get("feature_cutoff"),
+                (projection.evidence.get("projection_provenance") or {}).get("feature_set_version"),
+                snapshot.get("sync_run_id"),
+                json_dumps(context),
                 json_dumps(projection.drivers),
                 json_dumps(projection.risks),
                 json_dumps(projection.missing_data),
@@ -988,13 +1003,13 @@ async def post_stats_refresh_recent(days: int = Query(45, ge=1, le=45)) -> dict[
 
 
 @router.get("/players/{player_id}/logs")
-async def get_player_logs(player_id: int, limit: int = Query(20, ge=1, le=80)) -> dict[str, Any]:
-    return {"player_id": player_id, "logs": player_logs(player_id, limit=limit)}
+async def get_player_logs(player_id: int, limit: int = Query(20, ge=1, le=80), as_of: str | None = Query(None)) -> dict[str, Any]:
+    return {"player_id": player_id, "as_of": as_of, "logs": player_logs(player_id, limit=limit, as_of=as_of)}
 
 
 @router.get("/players/{player_id}/splits")
-async def get_player_splits(player_id: int) -> dict[str, Any]:
-    return player_splits(player_id)
+async def get_player_splits(player_id: int, as_of: str | None = Query(None)) -> dict[str, Any]:
+    return player_splits(player_id, as_of=as_of)
 
 
 @router.post("/results/grade-final-games")
@@ -1180,8 +1195,8 @@ async def post_expire_injury_status(status_id: int) -> dict[str, Any]:
 
 
 @router.get("/context/teams/{team_id}")
-async def get_team_context(team_id: int) -> dict[str, Any]:
-    return team_context(team_id)
+async def get_team_context(team_id: int, as_of: str | None = Query(None)) -> dict[str, Any]:
+    return team_context(team_id, as_of=as_of)
 
 
 @router.get("/projections/audit")
@@ -1243,6 +1258,7 @@ async def get_model_quality_grouped_performance(
     min_count: int = Query(10, ge=1, le=500),
     date_from: str | None = Query(None),
     date_to: str | None = Query(None),
+    counterfactual: bool = Query(False),
 ) -> dict[str, Any]:
     return grouped_performance(
         {
@@ -1252,6 +1268,7 @@ async def get_model_quality_grouped_performance(
             "min_count": min_count,
             "date_from": date_from,
             "date_to": date_to,
+            "counterfactual": counterfactual,
         }
     )
 
@@ -1278,6 +1295,21 @@ async def get_model_quality_projection_diagnostics(
 @router.get("/model-quality/probability-calibration")
 async def get_probability_calibration(model_version: str | None = Query(None)) -> dict[str, Any]:
     return probability_calibration_status(model_version=model_version)
+
+
+@router.get("/model-quality/evaluation-integrity")
+async def get_model_quality_evaluation_integrity() -> dict[str, Any]:
+    return evaluation_integrity_status()
+
+
+@router.post("/model-quality/evaluation-integrity/rebuild")
+async def post_model_quality_evaluation_integrity_rebuild(
+    payload: EvaluationSamplesRebuildIn | None = None,
+) -> dict[str, Any]:
+    payload = payload or EvaluationSamplesRebuildIn()
+    if payload.sample_mode not in {"retrospective", "prospective"}:
+        raise HTTPException(status_code=422, detail="sample_mode must be retrospective or prospective")
+    return rebuild_evaluation_samples(dry_run=payload.dry_run, sample_mode=payload.sample_mode)
 
 
 @router.post("/model-quality/probability-calibration/rebuild")

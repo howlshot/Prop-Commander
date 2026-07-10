@@ -8,19 +8,20 @@ from ..db import connect, json_dumps, rows_to_dicts
 from .calibration import cluster_family, market_family
 
 
-MIN_PROFILE_SAMPLES = 40
-MIN_PROFILE_GAME_DATES = 8
-PRIOR_WEIGHT = 5.0
+MIN_OVERALL_PROFILE_SAMPLES = 200
+MIN_NARROW_PROFILE_SAMPLES = 120
+MIN_PROFILE_GAME_DATES = 20
+MAX_FAMILY_BRIER_REGRESSION = 0.02
 
 
 def _selected_probability(row: dict[str, Any]) -> float | None:
     side = str(row.get("side") or "").upper()
     if side == "MORE":
-        value = row.get("raw_probability_more")
+        value = row.get("empirical_probability_more")
         if value is None:
             value = row.get("probability_more")
     elif side == "LESS":
-        value = row.get("raw_probability_less")
+        value = row.get("empirical_probability_less")
         if value is None:
             value = row.get("probability_less")
     else:
@@ -51,6 +52,8 @@ def _training_rows(model_version: str) -> list[dict[str, Any]]:
                   pp.probability_less,
                   pp.raw_probability_more,
                   pp.raw_probability_less,
+                  pp.empirical_probability_more,
+                  pp.empirical_probability_less,
                   r.label,
                   r.side,
                   gr.hit
@@ -90,13 +93,12 @@ def _training_rows(model_version: str) -> list[dict[str, Any]]:
 def fit_isotonic(samples: list[tuple[float, int]]) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = []
     for probability, hit in sorted(samples, key=lambda item: item[0]):
-        target = (float(hit) + PRIOR_WEIGHT * float(probability)) / (PRIOR_WEIGHT + 1.0)
         blocks.append(
             {
                 "x_min": float(probability),
                 "x_max": float(probability),
                 "weight": 1.0,
-                "target_sum": target,
+                "target_sum": float(hit),
                 "count": 1,
             }
         )
@@ -164,7 +166,7 @@ def _walk_forward_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
         training = [row for row in rows if str(row.get("game_date") or "") < game_date]
         testing = [row for row in rows if str(row.get("game_date") or "") == game_date]
         training_dates = {str(row.get("game_date")) for row in training if row.get("game_date")}
-        if len(training) < MIN_PROFILE_SAMPLES or len(training_dates) < MIN_PROFILE_GAME_DATES:
+        if len(training) < MIN_NARROW_PROFILE_SAMPLES or len(training_dates) < MIN_PROFILE_GAME_DATES:
             continue
         knots = fit_isotonic([(float(row["probability"]), int(row["hit"])) for row in training])
         for row in testing:
@@ -190,12 +192,35 @@ def _walk_forward_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def rebuild_probability_calibration(model_version: str = "player_history_v3", dry_run: bool = False) -> dict[str, Any]:
     rows = _training_rows(model_version)
+    family_walk_forward = {
+        key: _walk_forward_metrics(selected)
+        for key, selected in _scope_rows(rows).items()
+        if key.startswith("family:") and ":side:" not in key
+    }
+    family_regressions = {
+        key: round(float(metric["calibrated_brier"]) - float(metric["raw_brier"]), 6)
+        for key, metric in family_walk_forward.items()
+        if metric.get("raw_brier") is not None and metric.get("calibrated_brier") is not None
+    }
+    family_guard_passed = all(value <= MAX_FAMILY_BRIER_REGRESSION for value in family_regressions.values())
     profiles: list[dict[str, Any]] = []
     for scope_key, selected in sorted(_scope_rows(rows).items()):
         game_dates = sorted({str(row.get("game_date")) for row in selected if row.get("game_date")})
         samples = [(float(row["probability"]), int(row["hit"])) for row in selected]
         knots = fit_isotonic(samples)
-        active = len(samples) >= MIN_PROFILE_SAMPLES and len(game_dates) >= MIN_PROFILE_GAME_DATES
+        walk_forward = _walk_forward_metrics(selected)
+        minimum_samples = MIN_OVERALL_PROFILE_SAMPLES if scope_key == "overall" else MIN_NARROW_PROFILE_SAMPLES
+        walk_forward_improves = (
+            walk_forward.get("raw_brier") is not None
+            and walk_forward.get("calibrated_brier") is not None
+            and float(walk_forward["calibrated_brier"]) < float(walk_forward["raw_brier"])
+        )
+        active = (
+            len(samples) >= minimum_samples
+            and len(game_dates) >= MIN_PROFILE_GAME_DATES
+            and walk_forward_improves
+            and family_guard_passed
+        )
         raw_brier = sum((probability - hit) ** 2 for probability, hit in samples) / len(samples) if samples else None
         calibrated_brier = (
             sum((apply_isotonic(probability, knots) - hit) ** 2 for probability, hit in samples) / len(samples)
@@ -216,8 +241,11 @@ def rebuild_probability_calibration(model_version: str = "player_history_v3", dr
                 "summary": {
                     "raw_brier": round(raw_brier, 6) if raw_brier is not None else None,
                     "calibrated_brier_in_sample": round(calibrated_brier, 6) if calibrated_brier is not None else None,
-                    "activation_min_samples": MIN_PROFILE_SAMPLES,
+                    "activation_min_samples": minimum_samples,
                     "activation_min_game_dates": MIN_PROFILE_GAME_DATES,
+                    "walk_forward": walk_forward,
+                    "family_guard_passed": family_guard_passed,
+                    "family_regressions": family_regressions,
                 },
             }
         )
@@ -253,14 +281,20 @@ def rebuild_probability_calibration(model_version: str = "player_history_v3", dr
         "profiles": profiles,
         "active_profiles": sum(1 for profile in profiles if profile["active"]),
         "walk_forward": _walk_forward_metrics(rows),
-        "warnings": ["In-sample Brier score is diagnostic only; use walk-forward model comparison for evaluation."],
+        "family_walk_forward": family_walk_forward,
+        "family_guard_passed": family_guard_passed,
+        "warnings": ["Profiles remain shadow-only unless walk-forward Brier improves and family regression guards pass."],
     }
 
 
-def _profile_candidates(model_version: str, prop_type: str, side: str) -> list[dict[str, Any]]:
+def _profile_candidates(model_version: str, prop_type: str, side: str, as_of: str | None = None) -> list[dict[str, Any]]:
     family = market_family(prop_type)
     keys = [f"family:{family}:side:{side}", f"family:{family}", f"side:{side}", "overall"]
     placeholders = ",".join("?" for _ in keys)
+    cutoff_clause = "AND (trained_through IS NULL OR trained_through < ?)" if as_of else ""
+    params: list[Any] = [model_version, *keys]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         rows = rows_to_dicts(
             conn.execute(
@@ -268,17 +302,18 @@ def _profile_candidates(model_version: str, prop_type: str, side: str) -> list[d
                 SELECT *
                 FROM probability_calibration_profiles
                 WHERE model_version = ? AND active = 1 AND scope_key IN ({placeholders})
+                  {cutoff_clause}
                 ORDER BY id DESC
                 """,
-                [model_version, *keys],
+                params,
             ).fetchall()
         )
     latest = {str(row["scope_key"]): row for row in rows}
     return [latest[key] for key in keys if key in latest]
 
 
-def calibrated_probability(model_version: str, prop_type: str, side: str, probability: float) -> dict[str, Any]:
-    profiles = _profile_candidates(model_version, prop_type, side)
+def calibrated_probability(model_version: str, prop_type: str, side: str, probability: float, as_of: str | None = None) -> dict[str, Any]:
+    profiles = _profile_candidates(model_version, prop_type, side, as_of=as_of)
     if not profiles:
         return {
             "probability": probability,
@@ -349,10 +384,21 @@ def model_comparison() -> dict[str, Any]:
         rows = rows_to_dicts(
             conn.execute(
                 """
+                WITH latest_shadow AS (
+                  SELECT MAX(id) AS id, prop_snapshot_id, model_version
+                  FROM shadow_projection_snapshots
+                  GROUP BY prop_snapshot_id, model_version
+                ),
+                latest_active AS (
+                  SELECT MAX(id) AS id, prop_snapshot_id, model_version
+                  FROM prop_projections
+                  GROUP BY prop_snapshot_id, model_version
+                )
                 SELECT 'shadow' AS projection_kind, sp.model_version, sp.prop_snapshot_id,
                   sp.projected_mean, sp.probability_more, sp.probability_less, sp.side,
                   pps.line_value, o.actual_value
-                FROM shadow_projection_snapshots sp
+                FROM latest_shadow ls
+                JOIN shadow_projection_snapshots sp ON sp.id = ls.id
                 JOIN player_prop_snapshots pps ON pps.id = sp.prop_snapshot_id
                 JOIN outcomes o ON o.prop_snapshot_id = sp.prop_snapshot_id
                 WHERE o.actual_value IS NOT NULL
@@ -360,7 +406,8 @@ def model_comparison() -> dict[str, Any]:
                 SELECT 'active' AS projection_kind, pp.model_version, pp.prop_snapshot_id,
                   pp.projected_mean, pp.probability_more, pp.probability_less, r.side,
                   pps.line_value, o.actual_value
-                FROM prop_projections pp
+                FROM latest_active la
+                JOIN prop_projections pp ON pp.id = la.id
                 JOIN recommendations r ON r.projection_id = pp.id
                 JOIN player_prop_snapshots pps ON pps.id = pp.prop_snapshot_id
                 JOIN outcomes o ON o.prop_snapshot_id = pp.prop_snapshot_id

@@ -52,25 +52,31 @@ def _db_cache_key() -> str:
 
 
 @lru_cache(maxsize=2048)
-def _logs_for_player_cached(db_key: str, player_id: int, limit: int = 20) -> tuple[tuple[tuple[str, Any], ...], ...]:
+def _logs_for_player_cached(db_key: str, player_id: int, limit: int = 20, as_of: str | None = None) -> tuple[tuple[tuple[str, Any], ...], ...]:
+    cutoff_clause = "AND game_date < ?" if as_of else ""
+    params: list[Any] = [player_id]
+    if as_of:
+        params.append(str(as_of)[:10])
+    params.append(limit)
     with connect() as conn:
         rows = rows_to_dicts(
             conn.execute(
-                """
+                f"""
                 SELECT *
                 FROM player_game_logs
                 WHERE player_id = ?
+                  {cutoff_clause}
                 ORDER BY game_date DESC, id DESC
                 LIMIT ?
                 """,
-                (player_id, limit),
+                params,
             ).fetchall()
         )
     return tuple(tuple(row.items()) for row in rows)
 
 
-def _logs_for_player(player_id: int, limit: int = 20) -> list[dict[str, Any]]:
-    return [dict(row) for row in _logs_for_player_cached(_db_cache_key(), player_id, limit)]
+def _logs_for_player(player_id: int, limit: int = 20, as_of: str | None = None) -> list[dict[str, Any]]:
+    return [dict(row) for row in _logs_for_player_cached(_db_cache_key(), player_id, limit, as_of)]
 
 
 def _rate_summary(logs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -110,8 +116,8 @@ def _player_position(player_id: int) -> dict[str, str | None]:
 
 
 @lru_cache(maxsize=4096)
-def _classify_player_role_cached(db_key: str, player_id: int) -> tuple[tuple[str, Any], ...]:
-    logs = _logs_for_player(player_id)
+def _classify_player_role_cached(db_key: str, player_id: int, as_of: str | None = None) -> tuple[tuple[str, Any], ...]:
+    logs = _logs_for_player(player_id, as_of=as_of)
     rates = _rate_summary(logs)
     position = _player_position(player_id)
     warnings: list[str] = []
@@ -174,8 +180,8 @@ def _classify_player_role_cached(db_key: str, player_id: int) -> tuple[tuple[str
     return tuple(result.items())
 
 
-def classify_player_role(player_id: int) -> dict[str, Any]:
-    return dict(_classify_player_role_cached(_db_cache_key(), player_id))
+def classify_player_role(player_id: int, as_of: str | None = None) -> dict[str, Any]:
+    return dict(_classify_player_role_cached(_db_cache_key(), player_id, as_of))
 
 
 def clear_matchup_context_cache() -> None:
@@ -196,26 +202,31 @@ def _team_by_name(name: str | None) -> dict[str, Any] | None:
     return row_to_dict(row)
 
 
-def _latest_player_team_name(player_id: int) -> str | None:
+def _latest_player_team_name(player_id: int, as_of: str | None = None) -> str | None:
+    cutoff_clause = "AND pgl.game_date < ?" if as_of else ""
+    params: list[Any] = [player_id]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         row = conn.execute(
-            """
+            f"""
             SELECT t.name AS team_name
             FROM player_game_logs pgl
             LEFT JOIN teams t ON t.id = pgl.team_id
             WHERE pgl.player_id = ?
+              {cutoff_clause}
             ORDER BY pgl.game_date DESC, pgl.id DESC
             LIMIT 1
             """,
-            (player_id,),
+            params,
         ).fetchone()
     return (row_to_dict(row) or {}).get("team_name")
 
 
-def _opponent_from_detail(detail: dict[str, Any], player_id: int) -> dict[str, Any] | None:
+def _opponent_from_detail(detail: dict[str, Any], player_id: int, as_of: str | None = None) -> dict[str, Any] | None:
     home = str(detail.get("home_team") or "")
     away = str(detail.get("away_team") or "")
-    player_team = _latest_player_team_name(player_id) or team_assignment_provenance(int(detail.get("player_id") or player_id)).get("team_name")
+    player_team = _latest_player_team_name(player_id, as_of=as_of) or team_assignment_provenance(int(detail.get("player_id") or player_id)).get("team_name")
     opponent_name = None
     if player_team and home and normalize_name(player_team) == normalize_name(home):
         opponent_name = away
@@ -227,18 +238,23 @@ def _opponent_from_detail(detail: dict[str, Any], player_id: int) -> dict[str, A
 
 
 @lru_cache(maxsize=2048)
-def _logs_allowed_by_team_cached(db_key: str, team_id: int, limit_games: int | None = None) -> tuple[tuple[tuple[str, Any], ...], ...]:
+def _logs_allowed_by_team_cached(db_key: str, team_id: int, limit_games: int | None = None, as_of: str | None = None) -> tuple[tuple[tuple[str, Any], ...], ...]:
+    cutoff_clause = "AND pgl.game_date < ?" if as_of else ""
+    params: list[Any] = [team_id]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         rows = rows_to_dicts(
             conn.execute(
-                """
+                f"""
                 SELECT pgl.*, p.name AS player_name
                 FROM player_game_logs pgl
                 JOIN players p ON p.id = pgl.player_id
                 WHERE pgl.opponent_team_id = ?
+                  {cutoff_clause}
                 ORDER BY pgl.game_date DESC, pgl.id DESC
                 """,
-                (team_id,),
+                params,
             ).fetchall()
         )
     if not limit_games:
@@ -255,44 +271,43 @@ def _logs_allowed_by_team_cached(db_key: str, team_id: int, limit_games: int | N
     return tuple(tuple(row.items()) for row in rows if row.get("game_id") in allowed_games)
 
 
-def _role_filtered_values(team_id: int, role: str, stat_key: str, limit_games: int | None = None) -> list[float]:
-    return list(_role_filtered_values_cached(_db_cache_key(), team_id, role, stat_key, limit_games))
+def _role_filtered_values(team_id: int, role: str, stat_key: str, limit_games: int | None = None, as_of: str | None = None) -> list[float]:
+    return list(_role_filtered_values_cached(_db_cache_key(), team_id, role, stat_key, limit_games, as_of))
 
 
 @lru_cache(maxsize=4096)
-def _role_filtered_values_cached(db_key: str, team_id: int, role: str, stat_key: str, limit_games: int | None = None) -> tuple[float, ...]:
+def _role_filtered_values_cached(db_key: str, team_id: int, role: str, stat_key: str, limit_games: int | None = None, as_of: str | None = None) -> tuple[float, ...]:
     values: list[float] = []
     role_cache: dict[int, str] = {}
-    for raw in _logs_allowed_by_team_cached(db_key, team_id, limit_games=limit_games):
+    for raw in _logs_allowed_by_team_cached(db_key, team_id, limit_games=limit_games, as_of=as_of):
         row = dict(raw)
         pid = int(row["player_id"])
         if pid not in role_cache:
-            role_cache[pid] = classify_player_role(pid)["role"]
+            role_cache[pid] = classify_player_role(pid, as_of=as_of)["role"]
         if role_cache[pid] == role:
             values.append(float(stat_value(row, stat_key)))
     return tuple(values)
 
 
-def _league_distribution(role: str, stat_key: str) -> list[dict[str, Any]]:
+def _league_distribution(role: str, stat_key: str, as_of: str | None = None) -> list[dict[str, Any]]:
     with connect() as conn:
         teams = rows_to_dicts(conn.execute("SELECT id, name, abbreviation FROM teams WHERE sport = 'WNBA' OR sport IS NULL").fetchall())
     rows: list[dict[str, Any]] = []
     for team in teams:
-        values = _role_filtered_values(int(team["id"]), role, stat_key)
+        values = _role_filtered_values(int(team["id"]), role, stat_key, as_of=as_of)
         if len(values) >= 3:
             rows.append({"team_id": team["id"], "team": team["name"], "average": round(mean(values), 3), "sample_size": len(values)})
     rows.sort(key=lambda row: row["average"], reverse=True)
     return rows
 
 
-def _rank_block(team_id: int, role: str, stat_key: str) -> dict[str, Any]:
-    distribution = _league_distribution(role, stat_key)
+def _rank_block(team_id: int, role: str, stat_key: str, as_of: str | None = None) -> dict[str, Any]:
+    distribution = _league_distribution(role, stat_key, as_of=as_of)
     if len(distribution) < 4:
         return {"rank_high_allowed": None, "percentile_high_allowed": None, "teams_ranked": len(distribution)}
     for idx, row in enumerate(distribution, start=1):
         if int(row["team_id"]) == team_id:
-            percentile = 100 * (len(distribution) - idx) / max(1, len(distribution) - 1)
-            high_allowed_percentile = round(100 - percentile, 1)
+            high_allowed_percentile = round(100 * (len(distribution) - idx) / max(1, len(distribution) - 1), 1)
             return {
                 "rank_high_allowed": idx,
                 "percentile_high_allowed": high_allowed_percentile,
@@ -301,11 +316,11 @@ def _rank_block(team_id: int, role: str, stat_key: str) -> dict[str, Any]:
     return {"rank_high_allowed": None, "percentile_high_allowed": None, "teams_ranked": len(distribution)}
 
 
-def matchup_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None) -> dict[str, Any]:
+def matchup_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None, as_of: str | None = None) -> dict[str, Any]:
     player_id = int(stats_player_id or detail.get("player_id") or 0)
     stat_key = prop_type_to_stat_key(str(detail.get("prop_type") or ""))
     stat_label = STAT_FAMILY_LABELS.get(stat_key, stat_key.replace("_", " "))
-    role = classify_player_role(player_id) if player_id else {
+    role = classify_player_role(player_id, as_of=as_of) if player_id else {
         "role": "low_usage_role_player",
         "label": ROLE_LABELS["low_usage_role_player"],
         "sample_size": 0,
@@ -313,7 +328,7 @@ def matchup_context_for_prop(detail: dict[str, Any], stats_player_id: int | None
         "reasons": [],
         "warnings": ["Player role unavailable because player could not be matched."],
     }
-    opponent = _opponent_from_detail(detail, player_id) if player_id else None
+    opponent = _opponent_from_detail(detail, player_id, as_of=as_of) if player_id else None
     warnings = list(role.get("warnings") or [])
     if not opponent:
         return {
@@ -331,10 +346,10 @@ def matchup_context_for_prop(detail: dict[str, Any], stats_player_id: int | None
         }
 
     opponent_id = int(opponent["id"])
-    season_values = _role_filtered_values(opponent_id, str(role["role"]), stat_key)
-    last10_values = _role_filtered_values(opponent_id, str(role["role"]), stat_key, limit_games=10)
-    last5_values = _role_filtered_values(opponent_id, str(role["role"]), stat_key, limit_games=5)
-    rank = _rank_block(opponent_id, str(role["role"]), stat_key)
+    season_values = _role_filtered_values(opponent_id, str(role["role"]), stat_key, as_of=as_of)
+    last10_values = _role_filtered_values(opponent_id, str(role["role"]), stat_key, limit_games=10, as_of=as_of)
+    last5_values = _role_filtered_values(opponent_id, str(role["role"]), stat_key, limit_games=5, as_of=as_of)
+    rank = _rank_block(opponent_id, str(role["role"]), stat_key, as_of=as_of)
     allowance = {
         "season_avg": _avg(season_values),
         "last_10_avg": _avg(last10_values),

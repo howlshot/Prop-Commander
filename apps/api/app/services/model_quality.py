@@ -590,30 +590,43 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
             if next_row.get("calibration_original_confidence") is not None
             else next_row.get("confidence")
         )
-        dynamic_calibration = calibrate_recommendation(
-            projection={
-                "raw_recommendation": raw_label,
-                "raw_side": payload.get("original_side") or next_row.get("side") or "NONE",
-                "raw_confidence": raw_confidence,
-                "recommendation": next_row.get("label") or "PASS",
-                "recommended_side": next_row.get("side") or "NONE",
-                "confidence": next_row.get("confidence"),
-                "probability_more": next_row.get("probability_more") if next_row.get("probability_more") is not None else next_row.get("prob_over"),
-                "probability_less": next_row.get("probability_less") if next_row.get("probability_less") is not None else next_row.get("prob_under"),
-                "model_version": next_row.get("model_version"),
-                "missing_data": [],
-            },
-            prop_type=next_row.get("prop_type"),
-            availability={
-                "player_status": next_row.get("availability_status") or "unknown",
-                "source": next_row.get("availability_source") or "missing",
-                "freshness_status": next_row.get("availability_freshness") or "missing",
-            },
-            match={"matched": True, "logs_sample_size": 10},
-            role_matchup_context={"rating": "unknown"},
-            game_context={},
-            model_version=next_row.get("model_version"),
-        )
+        if filters.get("counterfactual"):
+            dynamic_calibration = calibrate_recommendation(
+                projection={
+                    "raw_recommendation": raw_label,
+                    "raw_side": payload.get("original_side") or next_row.get("side") or "NONE",
+                    "raw_confidence": raw_confidence,
+                    "recommendation": next_row.get("label") or "PASS",
+                    "recommended_side": next_row.get("side") or "NONE",
+                    "confidence": next_row.get("confidence"),
+                    "probability_more": next_row.get("probability_more") if next_row.get("probability_more") is not None else next_row.get("prob_over"),
+                    "probability_less": next_row.get("probability_less") if next_row.get("probability_less") is not None else next_row.get("prob_under"),
+                    "model_version": next_row.get("model_version"),
+                    "missing_data": [],
+                },
+                prop_type=next_row.get("prop_type"),
+                availability={
+                    "player_status": next_row.get("availability_status") or "unknown",
+                    "source": next_row.get("availability_source") or "missing",
+                    "freshness_status": next_row.get("availability_freshness") or "missing",
+                },
+                match={"matched": True, "logs_sample_size": 10},
+                role_matchup_context={"rating": "unknown"},
+                game_context={},
+                model_version=next_row.get("model_version"),
+            )
+        else:
+            dynamic_calibration = {
+                "original_label": raw_label,
+                "original_side": payload.get("original_side") or next_row.get("side") or "NONE",
+                "original_confidence": raw_confidence,
+                "calibrated_label": payload.get("calibrated_label") or next_row.get("calibrated_label") or next_row.get("label") or "PASS",
+                "calibrated_side": payload.get("calibrated_side") or next_row.get("side") or "NONE",
+                "calibrated_confidence": payload.get("calibrated_confidence") if payload.get("calibrated_confidence") is not None else next_row.get("calibrated_confidence") if next_row.get("calibrated_confidence") is not None else next_row.get("confidence"),
+                "market_family": payload.get("market_family") or market_family(next_row.get("prop_type")),
+                "reasons": payload.get("reasons") or [],
+                "caps": payload.get("caps") or [],
+            }
         next_row["dynamic_calibration"] = dynamic_calibration
         next_row["effective_label"] = dynamic_calibration.get("calibrated_label") or next_row.get("label")
         next_row["raw_label"] = dynamic_calibration.get("original_label") or raw_label
@@ -672,6 +685,7 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         "duplicate_reduction": len(raw_rows) - len(rows),
         "game_date_count": len(game_dates),
         "game_dates": game_dates,
+        "evaluation_mode": "counterfactual_current_rules" if filters.get("counterfactual") else "stored_at_prediction_time",
         "by_recommendation": _segment(calibrated_rows, "effective_label", min_count=min_count),
         "by_raw_recommendation": _segment(calibrated_rows, "raw_label", min_count=min_count),
         "by_calibration_transition": _segment(calibrated_rows, "calibration_transition", min_count=min_count),

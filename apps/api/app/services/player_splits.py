@@ -32,18 +32,24 @@ def _player_id_with_logs(player_id: int) -> int:
         return int(row["id"]) if row else player_id
 
 
-def player_logs(player_id: int, limit: int = 20) -> list[dict[str, Any]]:
+def player_logs(player_id: int, limit: int = 20, as_of: str | None = None) -> list[dict[str, Any]]:
     resolved_player_id = _player_id_with_logs(player_id)
+    cutoff_clause = "AND game_date < ?" if as_of else ""
+    params: list[Any] = [resolved_player_id]
+    if as_of:
+        params.append(str(as_of)[:10])
+    params.append(limit)
     with connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT *
             FROM player_game_logs
             WHERE player_id = ?
+              {cutoff_clause}
             ORDER BY game_date DESC, id DESC
             LIMIT ?
             """,
-            (resolved_player_id, limit),
+            params,
         ).fetchall()
     logs = rows_to_dicts(rows)
     for log in logs:
@@ -85,8 +91,8 @@ def _split(logs: list[dict[str, Any]], key: str) -> dict[str, Any]:
     }
 
 
-def player_splits(player_id: int) -> dict[str, Any]:
-    logs = player_logs(player_id, limit=80)
+def player_splits(player_id: int, as_of: str | None = None) -> dict[str, Any]:
+    logs = player_logs(player_id, limit=80, as_of=as_of)
     season = logs
     last3 = logs[:3]
     last5 = logs[:5]
@@ -105,6 +111,7 @@ def player_splits(player_id: int) -> dict[str, Any]:
 
     return {
         "player_id": player_id,
+        "as_of": as_of,
         "resolved_player_id": logs[0].get("player_id") if logs else player_id,
         "games": len(logs),
         "minutes": {

@@ -680,7 +680,7 @@ curl http://127.0.0.1:8000/api/model-quality/probability-coverage
 
 `player_history_v3` keeps the v2 component means, adds position-aware role classification, bounded minutes-regime detection, and a smoothed empirical probability stage. Probability evidence is stored as analytical, empirical-hybrid, and final calibrated values so Model Quality can compare each stage.
 
-Calibration profiles use grouped cluster-primary outcomes and monotonic isotonic knots. Profiles remain shadow-only until they have at least 40 outcomes across eight game dates. Rebuilding profiles is local and does not call an odds or stats provider:
+Calibration profiles use grouped cluster-primary outcomes and monotonic isotonic knots. Overall profiles require 200 outcomes across 20 game dates; narrower profiles require 120 outcomes across 20 dates. A profile activates only when walk-forward Brier improves and family regression guards pass. Rebuilding profiles is local and does not call an odds or stats provider:
 
 ```bash
 curl http://127.0.0.1:8000/api/model-quality/probability-calibration
@@ -691,6 +691,14 @@ curl http://127.0.0.1:8000/api/model-quality/model-comparison
 ```
 
 New v3 projections also store an isolated v2 shadow projection for the same prop input. Shadow rows never affect board recommendations or readiness.
+
+### v0.8.9.1 Evaluation Integrity
+
+New projections freeze an `as_of` cutoff and immutable context so later ESPN results cannot enter historical features. Grading requires the linked ESPN game to be final, matchup rankings use the correct most-allowed direction, and stored historical recommendations are reported separately from counterfactual current-rule recalibration.
+
+- `GET /api/model-quality/evaluation-integrity` reports provenance and prospective/retrospective T-60 coverage.
+- `POST /api/model-quality/evaluation-integrity/rebuild` defaults to a dry-run retrospective candidate audit.
+- Player logs, splits, team context, and matchup context accept an optional `as_of` query parameter.
 
 ### CLV Readiness
 

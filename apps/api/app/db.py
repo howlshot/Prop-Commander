@@ -203,6 +203,11 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "calibrated_probability_more REAL",
         "calibrated_probability_less REAL",
         "probability_calibration_profile_id INTEGER",
+        "as_of_time TEXT",
+        "feature_cutoff_time TEXT",
+        "feature_set_version TEXT",
+        "source_sync_run_id INTEGER",
+        "context_snapshot_json TEXT NOT NULL DEFAULT '{}'",
     ):
         _add_column(conn, "prop_projections", definition)
 
@@ -652,6 +657,33 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           evidence_json TEXT NOT NULL DEFAULT '{}',
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
           FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+        );
+
+        CREATE TABLE IF NOT EXISTS model_evaluation_samples (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          policy TEXT NOT NULL DEFAULT 't60',
+          sample_mode TEXT NOT NULL,
+          game_id INTEGER NOT NULL,
+          player_id INTEGER NOT NULL,
+          prop_type TEXT NOT NULL,
+          model_version TEXT NOT NULL,
+          prop_snapshot_id INTEGER NOT NULL,
+          projection_id INTEGER,
+          recommendation_id INTEGER,
+          game_date TEXT,
+          target_time TEXT NOT NULL,
+          decision_time TEXT NOT NULL,
+          as_of_time TEXT NOT NULL,
+          distance_seconds INTEGER NOT NULL,
+          selection_method TEXT NOT NULL,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          UNIQUE(policy, sample_mode, game_id, player_id, prop_type, model_version),
+          FOREIGN KEY(game_id) REFERENCES games(id),
+          FOREIGN KEY(player_id) REFERENCES players(id),
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
+          FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
         );
 
         CREATE TABLE IF NOT EXISTS context_refresh_runs (
@@ -1572,6 +1604,36 @@ CREATE TABLE IF NOT EXISTS shadow_projection_snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_shadow_projection_snapshots_prop
   ON shadow_projection_snapshots(prop_snapshot_id, model_version, created_at);
+
+CREATE TABLE IF NOT EXISTS model_evaluation_samples (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  policy TEXT NOT NULL DEFAULT 't60',
+  sample_mode TEXT NOT NULL,
+  game_id INTEGER NOT NULL,
+  player_id INTEGER NOT NULL,
+  prop_type TEXT NOT NULL,
+  model_version TEXT NOT NULL,
+  prop_snapshot_id INTEGER NOT NULL,
+  projection_id INTEGER,
+  recommendation_id INTEGER,
+  game_date TEXT,
+  target_time TEXT NOT NULL,
+  decision_time TEXT NOT NULL,
+  as_of_time TEXT NOT NULL,
+  distance_seconds INTEGER NOT NULL,
+  selection_method TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(policy, sample_mode, game_id, player_id, prop_type, model_version),
+  FOREIGN KEY(game_id) REFERENCES games(id),
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
+  FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_evaluation_samples_game
+  ON model_evaluation_samples(game_id, policy, sample_mode);
 
 CREATE TABLE IF NOT EXISTS player_game_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

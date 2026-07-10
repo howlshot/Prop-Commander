@@ -554,8 +554,8 @@ def _apply_calibration(
     return next_confidence, next_label, next_side, next_reason, next_risks, evidence
 
 
-def _recent_logs_for_player(player_id: int) -> list[dict[str, Any]]:
-    return player_logs(player_id, limit=20)
+def _recent_logs_for_player(player_id: int, as_of: str | None = None) -> list[dict[str, Any]]:
+    return player_logs(player_id, limit=20, as_of=as_of)
 
 
 def _project_with_history(
@@ -566,14 +566,16 @@ def _project_with_history(
     if not snapshot.get("player_id"):
         return None
     player_id = int(snapshot["player_id"])
-    logs = _recent_logs_for_player(player_id)
+    provenance = (context or {}).get("projection_provenance") or {}
+    as_of = provenance.get("feature_cutoff") or provenance.get("as_of")
+    logs = _recent_logs_for_player(player_id, as_of=as_of)
     if not logs:
         return None
 
     prop_type = snapshot["prop_type"]
     stat_key = prop_type_to_stat_key(prop_type)
     line = float(snapshot["line_value"])
-    splits = player_splits(player_id)
+    splits = player_splits(player_id, as_of=as_of)
     stat_splits = splits["stats"].get(stat_key)
     if not stat_splits and stat_key not in COMBO_COMPONENTS and stat_key != "fantasy_points":
         return None
@@ -653,7 +655,7 @@ def _project_with_history(
     selected_side = "MORE" if empirical_probability_more >= empirical_probability_less else "LESS"
     selected_probability = empirical_probability_more if selected_side == "MORE" else empirical_probability_less
     profile = (
-        calibrated_probability(model_version, prop_type, selected_side, selected_probability)
+        calibrated_probability(model_version, prop_type, selected_side, selected_probability, as_of=as_of)
         if model_version == PLAYER_MODEL_VERSION
         else {
             "probability": selected_probability,
@@ -715,6 +717,7 @@ def _project_with_history(
 
     evidence = {
         "model_version": model_version,
+        "projection_provenance": provenance,
         "minutes": {
             "projected": round(projected_minutes, 3),
             "season_avg": minutes.get("season_avg"),

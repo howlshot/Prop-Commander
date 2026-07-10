@@ -18,8 +18,12 @@ def _average(values: list[float]) -> float | None:
     return round(mean(values), 3) if values else None
 
 
-def _team_game_totals(team_id: int, allowed: bool = False) -> list[dict[str, Any]]:
+def _team_game_totals(team_id: int, allowed: bool = False, as_of: str | None = None) -> list[dict[str, Any]]:
     team_column = "opponent_team_id" if allowed else "team_id"
+    cutoff_clause = "AND game_date < ?" if as_of else ""
+    params: list[Any] = [team_id]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         rows = rows_to_dicts(
             conn.execute(
@@ -39,11 +43,12 @@ def _team_game_totals(team_id: int, allowed: bool = False) -> list[dict[str, Any
                   SUM(offensive_rebounds) AS offensive_rebounds
                 FROM player_game_logs
                 WHERE {team_column} = ?
+                  {cutoff_clause}
                 GROUP BY game_id
                 ORDER BY MAX(game_date) DESC, game_id DESC
                 LIMIT 20
                 """,
-                (team_id,),
+                params,
             ).fetchall()
         )
     for row in rows:
@@ -51,9 +56,9 @@ def _team_game_totals(team_id: int, allowed: bool = False) -> list[dict[str, Any
     return rows
 
 
-def team_context(team_id: int) -> dict[str, Any]:
-    own = _team_game_totals(team_id, allowed=False)
-    allowed = _team_game_totals(team_id, allowed=True)
+def team_context(team_id: int, as_of: str | None = None) -> dict[str, Any]:
+    own = _team_game_totals(team_id, allowed=False, as_of=as_of)
+    allowed = _team_game_totals(team_id, allowed=True, as_of=as_of)
     with connect() as conn:
         team = row_to_dict(conn.execute("SELECT * FROM teams WHERE id = ?", (team_id,)).fetchone())
     return {
@@ -75,19 +80,24 @@ def team_context(team_id: int) -> dict[str, Any]:
     }
 
 
-def _latest_player_team(player_id: int) -> dict[str, Any] | None:
+def _latest_player_team(player_id: int, as_of: str | None = None) -> dict[str, Any] | None:
+    cutoff_clause = "AND pgl.game_date < ?" if as_of else ""
+    params: list[Any] = [player_id]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         row = conn.execute(
-            """
+            f"""
             SELECT pgl.team_id, pgl.opponent_team_id, t.name AS team_name, opp.name AS opponent_name
             FROM player_game_logs pgl
             LEFT JOIN teams t ON t.id = pgl.team_id
             LEFT JOIN teams opp ON opp.id = pgl.opponent_team_id
             WHERE pgl.player_id = ?
+              {cutoff_clause}
             ORDER BY pgl.game_date DESC, pgl.id DESC
             LIMIT 1
             """,
-            (player_id,),
+            params,
         ).fetchone()
     return row_to_dict(row)
 
@@ -103,9 +113,9 @@ def _team_by_name(name: str | None) -> dict[str, Any] | None:
     return row_to_dict(row)
 
 
-def opponent_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None) -> dict[str, Any]:
+def opponent_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None, as_of: str | None = None) -> dict[str, Any]:
     player_id = int(stats_player_id or detail.get("player_id") or 0)
-    latest = _latest_player_team(player_id) if player_id else None
+    latest = _latest_player_team(player_id, as_of=as_of) if player_id else None
     home = detail.get("home_team")
     away = detail.get("away_team")
     opponent_name = None
@@ -137,7 +147,7 @@ def opponent_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
             "notes": ["Opponent context is unavailable because the opponent team could not be matched."],
             "confidence_adjustment": -2,
         }
-    context = team_context(int(opponent_team_id))
+    context = team_context(int(opponent_team_id), as_of=as_of)
     stat_key = prop_type_to_stat_key(str(detail.get("prop_type")))
     notes: list[str] = []
     if context["sample_size"] < 3:
@@ -186,18 +196,23 @@ def implied_totals(total: float | None, spread: float | None, home_team: str, aw
     return {"home_team_implied_total": round(underdog, 3), "away_team_implied_total": round(favorite, 3), "notes": []}
 
 
-def game_context(game_id: int, player_team_name: str | None = None) -> dict[str, Any]:
+def game_context(game_id: int, player_team_name: str | None = None, as_of: str | None = None) -> dict[str, Any]:
+    cutoff_clause = "AND ingested_at <= ?" if as_of else ""
+    params: list[Any] = [game_id]
+    if as_of:
+        params.append(as_of)
     with connect() as conn:
         game = row_to_dict(conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone())
         rows = rows_to_dicts(
             conn.execute(
-                """
+                f"""
                 SELECT market_key, outcome_name, point, price, bookmaker_id, source_updated_at, ingested_at
                 FROM game_odds_snapshots
                 WHERE game_id = ?
+                  {cutoff_clause}
                 ORDER BY id DESC
                 """,
-                (game_id,),
+                params,
             ).fetchall()
         )
     home_team = str((game or {}).get("home_team") or "")

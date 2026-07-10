@@ -1381,7 +1381,18 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         return None
 
     evidence = detail.get("evidence") or {}
-    context = prop_context(detail)
+    stored_context_keys = (
+        "availability",
+        "teammate_context",
+        "opponent_context",
+        "role_matchup_context",
+        "game_context",
+        "context_adjustments",
+        "context_chips",
+        "projection_provenance",
+    )
+    stored_context = {key: evidence.get(key) for key in stored_context_keys if evidence.get(key) is not None}
+    context = stored_context if stored_context.get("projection_provenance") else prop_context(detail)
     projection = {
         "model_version": detail.get("model_version"),
         "projected_mean": detail.get("projected_mean"),
@@ -1398,7 +1409,8 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "quick_reason": detail.get("quick_reason"),
     }
     stat_key = (evidence.get("rates") or {}).get("stat_key") or prop_type_to_stat_key(str(detail.get("prop_type")))
-    logs = evidence.get("recent_logs") or player_logs(int(detail["player_id"]), limit=10)
+    feature_cutoff = (context.get("projection_provenance") or {}).get("feature_cutoff")
+    logs = evidence.get("recent_logs") or player_logs(int(detail["player_id"]), limit=10, as_of=feature_cutoff)
     provenance = match_provenance(int(detail["player_id"]))
     availability = context.get("availability") or evidence.get("availability")
     game_context_block = context.get("game_context") or evidence.get("game_context")

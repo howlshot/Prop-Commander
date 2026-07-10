@@ -177,7 +177,7 @@ def test_isotonic_fit_is_monotonic_and_sparse_profiles_stay_shadow(temp_db: Path
         assert conn.execute("SELECT COUNT(*) FROM probability_calibration_profiles").fetchone()[0] == 0
 
 
-def test_probability_profile_activation_requires_samples_and_game_dates(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_probability_profile_stays_shadow_below_integrity_thresholds(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rows = []
     for date_index in range(8):
         for row_index in range(5):
@@ -198,7 +198,7 @@ def test_probability_profile_activation_requires_samples_and_game_dates(temp_db:
             )
     monkeypatch.setattr("app.services.probability_calibration._training_rows", lambda _model_version: rows)
     result = rebuild_probability_calibration(model_version="player_history_v3", dry_run=True)
-    assert result["active_profiles"] >= 1
+    assert result["active_profiles"] == 0
     assert result["game_date_count"] == 8
 
 

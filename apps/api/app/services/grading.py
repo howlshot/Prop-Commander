@@ -69,11 +69,13 @@ def grade_final_games() -> dict[str, Any]:
                   pps.prop_type,
                   pps.line_value,
                   gsl.espn_game_id,
+                  eg.status AS linked_game_status,
                   pp.projected_mean,
                   r.id AS recommendation_id,
                   r.side
                 FROM player_prop_snapshots pps
-                JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id
+                JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id AND gsl.deleted_at IS NULL
+                JOIN games eg ON eg.id = gsl.espn_game_id
                 LEFT JOIN latest_projection lp ON lp.prop_snapshot_id = pps.id
                 LEFT JOIN prop_projections pp ON pp.id = lp.projection_id
                 LEFT JOIN recommendations r ON r.projection_id = pp.id
@@ -88,6 +90,11 @@ def grade_final_games() -> dict[str, Any]:
         )
 
     for row in rows:
+        if str(row.get("linked_game_status") or "").lower() not in {"final", "post", "completed"}:
+            reason = "game_not_final"
+            _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
+            skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
+            continue
         log = _find_player_log(int(row["player_id"]), int(row["espn_game_id"]))
         if log is None:
             reason = "missing_player_log"

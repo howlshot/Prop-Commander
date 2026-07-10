@@ -493,9 +493,12 @@ async def refresh_injuries() -> dict[str, Any]:
     }
 
 
-def latest_availability(player_id: int, game_id: int | None = None) -> dict[str, Any]:
+def latest_availability(player_id: int, game_id: int | None = None, as_of: str | None = None) -> dict[str, Any]:
     policy = get_settings().availability_default_policy
     params: list[Any] = [player_id]
+    as_of_clause = "AND datetime(created_at) <= datetime(?)" if as_of else ""
+    if as_of:
+        params.append(as_of)
     game_clause = ""
     if game_id is not None:
         game_clause = "ORDER BY CASE WHEN game_id = ? THEN 0 WHEN game_id IS NULL THEN 1 ELSE 2 END, id DESC LIMIT 1"
@@ -508,6 +511,7 @@ def latest_availability(player_id: int, game_id: int | None = None) -> dict[str,
             SELECT *
             FROM player_status_snapshots
             WHERE player_id = ?
+              {as_of_clause}
             {game_clause}
             """,
             params,

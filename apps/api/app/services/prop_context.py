@@ -9,6 +9,7 @@ from .matchup_context import matchup_context_for_prop
 from .stat_math import prop_type_to_stat_key
 from .team_context import game_context, opponent_context_for_prop
 from .team_repair import team_assignment_provenance
+from .temporal import projection_cutoff
 
 
 def _stats_player_id(player_id: int) -> int:
@@ -16,27 +17,36 @@ def _stats_player_id(player_id: int) -> int:
     return int(provenance.get("stats_player_id") or player_id)
 
 
-def _latest_player_team(player_id: int) -> dict[str, Any] | None:
+def _latest_player_team(player_id: int, as_of: str | None = None) -> dict[str, Any] | None:
+    cutoff_clause = "AND pgl.game_date < ?" if as_of else ""
+    params: list[Any] = [player_id]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         row = conn.execute(
-            """
+            f"""
             SELECT pgl.team_id, t.name AS team_name
             FROM player_game_logs pgl
             LEFT JOIN teams t ON t.id = pgl.team_id
             WHERE pgl.player_id = ?
+              {cutoff_clause}
             ORDER BY pgl.game_date DESC, pgl.id DESC
             LIMIT 1
             """,
-            (player_id,),
+            params,
         ).fetchone()
     return row_to_dict(row)
 
 
-def _team_player_averages(team_id: int) -> list[dict[str, Any]]:
+def _team_player_averages(team_id: int, as_of: str | None = None) -> list[dict[str, Any]]:
+    cutoff_clause = "AND pgl.game_date < ?" if as_of else ""
+    params: list[Any] = [team_id]
+    if as_of:
+        params.append(str(as_of)[:10])
     with connect() as conn:
         rows = rows_to_dicts(
             conn.execute(
-                """
+                f"""
                 SELECT
                   p.id AS player_id,
                   p.name AS player_name,
@@ -48,18 +58,19 @@ def _team_player_averages(team_id: int) -> list[dict[str, Any]]:
                 FROM player_game_logs pgl
                 JOIN players p ON p.id = pgl.player_id
                 WHERE pgl.team_id = ?
+                  {cutoff_clause}
                 GROUP BY p.id, p.name
                 HAVING games > 0
                 """,
-                (team_id,),
+                params,
             ).fetchall()
         )
     return rows
 
 
-def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None) -> dict[str, Any]:
+def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None, as_of: str | None = None) -> dict[str, Any]:
     player_id = int(stats_player_id or detail.get("player_id") or 0)
-    latest = _latest_player_team(player_id) if player_id else None
+    latest = _latest_player_team(player_id, as_of=as_of) if player_id else None
     if not latest or not latest.get("team_id"):
         return {
             "out_teammates": [],
@@ -69,7 +80,7 @@ def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
             "confidence_adjustment": -2,
         }
     team_id = int(latest["team_id"])
-    players = _team_player_averages(team_id)
+    players = _team_player_averages(team_id, as_of=as_of)
     top_minutes = {row["player_id"] for row in sorted(players, key=lambda row: row.get("minutes") or 0, reverse=True)[:4]}
     top_points = {row["player_id"] for row in sorted(players, key=lambda row: row.get("points") or 0, reverse=True)[:4]}
     stat_key = prop_type_to_stat_key(str(detail.get("prop_type")))
@@ -85,6 +96,10 @@ def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
     with connect() as conn:
         if impact_ids:
             placeholders = ",".join("?" for _ in impact_ids)
+            status_cutoff = "AND datetime(created_at) <= datetime(?)" if as_of else ""
+            status_params: list[Any] = [*impact_ids]
+            if as_of:
+                status_params.append(as_of)
             statuses = rows_to_dicts(
                 conn.execute(
                     f"""
@@ -92,6 +107,7 @@ def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
                       SELECT MAX(id) AS id
                       FROM player_status_snapshots
                       WHERE player_id IN ({placeholders})
+                        {status_cutoff}
                       GROUP BY player_id
                     )
                     SELECT pss.*, p.name AS player_name
@@ -99,7 +115,7 @@ def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
                     JOIN player_status_snapshots pss ON pss.id = latest.id
                     JOIN players p ON p.id = pss.player_id
                     """,
-                    tuple(impact_ids),
+                    status_params,
                 ).fetchall()
             )
     out_teammates = [row for row in statuses if row["status"] in UNAVAILABLE_STATUSES]
@@ -175,26 +191,34 @@ def context_adjustments(context: dict[str, Any]) -> dict[str, Any]:
     return {"confidence": confidence, "notes": notes, "risks": risks}
 
 
-def prop_context(detail: dict[str, Any]) -> dict[str, Any]:
+def prop_context(detail: dict[str, Any], as_of: str | None = None) -> dict[str, Any]:
+    provenance = projection_cutoff(detail)
+    feature_as_of = as_of
     player_id = int(detail.get("player_id") or 0)
     stats_id = _stats_player_id(player_id)
-    latest_team = _latest_player_team(stats_id)
+    latest_team = _latest_player_team(stats_id, as_of=feature_as_of)
     assignment = team_assignment_provenance(player_id)
     player_team_name = (latest_team or {}).get("team_name") or assignment.get("team_name")
     game_id = int(detail["game_id"]) if detail.get("game_id") else None
-    availability = latest_availability(player_id, game_id)
+    availability = latest_availability(player_id, game_id, as_of=feature_as_of)
     if availability.get("player_status") == "unknown" and stats_id != player_id:
-        availability = latest_availability(stats_id, game_id)
-    teammate_context = teammate_context_for_prop(detail, stats_id)
-    opponent_context = opponent_context_for_prop(detail, stats_id)
-    role_matchup_context = matchup_context_for_prop(detail, stats_id)
-    game = game_context(int(detail["game_id"]), player_team_name) if detail.get("game_id") else {}
+        availability = latest_availability(stats_id, game_id, as_of=feature_as_of)
+    teammate_context = teammate_context_for_prop(detail, stats_id, as_of=feature_as_of)
+    opponent_context = opponent_context_for_prop(detail, stats_id, as_of=feature_as_of)
+    role_matchup_context = matchup_context_for_prop(detail, stats_id, as_of=feature_as_of)
+    game = game_context(int(detail["game_id"]), player_team_name, as_of=feature_as_of) if detail.get("game_id") else {}
     context = {
         "availability": availability,
         "teammate_context": teammate_context,
         "opponent_context": opponent_context,
         "role_matchup_context": role_matchup_context,
         "game_context": game,
+        "projection_provenance": {
+            **provenance,
+            "as_of": feature_as_of or provenance["as_of"],
+            "feature_cutoff": feature_as_of or provenance["feature_cutoff"],
+            "frozen": bool(feature_as_of),
+        },
     }
     context["context_adjustments"] = context_adjustments(context)
     context["context_chips"] = _context_chips(context)

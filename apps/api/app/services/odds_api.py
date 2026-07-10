@@ -11,10 +11,12 @@ from ..config import get_settings, redact_url
 from ..db import connect, json_dumps
 from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS, SECONDARY_MARKETS
 from .entity_matching import normalize_name
+from .evaluation_integrity import record_evaluation_candidate
 from .game_reconciliation import reconcile_games
 from .prop_context import prop_context
 from .projections import distribution_stub, project_prop, project_prop_v2
 from .queries import latest_sync
+from .temporal import projection_cutoff
 
 
 SOURCE = "the_odds_api"
@@ -438,7 +440,8 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         if snapshot is None:
             return
         snapshot_dict = dict(snapshot)
-        context = prop_context(snapshot_dict)
+        cutoff = projection_cutoff(snapshot_dict)["feature_cutoff"]
+        context = prop_context(snapshot_dict, as_of=cutoff)
         projection = project_prop(snapshot_dict, context=context)
         shadow_v2 = project_prop_v2(snapshot_dict, context=context)
         cur = conn.execute(
@@ -451,9 +454,11 @@ def _insert_projection(prop_snapshot_id: int) -> None:
               empirical_probability_more, empirical_probability_less,
               calibrated_probability_more, calibrated_probability_less,
               probability_calibration_profile_id,
+              as_of_time, feature_cutoff_time, feature_set_version,
+              source_sync_run_id, context_snapshot_json,
               drivers_json, risks_json, missing_data_json, evidence_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 prop_snapshot_id,
@@ -478,6 +483,11 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                 projection.calibrated_probability_more,
                 projection.calibrated_probability_less,
                 projection.probability_calibration_profile_id,
+                (projection.evidence.get("projection_provenance") or {}).get("as_of"),
+                (projection.evidence.get("projection_provenance") or {}).get("feature_cutoff"),
+                (projection.evidence.get("projection_provenance") or {}).get("feature_set_version"),
+                snapshot_dict.get("sync_run_id"),
+                json_dumps(context),
                 json_dumps(projection.drivers),
                 json_dumps(projection.risks),
                 json_dumps(projection.missing_data),
@@ -505,7 +515,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                     json_dumps(shadow_v2.evidence),
                 ),
             )
-        conn.execute(
+        recommendation = conn.execute(
             """
             INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json)
             VALUES (?, ?, ?, ?, ?, ?)
@@ -531,6 +541,12 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             "INSERT INTO simulation_outputs(projection_id, distribution_json) VALUES (?, ?)",
             (projection_id, json_dumps(distribution_stub(projection.projected_mean, snapshot["line_value"], snapshot["prop_type"]))),
         )
+        recommendation_id = int(recommendation.lastrowid)
+    record_evaluation_candidate(
+        prop_snapshot_id=prop_snapshot_id,
+        projection_id=projection_id,
+        recommendation_id=recommendation_id,
+    )
 
 
 def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int, sync_run_id: int | None = None) -> int:
