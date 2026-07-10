@@ -296,11 +296,24 @@ def _has_source_url(row: dict[str, Any]) -> bool:
     return str(row.get("source_url") or "").startswith("http")
 
 
+def _is_blocked_official_wnba_noise(value: Any) -> bool:
+    text = str(value or "").lower()
+    if not text:
+        return False
+    mentions_wnba_official = "wnba" in text and ("official" in text or "injury report" in text or "wnba.com" in text)
+    mentions_block = any(token in text for token in ["access denied", "blocked", "forbidden", "captcha", "403"])
+    return mentions_wnba_official and mentions_block
+
+
+def _drop_blocked_official_wnba_noise(values: list[Any]) -> list[Any]:
+    return [value for value in values if not _is_blocked_official_wnba_noise(value)]
+
+
 def _sanitize_hermes_result(players: list[dict[str, Any]], hermes_result: dict[str, Any]) -> dict[str, Any]:
     output = hermes_result.get("output")
     if not isinstance(output, dict):
         return hermes_result
-    warnings = list(hermes_result.get("warnings") or [])
+    warnings = _drop_blocked_official_wnba_noise(list(hermes_result.get("warnings") or []))
     sanitized = dict(output)
 
     status_updates = []
@@ -349,7 +362,7 @@ def _sanitize_hermes_result(players: list[dict[str, Any]], hermes_result: dict[s
     sanitized["status_updates"] = status_updates
     sanitized["role_shift_notes"] = role_notes
     sanitized["ready_edge_warnings"] = edge_warnings
-    sanitized["warnings"] = list(dict.fromkeys([*(sanitized.get("warnings") or []), *warnings]))
+    sanitized["warnings"] = list(dict.fromkeys([*_drop_blocked_official_wnba_noise(list(sanitized.get("warnings") or [])), *warnings]))
     return {**hermes_result, "warnings": warnings, "output": sanitized}
 
 

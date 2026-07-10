@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -327,8 +328,9 @@ def test_source_capture_live_writes_snapshot_and_history(temp_db: Path, monkeypa
 
 
 def test_source_validation_summary_and_recommendation(temp_db: Path) -> None:
+    recent_days = [(date.today() - timedelta(days=offset)).isoformat() for offset in (3, 2, 1)]
     with connect() as conn:
-        for day in ("2026-06-28", "2026-06-29", "2026-06-30"):
+        for day in recent_days:
             conn.execute(
                 """
                 INSERT INTO source_coverage_snapshots(
@@ -362,6 +364,7 @@ def test_source_validation_summary_and_recommendation(temp_db: Path) -> None:
 
 
 def test_source_validation_blocks_promotion_with_small_sample(temp_db: Path) -> None:
+    recent_day = (date.today() - timedelta(days=1)).isoformat()
     with connect() as conn:
         conn.execute(
             """
@@ -370,19 +373,20 @@ def test_source_validation_blocks_promotion_with_small_sample(temp_db: Path) -> 
               offers_found, matched_games, matched_players, offer_overlap,
               markets_covered_json, created_at
             )
-            VALUES ('bovada_experimental', 'bovada', 'morning', 2, 2, 40, 2, 30, 25, ?, '2026-06-30 12:00:00')
-            """,
-            (
-                json.dumps({
+                VALUES ('bovada_experimental', 'bovada', 'morning', 2, 2, 40, 2, 30, 25, ?, ?)
+                """,
+                (
+                    json.dumps({
                     "player_points": 5,
                     "player_rebounds": 5,
                     "player_assists": 5,
                     "player_threes": 5,
                     "player_points_assists": 5,
                     "player_points_rebounds": 5,
-                    "player_rebounds_assists": 5,
-                    "player_points_rebounds_assists": 5,
-                }),
-            ),
-        )
+                        "player_rebounds_assists": 5,
+                        "player_points_rebounds_assists": 5,
+                    }),
+                    f"{recent_day} 12:00:00",
+                ),
+            )
     assert source_validation(days=7)["summary"]["recommendation"] == "keep_testing"

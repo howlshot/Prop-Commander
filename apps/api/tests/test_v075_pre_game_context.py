@@ -292,3 +292,30 @@ def test_context_refresh_sanitizes_unmatched_hermes_status_updates(temp_db: Path
     assert any("Ignored 1 Hermes status update" in warning for warning in result["warnings"])
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM context_prop_impacts WHERE impact_type = 'hermes_status_update'").fetchone()[0] == 0
+
+
+def test_context_refresh_drops_blocked_official_wnba_warning_noise(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fixture()
+
+    async def fake_hermes(packet: dict) -> dict:
+        return {
+            "available": True,
+            "status": "success",
+            "warnings": ["WNBA official injury report returned Access Denied."],
+            "prompt_version": "test",
+            "output": {
+                "status": "success",
+                "confidence": "medium",
+                "sources_checked": [],
+                "status_updates": [],
+                "role_shift_notes": [],
+                "ready_edge_warnings": [],
+                "warnings": ["Official WNBA page blocked with 403; no verified update found."],
+            },
+        }
+
+    monkeypatch.setattr("app.services.pre_game_context.run_hermes_context_review", fake_hermes)
+    result = asyncio.run(pre_game_context_refresh(include_ai=False, include_hermes=True, dry_run=False))
+    combined_warnings = " ".join(result["warnings"] + result["hermes"]["summary"]["warnings"])
+    assert "Access Denied" not in combined_warnings
+    assert "blocked with 403" not in combined_warnings

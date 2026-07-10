@@ -138,8 +138,11 @@ def _review_prompt(packet: dict[str, Any]) -> str:
         "If you cannot verify a late update quickly, return empty arrays plus a warning instead of continuing to browse.\n"
         "Limit sources_checked, status_updates, role_shift_notes, and ready_edge_warnings to at most 8 items each.\n"
         "Use public source-backed evidence only. Do not invent injuries, starters, defender assignments, usage shifts, or odds.\n"
+        "Do not check, require, or prioritize the WNBA official injury report or WNBA official game pages; they often block local automation.\n"
+        "Prefer accessible public sources such as ESPN team/player injury pages, RotoWire WNBA injuries, team news, and reputable news or beat sources.\n"
         "If you cannot verify a fact from a source, put it in warnings or omit it.\n"
         "No source-backed snippet means no hard status update.\n"
+        "Do not set caution or warnings solely because the WNBA official site is blocked; use other public sources or return no verified update found.\n"
         "Your output is advisory and will not overwrite manual or official statuses.\n"
         f"Required schema example: {json_dumps(schema)}\n"
         f"Context packet: {packet_json}\n"
@@ -178,6 +181,9 @@ def _compact_context_packet(packet: dict[str, Any]) -> dict[str, Any]:
         "rules": [
             *(packet.get("rules") or []),
             "Prioritize current injury/availability and obvious teammate absence context for PLAY/LEAN candidates.",
+            "Do not check, require, or prioritize the WNBA official injury report or WNBA official game pages; they often block local automation.",
+            "Prefer ESPN, RotoWire, team news, and reputable news/beat sources for injury and role context.",
+            "Do not treat a blocked WNBA official source as an actionable risk by itself.",
             "Return no verified update found in warnings if public sources do not provide a clear update.",
         ],
     }

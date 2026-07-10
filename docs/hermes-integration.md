@@ -48,6 +48,7 @@ curl -X POST http://127.0.0.1:8000/api/context/pre-game-refresh \
 - Policy-default availability stays labeled as an assumption.
 - Hermes status updates and warnings are retained only when they match current-board prop players and include source evidence.
 - Hermes role notes and ready-edge warnings are surfaced on Dashboard cards, Prop Detail, and at-watch evaluation context.
+- Hermes should not check or prioritize WNBA official injury/game pages because they often block local automation. It should prefer ESPN, RotoWire, team news, and reputable news or beat sources. A blocked WNBA official page is not an actionable warning by itself.
 - No login scraping, CAPTCHA bypass, stealth, proxies, or private endpoints are allowed.
 
 ## JSON Contract
