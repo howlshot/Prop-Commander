@@ -107,6 +107,12 @@ def _avg(values: list[float]) -> float | None:
     return round(mean(values), 4) if values else None
 
 
+def _role_key(value: Any) -> str:
+    if isinstance(value, dict):
+        return str(value.get("role") or value.get("label") or "unknown")
+    return str(value or "unknown")
+
+
 def _metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[str, Any]:
     probs = [float(v) for row in rows if (v := _probability(row)) is not None]
     hits = [float(row["hit"]) for row in rows if row.get("hit") is not None]
@@ -229,7 +235,16 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
                   pp.model_version,
                   pp.projected_mean,
                   pp.projected_minutes,
+                  pp.probability_more,
+                  pp.probability_less,
+                  pp.raw_probability_more,
+                  pp.raw_probability_less,
+                  pp.empirical_probability_more,
+                  pp.empirical_probability_less,
+                  pp.calibrated_probability_more,
+                  pp.calibrated_probability_less,
                   pp.evidence_json,
+                  r.side,
                   gsl.espn_game_id
                 FROM graded_results gr
                 JOIN outcomes o ON o.id = gr.outcome_id
@@ -257,6 +272,43 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
         role_context = evidence.get("role_usage_context") if isinstance(evidence.get("role_usage_context"), dict) else {}
         matchup = evidence.get("role_matchup_context") if isinstance(evidence.get("role_matchup_context"), dict) else {}
         teammate = evidence.get("teammate_context") if isinstance(evidence.get("teammate_context"), dict) else {}
+        probability_model = evidence.get("probability_model") if isinstance(evidence.get("probability_model"), dict) else {}
+        role_value = role_context.get("player_role") or matchup.get("player_role")
+        role_key = _role_key(role_value)
+        role_position = role_value.get("position") if isinstance(role_value, dict) and isinstance(role_value.get("position"), dict) else {}
+        position_abbreviation = str(role_position.get("abbreviation") or "").upper()
+        role_position_segment = (
+            "center_handler_conflict"
+            if position_abbreviation == "C" and role_key in {"primary_ball_handler", "secondary_handler"}
+            else "aligned"
+            if position_abbreviation
+            else "position_missing"
+        )
+        side = str(row.get("side") or "").upper()
+
+        def selected(more_key: str, less_key: str, fallback_more: str, fallback_less: str) -> float | None:
+            key = less_key if side == "LESS" else more_key
+            fallback = fallback_less if side == "LESS" else fallback_more
+            value = row.get(key)
+            if value is None:
+                value = probability_model.get(fallback)
+            if value is None:
+                value = row.get("probability_less" if side == "LESS" else "probability_more")
+            return float(value) if value is not None else None
+
+        raw_probability = selected("raw_probability_more", "raw_probability_less", "analytical_more", "analytical_less")
+        empirical_probability = selected(
+            "empirical_probability_more",
+            "empirical_probability_less",
+            "empirical_hybrid_more",
+            "empirical_hybrid_less",
+        )
+        calibrated_probability = selected(
+            "calibrated_probability_more",
+            "calibrated_probability_less",
+            "calibrated_more",
+            "calibrated_less",
+        )
         actual_minutes = None
         if row.get("espn_game_id") and row.get("player_id"):
             log = _find_player_log(int(row["player_id"]), int(row["espn_game_id"]))
@@ -267,8 +319,9 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
         if actual_minutes is not None and projected_minutes is not None:
             minutes_error = actual_minutes - float(projected_minutes)
         projection_error = float(row.get("projection_error") or 0)
-        minutes_driven = bool(minutes_error is not None and abs(minutes_error) >= 5 and abs(projection_error) >= 2)
-        rate_driven = bool(not minutes_driven and abs(projection_error) >= 2)
+        missed = int(row.get("hit") or 0) == 0
+        minutes_driven = bool(missed and minutes_error is not None and abs(minutes_error) >= 5 and abs(projection_error) >= 2)
+        rate_driven = bool(missed and not minutes_driven and abs(projection_error) >= 2)
         large_edge_failure = bool(int(row.get("hit") or 0) == 0 and abs(float(row.get("projected_mean") or 0) - float(row.get("line_value") or 0)) >= 2)
         volatility_score = minutes_projection.get("volatility_score")
         if volatility_score is None:
@@ -288,11 +341,22 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
             {
                 **row,
                 "market_family": market_family(row.get("prop_type")),
-                "role_bucket": role_context.get("player_role") or matchup.get("player_role") or "unknown",
+                "role_bucket": role_key,
+                "role_position_segment": role_position_segment,
                 "minutes_volatility_bucket": volatility_bucket,
                 "matchup_rating": matchup.get("rating") or "unknown",
                 "teammate_context_segment": teammate_segment,
                 "component_kind": component_projection.get("kind") or "unknown",
+                "minutes_regime_segment": (
+                    "confirmed"
+                    if (minutes_projection.get("regime") or {}).get("confirmed")
+                    else "detected_unconfirmed"
+                    if (minutes_projection.get("regime") or {}).get("detected")
+                    else "stable"
+                ),
+                "raw_probability": raw_probability,
+                "empirical_probability": empirical_probability,
+                "calibrated_probability": calibrated_probability,
                 "actual_minutes": actual_minutes,
                 "minutes_error": minutes_error,
                 "minutes_driven_miss": minutes_driven,
@@ -307,6 +371,12 @@ def _diagnostic_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[
     errors = [float(row["projection_error"]) for row in rows if row.get("projection_error") is not None]
     hits = [float(row["hit"]) for row in rows if row.get("hit") is not None]
     minutes_errors = [float(row["minutes_error"]) for row in rows if row.get("minutes_error") is not None]
+    raw_pairs = [(float(row["raw_probability"]), int(row["hit"])) for row in rows if row.get("raw_probability") is not None and row.get("hit") is not None]
+    empirical_pairs = [(float(row["empirical_probability"]), int(row["hit"])) for row in rows if row.get("empirical_probability") is not None and row.get("hit") is not None]
+    calibrated_pairs = [(float(row["calibrated_probability"]), int(row["hit"])) for row in rows if row.get("calibrated_probability") is not None and row.get("hit") is not None]
+
+    def brier(pairs: list[tuple[float, int]]) -> float | None:
+        return _avg([(probability - hit) ** 2 for probability, hit in pairs]) if pairs else None
     return {
         "count": len(rows),
         "graded_count": len(rows),
@@ -318,6 +388,10 @@ def _diagnostic_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[
         "minutes_driven_misses": sum(1 for row in rows if row.get("minutes_driven_miss")),
         "rate_driven_misses": sum(1 for row in rows if row.get("rate_driven_miss")),
         "large_edge_failures": sum(1 for row in rows if row.get("large_edge_failure")),
+        "role_position_conflicts": sum(1 for row in rows if row.get("role_position_segment") == "center_handler_conflict"),
+        "raw_brier": brier(raw_pairs),
+        "empirical_brier": brier(empirical_pairs),
+        "calibrated_brier": brier(calibrated_pairs),
         "small_sample_warning": len(rows) < min_count,
     }
 
@@ -325,6 +399,29 @@ def _diagnostic_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[
 def _diagnostic_segment(rows: list[dict[str, Any]], key: str, min_count: int = 10) -> list[dict[str, Any]]:
     values = sorted({str(row.get(key) or "unknown") for row in rows})
     return [{"key": value, **_diagnostic_metric([row for row in rows if str(row.get(key) or "unknown") == value], min_count=min_count)} for value in values]
+
+
+def _diagnostic_probability_buckets(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    buckets = [("<55", 0.0, 0.55), ("55-60", 0.55, 0.60), ("60-65", 0.60, 0.65), ("65-70", 0.65, 0.70), ("70+", 0.70, 1.01)]
+    output: list[dict[str, Any]] = []
+    for label, low, high in buckets:
+        selected = [
+            row
+            for row in rows
+            if row.get("calibrated_probability") is not None and low <= float(row["calibrated_probability"]) < high
+        ]
+        hits = [int(row["hit"]) for row in selected if row.get("hit") is not None]
+        output.append(
+            {
+                "bucket": label,
+                "count": len(selected),
+                "actual_hit_rate": round(sum(hits) / len(hits), 4) if hits else None,
+                "average_raw_probability": _avg([float(row["raw_probability"]) for row in selected if row.get("raw_probability") is not None]),
+                "average_empirical_probability": _avg([float(row["empirical_probability"]) for row in selected if row.get("empirical_probability") is not None]),
+                "average_calibrated_probability": _avg([float(row["calibrated_probability"]) for row in selected if row.get("calibrated_probability") is not None]),
+            }
+        )
+    return output
 
 
 def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -356,10 +453,13 @@ def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, A
         "by_model_version": _diagnostic_segment(rows, "model_version", min_count=min_count),
         "by_market_family": _diagnostic_segment(rows, "market_family", min_count=min_count),
         "by_role_bucket": _diagnostic_segment(rows, "role_bucket", min_count=min_count),
+        "by_role_position": _diagnostic_segment(rows, "role_position_segment", min_count=min_count),
         "by_minutes_volatility": _diagnostic_segment(rows, "minutes_volatility_bucket", min_count=min_count),
         "by_teammate_context": _diagnostic_segment(rows, "teammate_context_segment", min_count=min_count),
         "by_matchup_rating": _diagnostic_segment(rows, "matchup_rating", min_count=min_count),
         "by_component_kind": _diagnostic_segment(rows, "component_kind", min_count=min_count),
+        "by_minutes_regime": _diagnostic_segment(rows, "minutes_regime_segment", min_count=min_count),
+        "probability_reliability": _diagnostic_probability_buckets(rows),
         "large_edge_examples": examples,
         "warnings": [
             "Projection diagnostics require graded outcomes and linked ESPN player logs for minutes attribution.",
@@ -413,6 +513,7 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
                     o.graded_at,
                     pps.id AS prop_snapshot_id,
                     pps.game_id,
+                    COALESCE(g.game_date, SUBSTR(g.commence_time, 1, 10), SUBSTR(o.graded_at, 1, 10)) AS game_date,
                     pps.player_id,
                     pps.prop_type,
                     pps.bookmaker,
@@ -453,6 +554,7 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
                   FROM graded_results gr
                   JOIN outcomes o ON o.id = gr.outcome_id
                   JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
+                  JOIN games g ON g.id = pps.game_id
                   LEFT JOIN recommendations r ON r.id = gr.recommendation_id
                   LEFT JOIN prop_projections pp ON pp.id = r.projection_id
                   LEFT JOIN latest_calibration lc ON lc.prop_snapshot_id = pps.id
@@ -559,12 +661,17 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
     primary_ids = {row.get("prop_snapshot_id") for row in cluster_best.values()}
     for row in calibrated_rows:
         row["cluster_primary_segment"] = "primary" if row.get("prop_snapshot_id") in primary_ids else "secondary"
+    cluster_primary_rows = [row for row in calibrated_rows if row["cluster_primary_segment"] == "primary"]
+    game_dates = sorted({str(row.get("game_date")) for row in calibrated_rows if row.get("game_date")})
     return {
         "summary": _metric(calibrated_rows, min_count=min_count),
+        "cluster_primary_summary": _metric(cluster_primary_rows, min_count=min_count),
         "raw_duplicate_summary": _metric(raw_rows, min_count=min_count),
         "grouped_count": len(rows),
         "raw_duplicate_count": len(raw_rows),
         "duplicate_reduction": len(raw_rows) - len(rows),
+        "game_date_count": len(game_dates),
+        "game_dates": game_dates,
         "by_recommendation": _segment(calibrated_rows, "effective_label", min_count=min_count),
         "by_raw_recommendation": _segment(calibrated_rows, "raw_label", min_count=min_count),
         "by_calibration_transition": _segment(calibrated_rows, "calibration_transition", min_count=min_count),
@@ -578,6 +685,7 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         "by_side": _segment(calibrated_rows, "side", min_count=min_count),
         "warnings": [
             "Grouped performance uses one selected offer per game/player/market to avoid sportsbook duplicate inflation.",
+            "Multiple player markets from the same game remain correlated; game-date count is reported beside row count.",
             "Calibrated segments use stored calibration snapshots when available; older rows may still reflect raw labels.",
         ],
     }

@@ -7,7 +7,7 @@ import pytest
 from app.db import connect, init_db
 from app.services.entity_matching import ensure_player
 from app.services.model_quality import projection_diagnostics
-from app.services.projections import project_prop
+from app.services.projections import project_prop_v2
 
 
 @pytest.fixture()
@@ -70,7 +70,7 @@ def test_minutes_v2_fixed_blend_and_outlier_limit(temp_db: Path) -> None:
     player_id = ensure_player("test", "minutes-v2", "Minutes V2")
     _log_player(player_id, [30, 30, 30, 30, 30, 30, 30, 30, 30, 45])
 
-    projection = project_prop(_snapshot(player_id))
+    projection = project_prop_v2(_snapshot(player_id))
 
     assert projection.model_version == "player_history_v2"
     minutes = projection.evidence["minutes_projection"]
@@ -83,7 +83,7 @@ def test_combo_props_use_component_projection(temp_db: Path) -> None:
     player_id = ensure_player("test", "combo-v2", "Combo V2")
     _log_player(player_id, [30] * 10, points=20, rebounds=7, assists=5)
 
-    projection = project_prop(_snapshot(player_id, prop_type="player_points_rebounds_assists", line=28.5))
+    projection = project_prop_v2(_snapshot(player_id, prop_type="player_points_rebounds_assists", line=28.5))
 
     component = projection.evidence["component_projection"]
     assert component["kind"] == "component_sum"
@@ -95,7 +95,7 @@ def test_threes_use_attempt_volume_and_make_rate(temp_db: Path) -> None:
     player_id = ensure_player("test", "threes-v2", "Threes V2")
     _log_player(player_id, [30] * 10, threes=3, three_attempts=6)
 
-    projection = project_prop(_snapshot(player_id, prop_type="player_threes", line=2.5))
+    projection = project_prop_v2(_snapshot(player_id, prop_type="player_threes", line=2.5))
 
     component = projection.evidence["component_projection"]
     assert component["kind"] == "three_attempts_make_rate"
@@ -107,14 +107,14 @@ def test_threes_use_attempt_volume_and_make_rate(temp_db: Path) -> None:
 def test_context_mean_adjustments_are_bounded_and_unresolved_status_is_uncertainty_only(temp_db: Path) -> None:
     player_id = ensure_player("test", "context-v2", "Context V2")
     _log_player(player_id, [30] * 10, points=20)
-    baseline = project_prop(_snapshot(player_id, line=18.5))
+    baseline = project_prop_v2(_snapshot(player_id, line=18.5))
     context = {
         "role_matchup_context": {"rating": "favorable", "fact": "Opponent allows high points to this role.", "allowance": {"season_sample_size": 10}},
         "game_context": {"team_implied_total": 85, "spread": 4, "total": 166},
         "teammate_context": {"out_teammates": [{"player_name": "Starter"}], "questionable_teammates": [{"player_name": "Reserve"}]},
     }
 
-    adjusted = project_prop(_snapshot(player_id, line=18.5), context=context)
+    adjusted = project_prop_v2(_snapshot(player_id, line=18.5), context=context)
     adjustment_types = {item["type"] for item in adjusted.evidence["mean_adjustments"]}
 
     assert adjusted.projected_mean > baseline.projected_mean

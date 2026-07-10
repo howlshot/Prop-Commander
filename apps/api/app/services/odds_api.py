@@ -13,7 +13,7 @@ from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS, SECONDARY_MARKE
 from .entity_matching import normalize_name
 from .game_reconciliation import reconcile_games
 from .prop_context import prop_context
-from .projections import distribution_stub, project_prop
+from .projections import distribution_stub, project_prop, project_prop_v2
 from .queries import latest_sync
 
 
@@ -440,15 +440,20 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         snapshot_dict = dict(snapshot)
         context = prop_context(snapshot_dict)
         projection = project_prop(snapshot_dict, context=context)
+        shadow_v2 = project_prop_v2(snapshot_dict, context=context)
         cur = conn.execute(
             """
             INSERT INTO prop_projections(
               prop_snapshot_id, model_version, projected_mean, projected_median, prob_over,
               prob_under, fair_line, confidence, inputs_hash, projected_minutes,
               season_rate, last5_rate, last10_rate, probability_more, probability_less,
+              raw_probability_more, raw_probability_less,
+              empirical_probability_more, empirical_probability_less,
+              calibrated_probability_more, calibrated_probability_less,
+              probability_calibration_profile_id,
               drivers_json, risks_json, missing_data_json, evidence_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 prop_snapshot_id,
@@ -466,6 +471,13 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                 projection.last10_rate,
                 projection.probability_more,
                 projection.probability_less,
+                projection.raw_probability_more,
+                projection.raw_probability_less,
+                projection.empirical_probability_more,
+                projection.empirical_probability_less,
+                projection.calibrated_probability_more,
+                projection.calibrated_probability_less,
+                projection.probability_calibration_profile_id,
                 json_dumps(projection.drivers),
                 json_dumps(projection.risks),
                 json_dumps(projection.missing_data),
@@ -473,6 +485,26 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             ),
         )
         projection_id = int(cur.lastrowid)
+        if shadow_v2 is not None:
+            conn.execute(
+                """
+                INSERT INTO shadow_projection_snapshots(
+                  prop_snapshot_id, model_version, projected_mean, probability_more,
+                  probability_less, confidence, label, side, evidence_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    prop_snapshot_id,
+                    shadow_v2.model_version,
+                    shadow_v2.projected_mean,
+                    shadow_v2.probability_more,
+                    shadow_v2.probability_less,
+                    shadow_v2.confidence,
+                    shadow_v2.label,
+                    shadow_v2.side,
+                    json_dumps(shadow_v2.evidence),
+                ),
+            )
         conn.execute(
             """
             INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json)

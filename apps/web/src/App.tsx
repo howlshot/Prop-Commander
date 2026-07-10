@@ -56,6 +56,8 @@ import type {
   OperatorStepResult,
   PreGameContextResult,
   ProbabilityCoverage,
+  ProbabilityCalibrationStatus,
+  ModelComparison,
   ProjectionDiagnostics,
   ReadinessRepairPlan,
   ProjectionAudit,
@@ -353,7 +355,15 @@ function projectionV2Chips(projection: { minutes_projection?: Record<string, unk
     chips.push({
       text: volatility >= 65 ? "minutes volatile" : "minutes stable",
       tone: volatility >= 65 ? "warning" : "info",
-      help: `Projected minutes v2: ${fmtNum(maybeNumber(minutes.projected), 1)}. Confidence ${minutes.minutes_confidence ?? "-"}, volatility ${minutes.volatility_score ?? "-"}.`
+      help: `Projected minutes: ${fmtNum(maybeNumber(minutes.projected), 1)}. Confidence ${minutes.minutes_confidence ?? "-"}, volatility ${minutes.volatility_score ?? "-"}.`
+    });
+  }
+  const regime = (minutes.regime as Record<string, unknown> | undefined) ?? {};
+  if (regime.detected) {
+    chips.push({
+      text: regime.confirmed ? `rotation ${String(regime.direction ?? "change")}` : "rotation watch",
+      tone: regime.confirmed ? "info" : "warning",
+      help: String(regime.reason ?? "Recent minutes differ from the prior rotation baseline.")
     });
   }
   const component = projection.component_projection ?? {};
@@ -2240,6 +2250,9 @@ function PropPage() {
 
   if (loading) return <LoadingBlock label="Loading prop card" />;
   if (!detail) return <Alert tone="danger" text={error ?? "Prop not found."} />;
+  const probabilityModel = evidence?.probability_model ?? {};
+  const probabilityProfile = (probabilityModel.calibration as Record<string, unknown> | undefined) ?? {};
+  const minutesRegime = (evidence?.minutes_projection?.regime as Record<string, unknown> | undefined) ?? {};
 
   return (
     <div className="space-y-5">
@@ -2285,6 +2298,19 @@ function PropPage() {
           </div>
           <p className="note">{detail.quick_reason}</p>
         </Panel>
+        <Panel title="Probability Reliability" icon={BarChart3}>
+          <div className="stat-grid">
+            <Stat label="Raw over" value={fmtPct(maybeNumber(probabilityModel.analytical_more))} compact />
+            <Stat label="Raw under" value={fmtPct(maybeNumber(probabilityModel.analytical_less))} compact />
+            <Stat label="Empirical over" value={fmtPct(maybeNumber(probabilityModel.empirical_hybrid_more))} compact />
+            <Stat label="Empirical under" value={fmtPct(maybeNumber(probabilityModel.empirical_hybrid_less))} compact />
+            <Stat label="Final over" value={fmtPct(maybeNumber(probabilityModel.calibrated_more))} compact />
+            <Stat label="Final under" value={fmtPct(maybeNumber(probabilityModel.calibrated_less))} compact />
+            <Stat label="Profile" value={String(probabilityProfile.scope_key ?? "shadow / none")} compact />
+            <Stat label="Profile sample" value={String(probabilityProfile.sample_count ?? 0)} compact />
+          </div>
+          {Boolean(probabilityProfile.warning) && <p className="note">{String(probabilityProfile.warning)}</p>}
+        </Panel>
         <Panel title="Drivers and risks" icon={Activity}>
           <FactList title="Drivers" items={detail.drivers} />
           <FactList title="Risks" items={detail.risks} />
@@ -2301,7 +2327,10 @@ function PropPage() {
               <Stat label="Floor" value={fmtNum(maybeNumber(evidence.minutes_projection?.minutes_floor), 1)} compact />
               <Stat label="Ceiling" value={fmtNum(maybeNumber(evidence.minutes_projection?.minutes_ceiling), 1)} compact />
               <Stat label="Trend" value={fmtNum(maybeNumber(evidence.minutes_projection?.recent_trend), 1)} compact />
+              <Stat label="Regime" value={minutesRegime.confirmed ? "Confirmed" : minutesRegime.detected ? "Unconfirmed" : "Stable"} compact />
+              <Stat label="Regime adj" value={fmtNum(maybeNumber(minutesRegime.adjustment), 1)} compact />
             </div>
+            {Boolean(minutesRegime.reason) && <p className="note">{String(minutesRegime.reason)}</p>}
             <FactList title="Minutes warnings" items={(evidence.minutes_projection?.warnings as string[] | undefined) ?? []} />
           </Panel>
           <Panel title="Component Projection" icon={BarChart3}>
@@ -2912,6 +2941,8 @@ function ModelQualityPage() {
   const [performance, setPerformance] = useState<ModelQualityPerformance | null>(null);
   const [groupedPerformance, setGroupedPerformance] = useState<ModelQualityGroupedPerformance | null>(null);
   const [projectionDiagnostics, setProjectionDiagnostics] = useState<ProjectionDiagnostics | null>(null);
+  const [probabilityCalibration, setProbabilityCalibration] = useState<ProbabilityCalibrationStatus | null>(null);
+  const [modelComparison, setModelComparison] = useState<ModelComparison | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
@@ -2926,11 +2957,13 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
       api.modelQualityProjectionDiagnostics(),
+      api.modelQualityProbabilityCalibration(),
+      api.modelQualityModelComparison(),
       api.modelQualityConviction(),
       api.resultsCoverage(),
       api.closingLines(),
@@ -2943,6 +2976,8 @@ function ModelQualityPage() {
     setPerformance(nextPerformance);
     setGroupedPerformance(nextGroupedPerformance);
     setProjectionDiagnostics(nextProjectionDiagnostics);
+    setProbabilityCalibration(nextProbabilityCalibration);
+    setModelComparison(nextModelComparison);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
@@ -2967,6 +3002,20 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Closing-line computation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function rebuildProbabilityCalibration(dryRun: boolean) {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildProbabilityCalibration({ model_version: "player_history_v3", dry_run: dryRun });
+      setMessage(`${dryRun ? "Calibration dry run" : "Calibration rebuilt"}: ${asNumber(result.training_rows)} grouped rows, ${asNumber(result.active_profiles)} active profiles.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Probability calibration rebuild failed");
     } finally {
       setBusy(false);
     }
@@ -3113,6 +3162,7 @@ function ModelQualityPage() {
             <Stat label="Minutes misses" value={String(asNumber(projectionDiagnostics?.summary.minutes_driven_misses))} compact />
             <Stat label="Rate misses" value={String(asNumber(projectionDiagnostics?.summary.rate_driven_misses))} compact />
             <Stat label="Large-edge fails" value={String(asNumber(projectionDiagnostics?.summary.large_edge_failures))} compact />
+            <Stat label="Role conflicts" value={String(asNumber(projectionDiagnostics?.summary.role_position_conflicts))} compact />
           </div>
           <FactList title="Notes" items={projectionDiagnostics?.warnings ?? []} />
         </Panel>
@@ -3120,6 +3170,38 @@ function ModelQualityPage() {
           <QualityTable rows={projectionDiagnostics?.by_model_version ?? []} labelKey="key" />
           <QualityTable rows={projectionDiagnostics?.by_market_family ?? []} labelKey="key" />
           <QualityTable rows={projectionDiagnostics?.by_minutes_volatility ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_minutes_regime ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_role_position ?? []} labelKey="key" />
+        </Panel>
+        <Panel title="Probability Reliability" icon={Activity}>
+          <div className="stat-grid">
+            <Stat label="Raw Brier" value={fmtNum(projectionDiagnostics?.summary.raw_brier as number | null | undefined, 3)} compact />
+            <Stat label="Empirical Brier" value={fmtNum(projectionDiagnostics?.summary.empirical_brier as number | null | undefined, 3)} compact />
+            <Stat label="Final Brier" value={fmtNum(projectionDiagnostics?.summary.calibrated_brier as number | null | undefined, 3)} compact />
+            <Stat label="Active profiles" value={String(probabilityCalibration?.active_count ?? 0)} compact />
+          </div>
+          <QualityTable
+            rows={(projectionDiagnostics?.probability_reliability ?? []).map((row) => ({
+              ...row,
+              key: row.bucket,
+              graded_count: row.count,
+              hit_rate: row.actual_hit_rate,
+              average_probability: row.average_calibrated_probability
+            }))}
+            labelKey="key"
+          />
+          <div className="button-row mt-3">
+            <button className="ghost-button" onClick={() => rebuildProbabilityCalibration(true)} disabled={busy}>Dry run profiles</button>
+            <button className="ghost-button" onClick={() => rebuildProbabilityCalibration(false)} disabled={busy}>Rebuild profiles</button>
+          </div>
+          <FactList title="Profile notes" items={probabilityCalibration?.warnings ?? []} />
+        </Panel>
+        <Panel title="v2 vs v3" icon={Gauge}>
+          <QualityTable
+            rows={(modelComparison?.models ?? []).map((row) => ({ ...row, key: row.model_version, graded_count: row.count, hit_rate: row.hit_rate }))}
+            labelKey="key"
+          />
+          <FactList title="Comparison notes" items={modelComparison?.warnings ?? []} />
         </Panel>
         <Panel title="Large Edge Failures" icon={AlertTriangle}>
           <MiniRows rows={projectionDiagnostics?.large_edge_examples ?? []} labelKey="player_name" valueKey="projection_error" />
@@ -3703,7 +3785,7 @@ function SettingsPage() {
       <section className="metric-grid">
         <Metric title="Matched" value={String(matching?.matched_players ?? "-")} detail={`${matching?.unmatched_players ?? "-"} unmatched players`} icon={ShieldCheck} />
         <Metric title="Low conf" value={String(matching?.low_confidence_matches ?? "-")} detail={`${matching?.manual_overrides ?? 0} manual overrides`} icon={Activity} />
-        <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${(audit?.player_history_v1 ?? 0) + (audit?.player_history_v2 ?? 0)} player-history`} icon={Gauge} />
+        <Metric title="Latest props" value={String(audit?.total_latest_props ?? "-")} detail={`${(audit?.player_history_v1 ?? 0) + (audit?.player_history_v2 ?? 0) + (audit?.player_history_v3 ?? 0)} player-history`} icon={Gauge} />
         <Metric title="Injuries" value={String(injuries?.playersCovered ?? "-")} detail={`${injuries?.staleOrMissingCount ?? "-"} stale or missing`} icon={AlertTriangle} />
       </section>
       {coverage && <CoverageSection coverage={coverage} />}

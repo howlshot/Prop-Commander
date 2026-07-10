@@ -97,10 +97,23 @@ def _rate_summary(logs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _player_position(player_id: int) -> dict[str, str | None]:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT position_name, position_abbreviation FROM players WHERE id = ?",
+            (player_id,),
+        ).fetchone()
+    return {
+        "name": row["position_name"] if row else None,
+        "abbreviation": row["position_abbreviation"] if row else None,
+    }
+
+
 @lru_cache(maxsize=4096)
 def _classify_player_role_cached(db_key: str, player_id: int) -> tuple[tuple[str, Any], ...]:
     logs = _logs_for_player(player_id)
     rates = _rate_summary(logs)
+    position = _player_position(player_id)
     warnings: list[str] = []
     if rates["games"] < 3:
         warnings.append("Role classification sample is limited.")
@@ -114,21 +127,34 @@ def _classify_player_role_cached(db_key: str, player_id: int) -> tuple[tuple[str
     assists_per36 = _num(rates.get("assists_per36"))
     rebounds_per36 = _num(rates.get("rebounds_per36"))
 
+    position_abbreviation = str(position.get("abbreviation") or "").upper()
+    frontcourt_evidence = rebounds >= 6.0 or rebounds_per36 >= 8.5
+    primary_evidence = assists >= 5.0 or assists_per36 >= 6.5
+    overwhelming_primary = assists >= 5.5 or assists_per36 >= 7.0
+    secondary_evidence = assists >= 3.0 or (assists_per36 >= 4.5 and turnovers >= 2.0 and minutes >= 22)
+    role_scores = {
+        "handler": round(max(assists / 5.0, assists_per36 / 6.5), 3),
+        "frontcourt": round(max(rebounds / 6.0, rebounds_per36 / 8.5), 3),
+        "scorer": round(max(points / 10.0, fga / 8.5), 3),
+    }
     role = "low_usage_role_player"
     reasons: list[str] = []
-    if assists >= 5.0 or assists_per36 >= 6.5:
+    if position_abbreviation == "C" and not overwhelming_primary:
+        role = "stretch_big" if three_pa >= 2.5 else "frontcourt_rebounder"
+        reasons.append("ESPN center position and rebounding profile indicate a frontcourt role.")
+    elif primary_evidence:
         role = "primary_ball_handler"
         reasons.append("High assist rate indicates primary creation role.")
-    elif assists >= 3.0 or (turnovers >= 2.0 and minutes >= 22):
-        role = "secondary_handler"
-        reasons.append("Moderate assist/turnover profile indicates secondary handling.")
-    elif rebounds >= 6.0 or rebounds_per36 >= 8.5:
+    elif frontcourt_evidence:
         if three_pa >= 2.5:
             role = "stretch_big"
             reasons.append("High rebound rate with meaningful three-point volume.")
         else:
             role = "frontcourt_rebounder"
             reasons.append("High rebound rate indicates frontcourt/rebounding role.")
+    elif secondary_evidence and position_abbreviation != "C":
+        role = "secondary_handler"
+        reasons.append("Assist creation profile indicates secondary handling.")
     elif points >= 10.0 or fga >= 8.5:
         role = "wing_scorer"
         reasons.append("Scoring and shot volume indicate wing/scoring role.")
@@ -139,6 +165,8 @@ def _classify_player_role_cached(db_key: str, player_id: int) -> tuple[tuple[str
         "role": role,
         "label": ROLE_LABELS[role],
         "sample_size": rates["games"],
+        "position": position,
+        "role_scores": role_scores,
         "rates": rates,
         "reasons": reasons,
         "warnings": warnings,
@@ -148,6 +176,13 @@ def _classify_player_role_cached(db_key: str, player_id: int) -> tuple[tuple[str
 
 def classify_player_role(player_id: int) -> dict[str, Any]:
     return dict(_classify_player_role_cached(_db_cache_key(), player_id))
+
+
+def clear_matchup_context_cache() -> None:
+    _logs_for_player_cached.cache_clear()
+    _classify_player_role_cached.cache_clear()
+    _logs_allowed_by_team_cached.cache_clear()
+    _role_filtered_values_cached.cache_clear()
 
 
 def _team_by_name(name: str | None) -> dict[str, Any] | None:

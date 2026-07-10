@@ -44,7 +44,7 @@ from ..services.odds_api import estimate_refresh, refresh_game, refresh_today
 from ..services.ops import daily_prep_status, refresh_current_board, run_daily_prep
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
-from ..services.projections import distribution_stub, project_prop
+from ..services.projections import distribution_stub, project_prop, project_prop_v2
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -58,6 +58,11 @@ from ..services.model_quality import (
 )
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
+from ..services.probability_calibration import (
+    model_comparison,
+    probability_calibration_status,
+    rebuild_probability_calibration,
+)
 from ..services.notifications import dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
 from ..services.operator import operator_slate, run_operator_step
 from ..services.pre_game_context import build_context_packet, context_status, pre_game_ai_review, pre_game_context_refresh
@@ -160,6 +165,11 @@ class ModelQualityActivateIn(BaseModel):
     force: bool = False
     dry_run: bool = False
     custom_markets: list[str] | None = None
+
+
+class ProbabilityCalibrationRebuildIn(BaseModel):
+    model_version: str = "player_history_v3"
+    dry_run: bool = True
 
 
 class ConvictionEvaluationRunIn(BaseModel):
@@ -798,15 +808,20 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
         snapshot = dict(conn.execute("SELECT * FROM player_prop_snapshots WHERE id = ?", (prop_snapshot_id,)).fetchone())
         context = prop_context(snapshot)
         projection = project_prop(snapshot, context=context)
+        shadow_v2 = project_prop_v2(snapshot, context=context)
         pcur = conn.execute(
             """
             INSERT INTO prop_projections(
               prop_snapshot_id, model_version, projected_mean, projected_median, prob_over,
               prob_under, fair_line, confidence, inputs_hash, projected_minutes,
               season_rate, last5_rate, last10_rate, probability_more, probability_less,
+              raw_probability_more, raw_probability_less,
+              empirical_probability_more, empirical_probability_less,
+              calibrated_probability_more, calibrated_probability_less,
+              probability_calibration_profile_id,
               drivers_json, risks_json, missing_data_json, evidence_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 prop_snapshot_id,
@@ -824,6 +839,13 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
                 projection.last10_rate,
                 projection.probability_more,
                 projection.probability_less,
+                projection.raw_probability_more,
+                projection.raw_probability_less,
+                projection.empirical_probability_more,
+                projection.empirical_probability_less,
+                projection.calibrated_probability_more,
+                projection.calibrated_probability_less,
+                projection.probability_calibration_profile_id,
                 json_dumps(projection.drivers),
                 json_dumps(projection.risks),
                 json_dumps(projection.missing_data),
@@ -831,6 +853,26 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
             ),
         )
         projection_id = int(pcur.lastrowid)
+        if shadow_v2 is not None:
+            conn.execute(
+                """
+                INSERT INTO shadow_projection_snapshots(
+                  prop_snapshot_id, model_version, projected_mean, probability_more,
+                  probability_less, confidence, label, side, evidence_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    prop_snapshot_id,
+                    shadow_v2.model_version,
+                    shadow_v2.projected_mean,
+                    shadow_v2.probability_more,
+                    shadow_v2.probability_less,
+                    shadow_v2.confidence,
+                    shadow_v2.label,
+                    shadow_v2.side,
+                    json_dumps(shadow_v2.evidence),
+                ),
+            )
         conn.execute(
             "INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json) VALUES (?, ?, ?, ?, ?, ?)",
             (
@@ -1231,6 +1273,21 @@ async def get_model_quality_projection_diagnostics(
             "date_to": date_to,
         }
     )
+
+
+@router.get("/model-quality/probability-calibration")
+async def get_probability_calibration(model_version: str | None = Query(None)) -> dict[str, Any]:
+    return probability_calibration_status(model_version=model_version)
+
+
+@router.post("/model-quality/probability-calibration/rebuild")
+async def post_probability_calibration_rebuild(payload: ProbabilityCalibrationRebuildIn) -> dict[str, Any]:
+    return rebuild_probability_calibration(model_version=payload.model_version, dry_run=payload.dry_run)
+
+
+@router.get("/model-quality/model-comparison")
+async def get_model_comparison() -> dict[str, Any]:
+    return model_comparison()
 
 
 @router.get("/model-quality/status")

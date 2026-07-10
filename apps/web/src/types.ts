@@ -70,6 +70,7 @@ export type GroupedOfferProjection = {
   mean_adjustments?: Array<Record<string, unknown>> | null;
   uncertainty?: Record<string, unknown> | null;
   projection_diagnostics?: Record<string, unknown> | null;
+  probability_model?: Record<string, unknown> | null;
 };
 
 export type MarketVsModelBlock = {
@@ -511,6 +512,7 @@ export type GroupedDashboardData = {
     offers: number;
     player_history_v1: number;
     player_history_v2?: number;
+    player_history_v3?: number;
     fallback_market_proxy_v0: number;
     unmatched_players: number;
     low_confidence_matches: number;
@@ -527,6 +529,7 @@ export type GroupedDashboardData = {
     limited_markets?: number;
     needs_review_markets?: number;
     unavailable_markets?: number;
+    nonpositive_market_edge_markets?: number;
   };
   marketMode: "major" | "all";
   alerts: Array<{ level: string; message: string }>;
@@ -591,6 +594,7 @@ export type EvidencePacket = {
   mean_adjustments?: Array<Record<string, unknown>> | null;
   uncertainty?: Record<string, unknown> | null;
   projection_diagnostics?: Record<string, unknown> | null;
+  probability_model?: Record<string, unknown> | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
     matched: boolean;
@@ -734,6 +738,7 @@ export type ProjectionAudit = {
   model_counts: Record<string, number>;
   player_history_v1: number;
   player_history_v2?: number;
+  player_history_v3?: number;
   fallback_market_proxy_v0: number;
   missing_logs: number;
   low_sample_size: number;
@@ -785,6 +790,9 @@ export type ModelQualityGroupedPerformance = ModelQualityPerformance & {
   grouped_count?: number;
   raw_duplicate_count?: number;
   duplicate_reduction?: number;
+  game_date_count?: number;
+  game_dates?: string[];
+  cluster_primary_summary?: QualityMetric;
   by_raw_recommendation?: QualityMetric[];
   by_calibration_transition?: QualityMetric[];
   by_market_family?: QualityMetric[];
@@ -803,16 +811,43 @@ export type ProjectionDiagnostics = {
     minutes_driven_misses?: number;
     rate_driven_misses?: number;
     large_edge_failures?: number;
+    role_position_conflicts?: number;
+    raw_brier?: number | null;
+    empirical_brier?: number | null;
+    calibrated_brier?: number | null;
   };
   by_model_version: QualityMetric[];
   by_market_family: QualityMetric[];
   by_role_bucket: QualityMetric[];
+  by_role_position?: QualityMetric[];
   by_minutes_volatility: QualityMetric[];
   by_teammate_context: QualityMetric[];
   by_matchup_rating: QualityMetric[];
   by_component_kind: QualityMetric[];
+  by_minutes_regime?: QualityMetric[];
+  probability_reliability?: Array<Record<string, unknown>>;
   large_edge_examples?: Array<Record<string, unknown>>;
   warnings?: string[];
+};
+
+export type ProbabilityCalibrationStatus = {
+  profiles: Array<{
+    id: number;
+    model_version: string;
+    scope_key: string;
+    sample_count: number;
+    game_date_count: number;
+    trained_through: string | null;
+    active: boolean;
+    summary: Record<string, unknown>;
+  }>;
+  active_count: number;
+  warnings: string[];
+};
+
+export type ModelComparison = {
+  models: Array<{ model_version: string; count: number; mae: number | null; bias: number | null; hit_rate?: number | null; brier?: number | null }>;
+  warnings: string[];
 };
 
 export type ModelQualityConviction = {

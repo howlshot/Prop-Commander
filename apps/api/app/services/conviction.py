@@ -85,7 +85,7 @@ def data_quality_for_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
         caps.append("low_sample_size")
         reasons.append("Matched player log sample is limited.")
 
-    if projection.get("model_version") not in {"player_history_v1", "player_history_v2"}:
+    if projection.get("model_version") not in {"player_history_v1", "player_history_v2", "player_history_v3"}:
         score -= 15
         caps.append("fallback_model")
         reasons.append("Projection is not using a player-history model.")

@@ -26,6 +26,8 @@ import type {
   HermesEdgeAnalysis,
   HermesStatus,
   ModelQualityPerformance,
+  ProbabilityCalibrationStatus,
+  ModelComparison,
   OddsRefreshEstimate,
   OddsRefreshPayload,
   PreGameContextPayload,
@@ -127,6 +129,10 @@ export const api = {
   modelQualityPerformance: () => request<ModelQualityPerformance>("/model-quality/performance"),
   modelQualityGroupedPerformance: () => request<ModelQualityGroupedPerformance>("/model-quality/grouped-performance"),
   modelQualityProjectionDiagnostics: () => request<ProjectionDiagnostics>("/model-quality/projection-diagnostics"),
+  modelQualityProbabilityCalibration: () => request<ProbabilityCalibrationStatus>("/model-quality/probability-calibration"),
+  rebuildProbabilityCalibration: (payload: { model_version?: string; dry_run?: boolean } = {}) =>
+    request<Record<string, unknown>>("/model-quality/probability-calibration/rebuild", { method: "POST", body: JSON.stringify(payload) }),
+  modelQualityModelComparison: () => request<ModelComparison>("/model-quality/model-comparison"),
   modelQualityConviction: () => request<ModelQualityConviction>("/model-quality/conviction"),
   convictionEvaluationRun: (payload: ConvictionEvaluationRunPayload = {}) =>
     request<ConvictionEvaluationRun>("/model-quality/conviction-evaluation-run", { method: "POST", body: JSON.stringify(payload) }),

@@ -31,7 +31,7 @@ SUPPORTED_MARKETS = {
 def _reason(row: dict[str, Any]) -> str | None:
     if row.get("outcome_id"):
         return None
-    status = str(row.get("game_status") or "").lower()
+    status = str(row.get("linked_game_status") or row.get("game_status") or "").lower()
     if status not in {"final", "post", "completed"}:
         return "game_not_final"
     if not row.get("espn_game_id"):
@@ -63,6 +63,7 @@ def grading_coverage() -> dict[str, Any]:
                   pps.player_id,
                   p.name AS player_name,
                   g.status AS game_status,
+                  eg.status AS linked_game_status,
                   g.home_team,
                   g.away_team,
                   gsl.espn_game_id,
@@ -80,6 +81,7 @@ def grading_coverage() -> dict[str, Any]:
                 JOIN players p ON p.id = pps.player_id
                 JOIN games g ON g.id = pps.game_id
                 LEFT JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id AND gsl.deleted_at IS NULL
+                LEFT JOIN games eg ON eg.id = gsl.espn_game_id
                 LEFT JOIN latest_projection lp ON lp.prop_snapshot_id = pps.id
                 LEFT JOIN recommendations r ON r.projection_id = lp.projection_id
                 LEFT JOIN outcomes o ON o.prop_snapshot_id = pps.id
@@ -96,7 +98,11 @@ def grading_coverage() -> dict[str, Any]:
                 """
             ).fetchall()
         )
-    eligible = [row for row in rows if str(row.get("game_status") or "").lower() in {"final", "post", "completed"}]
+    eligible = [
+        row
+        for row in rows
+        if str(row.get("linked_game_status") or row.get("game_status") or "").lower() in {"final", "post", "completed"}
+    ]
     graded = [row for row in rows if row.get("outcome_id")]
     reasons: dict[str, int] = {}
     examples: list[dict[str, Any]] = []
@@ -106,7 +112,10 @@ def grading_coverage() -> dict[str, Any]:
             continue
         reasons[reason] = reasons.get(reason, 0) + 1
         if len(examples) < 50:
-            examples.append({k: row.get(k) for k in ("prop_snapshot_id", "player_name", "prop_type", "game_status", "home_team", "away_team")} | {"reason": reason})
+            examples.append(
+                {k: row.get(k) for k in ("prop_snapshot_id", "player_name", "prop_type", "game_status", "linked_game_status", "home_team", "away_team")}
+                | {"reason": reason}
+            )
     for row in skip_rows:
         reasons.setdefault(str(row["reason"]), int(row["count"] or 0))
     by_market: dict[str, dict[str, Any]] = {}

@@ -10,6 +10,7 @@ from ..config import redact_url
 from ..db import connect, json_dumps
 from .entity_matching import ensure_player, ensure_team
 from .game_reconciliation import reconcile_games
+from .matchup_context import clear_matchup_context_cache
 from .stat_math import parse_made_attempted, safe_float
 from .stats_provider import StatRefreshResult
 
@@ -233,7 +234,23 @@ def _normalize_summary(event_id: str, summary: dict[str, Any]) -> dict[str, int]
                 if values is None:
                     continue
                 player_id = ensure_player(SOURCE, source_player_id, player_name, team_id)
+                position = athlete.get("position") or {}
                 with connect() as conn:
+                    if position:
+                        conn.execute(
+                            """
+                            UPDATE players
+                            SET position_name = COALESCE(?, position_name),
+                                position_abbreviation = COALESCE(?, position_abbreviation),
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = ?
+                            """,
+                            (
+                                position.get("displayName") or position.get("name"),
+                                position.get("abbreviation"),
+                                player_id,
+                            ),
+                        )
                     conn.execute(
                         """
                         INSERT INTO player_game_logs(
@@ -322,6 +339,7 @@ async def refresh_recent(days: int = 45) -> dict[str, Any]:
                 except Exception as exc:
                     result.warnings.append(f"Failed to normalize ESPN event {event_id}: {exc}")
 
+        clear_matchup_context_cache()
         reconciliation = reconcile_games()
         result.warnings.extend(reconciliation.get("warnings", []))
         message = f"ESPN stat refresh upserted {result.games_upserted} games and {result.logs_upserted} player logs."

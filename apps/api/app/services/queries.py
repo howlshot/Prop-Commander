@@ -519,6 +519,7 @@ def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
         "mean_adjustments": evidence.get("mean_adjustments"),
         "uncertainty": evidence.get("uncertainty"),
         "projection_diagnostics": evidence.get("projection_diagnostics"),
+        "probability_model": evidence.get("probability_model"),
     }
 
 
@@ -1013,9 +1014,10 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         and not (market.get("match") or {}).get("is_low_confidence")
         and ((market.get("availability") or {}).get("player_status") not in {None, "unknown"})
         and (market.get("availability") or {}).get("freshness_status") in {"fresh", "policy_default"}
-        and (market.get("projection_summary") or {}).get("model_version") in {"player_history_v1", "player_history_v2"}
+        and (market.get("projection_summary") or {}).get("model_version") in {"player_history_v1", "player_history_v2", "player_history_v3"}
         and (market.get("game_context") or {}).get("spread") is not None
         and (market.get("game_context") or {}).get("total") is not None
+        and float((market.get("market_vs_model") or {}).get("raw_probability_edge") or 0) > 0
     ]
     _apply_cluster_metadata(markets, all_ready_edges)
     ready_edges = [market for market in all_ready_edges if (market.get("cluster") or {}).get("cluster_primary")]
@@ -1087,6 +1089,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "offers": len(props),
             "player_history_v1": model_counts.get("player_history_v1", 0),
             "player_history_v2": model_counts.get("player_history_v2", 0),
+            "player_history_v3": model_counts.get("player_history_v3", 0),
             "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
             "unmatched_players": len(unmatched_players),
             "low_confidence_matches": low_confidence,
@@ -1104,6 +1107,11 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "limited_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "limited"),
             "needs_review_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "needs_review"),
             "unavailable_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "unavailable"),
+            "nonpositive_market_edge_markets": sum(
+                1
+                for market in edge_markets
+                if float((market.get("market_vs_model") or {}).get("raw_probability_edge") or 0) <= 0
+            ),
         },
         "marketMode": board["marketMode"],
         "excluded_bookmakers": excluded_books,
@@ -1206,6 +1214,13 @@ def prop_detail(prop_snapshot_id: int) -> dict[str, Any] | None:
               pp.last10_rate,
               pp.probability_more,
               pp.probability_less,
+              pp.raw_probability_more,
+              pp.raw_probability_less,
+              pp.empirical_probability_more,
+              pp.empirical_probability_less,
+              pp.calibrated_probability_more,
+              pp.calibrated_probability_less,
+              pp.probability_calibration_profile_id,
               pp.missing_data_json AS projection_missing_data_json,
               pp.evidence_json,
               r.label,
@@ -1488,6 +1503,16 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "mean_adjustments": evidence.get("mean_adjustments") or [],
         "uncertainty": evidence.get("uncertainty"),
         "projection_diagnostics": evidence.get("projection_diagnostics"),
+        "probability_model": evidence.get("probability_model")
+        or {
+            "analytical_more": detail.get("raw_probability_more"),
+            "analytical_less": detail.get("raw_probability_less"),
+            "empirical_hybrid_more": detail.get("empirical_probability_more"),
+            "empirical_hybrid_less": detail.get("empirical_probability_less"),
+            "calibrated_more": detail.get("calibrated_probability_more"),
+            "calibrated_less": detail.get("calibrated_probability_less"),
+            "calibration": {"profile_id": detail.get("probability_calibration_profile_id")},
+        },
         "recent_logs": logs,
         "match_provenance": provenance,
         "team_assignment": team_assignment_provenance(int(detail["player_id"])),
@@ -1556,6 +1581,7 @@ def projection_audit() -> dict[str, Any]:
         "model_counts": model_counts,
         "player_history_v1": model_counts.get("player_history_v1", 0),
         "player_history_v2": model_counts.get("player_history_v2", 0),
+        "player_history_v3": model_counts.get("player_history_v3", 0),
         "fallback_market_proxy_v0": model_counts.get("fallback_market_proxy_v0", 0),
         "missing_logs": missing_logs,
         "low_sample_size": low_sample_size,

@@ -235,6 +235,11 @@ curl -X POST http://127.0.0.1:8000/api/results/grade-final-games
 - `GET /api/model-quality/status`
 - `GET /api/model-quality/calibration`
 - `GET /api/model-quality/performance`
+- `GET /api/model-quality/grouped-performance`
+- `GET /api/model-quality/projection-diagnostics`
+- `GET /api/model-quality/probability-calibration`
+- `POST /api/model-quality/probability-calibration/rebuild`
+- `GET /api/model-quality/model-comparison`
 - `GET /api/model-quality/probability-coverage`
 - `GET /api/model-quality/clv-readiness`
 - `GET /api/model-quality/conviction`
@@ -670,6 +675,22 @@ Check coverage:
 ```bash
 curl http://127.0.0.1:8000/api/model-quality/probability-coverage
 ```
+
+### v0.8.9 Projection Reliability
+
+`player_history_v3` keeps the v2 component means, adds position-aware role classification, bounded minutes-regime detection, and a smoothed empirical probability stage. Probability evidence is stored as analytical, empirical-hybrid, and final calibrated values so Model Quality can compare each stage.
+
+Calibration profiles use grouped cluster-primary outcomes and monotonic isotonic knots. Profiles remain shadow-only until they have at least 40 outcomes across eight game dates. Rebuilding profiles is local and does not call an odds or stats provider:
+
+```bash
+curl http://127.0.0.1:8000/api/model-quality/probability-calibration
+curl -X POST http://127.0.0.1:8000/api/model-quality/probability-calibration/rebuild \
+  -H 'Content-Type: application/json' \
+  -d '{"model_version":"player_history_v3","dry_run":true}'
+curl http://127.0.0.1:8000/api/model-quality/model-comparison
+```
+
+New v3 projections also store an isolated v2 shadow projection for the same prop input. Shadow rows never affect board recommendations or readiness.
 
 ### CLV Readiness
 

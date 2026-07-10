@@ -9,11 +9,13 @@ from typing import Any
 
 from ..db import connect
 from .calibration import calibrate_recommendation
+from .probability_calibration import calibrated_probability
 from .player_splits import player_logs, player_splits
 from .stat_math import FANTASY_SCORING_NOTE, is_noisy_stat, prop_type_to_stat_key, safe_float, stat_value
 
 
-PLAYER_MODEL_VERSION = "player_history_v2"
+PLAYER_MODEL_VERSION = "player_history_v3"
+PLAYER_MODEL_V2_VERSION = "player_history_v2"
 PLAYER_MODEL_V1_VERSION = "player_history_v1"
 FALLBACK_MODEL_VERSION = "fallback_market_proxy_v0"
 MODEL_VERSION = FALLBACK_MODEL_VERSION
@@ -25,6 +27,7 @@ COMBO_COMPONENTS = {
     "pa": ("points", "assists"),
     "ra": ("rebounds", "assists"),
 }
+EMPIRICAL_PROBABILITY_PRIOR_WEIGHT = 20.0
 
 
 def american_to_implied_probability(price: int | None) -> float | None:
@@ -72,6 +75,13 @@ class ProjectionResult:
     last10_rate: float | None = None
     probability_more: float | None = None
     probability_less: float | None = None
+    raw_probability_more: float | None = None
+    raw_probability_less: float | None = None
+    empirical_probability_more: float | None = None
+    empirical_probability_less: float | None = None
+    calibrated_probability_more: float | None = None
+    calibrated_probability_less: float | None = None
+    probability_calibration_profile_id: int | None = None
     missing_data: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
 
@@ -177,6 +187,116 @@ def _minutes_projection_v2(logs: list[dict[str, Any]], minutes: dict[str, Any], 
         "recent_trend": trend,
         "adjustments": adjustments,
         "warnings": warnings,
+    }
+
+
+def _minutes_projection_v3(logs: list[dict[str, Any]], minutes: dict[str, Any], context: dict[str, Any] | None) -> dict[str, Any]:
+    result = _minutes_projection_v2(logs, minutes, context)
+    baseline = result.get("projected")
+    recent = [safe_float(log.get("minutes")) for log in logs[:3] if log.get("minutes") is not None]
+    prior = [safe_float(log.get("minutes")) for log in logs[3:8] if log.get("minutes") is not None]
+    recent_starts = [bool(log.get("started")) for log in logs[:3]]
+    prior_starts = [bool(log.get("started")) for log in logs[3:8]]
+    regime = {
+        "detected": False,
+        "confirmed": False,
+        "direction": None,
+        "recent_average": round(mean(recent), 3) if recent else None,
+        "prior_average": round(mean(prior), 3) if prior else None,
+        "difference": None,
+        "start_rate_change": None,
+        "adjustment": 0.0,
+        "reason": "At least eight logs are required for minutes regime detection.",
+    }
+    if len(logs) >= 8 and len(recent) == 3 and len(prior) == 5:
+        difference = mean(recent) - mean(prior)
+        recent_start_rate = sum(recent_starts) / len(recent_starts)
+        prior_start_rate = sum(prior_starts) / len(prior_starts)
+        start_rate_change = recent_start_rate - prior_start_rate
+        direction_consistent = (
+            difference >= 5 and sum(1 for value in recent if value >= mean(prior) + 3) >= 2
+        ) or (
+            difference <= -5 and sum(1 for value in recent if value <= mean(prior) - 3) >= 2
+        )
+        starts_consistent = abs(start_rate_change) >= 0.4 or recent_start_rate in {0.0, 1.0}
+        detected = abs(difference) >= 5
+        confirmed = detected and direction_consistent and starts_consistent
+        adjustment = _clamp(difference * 0.35, -4.0, 4.0) if confirmed else 0.0
+        regime.update(
+            {
+                "detected": detected,
+                "confirmed": confirmed,
+                "direction": "up" if difference > 0 else "down" if difference < 0 else None,
+                "difference": round(difference, 3),
+                "start_rate_change": round(start_rate_change, 3),
+                "adjustment": round(adjustment, 3),
+                "reason": (
+                    "Recent minutes and starting pattern confirm a rotation change."
+                    if confirmed
+                    else "Recent minutes changed, but the starting/rotation pattern is not consistent enough to move the mean."
+                    if detected
+                    else "Recent minutes remain within the established rotation range."
+                ),
+            }
+        )
+        if confirmed and baseline is not None:
+            result["projected_before_regime"] = baseline
+            result["projected"] = _clamp(
+                float(baseline) + adjustment,
+                float(result.get("minutes_floor") or 0.0),
+                float(result.get("minutes_ceiling") or 48.0),
+            )
+            result["adjustments"] = [
+                *(result.get("adjustments") or []),
+                {
+                    "type": "minutes_regime",
+                    "minutes": round(adjustment, 3),
+                    "before": round(float(baseline), 3),
+                    "after": round(float(result["projected"]), 3),
+                },
+            ]
+        elif detected:
+            result["minutes_confidence"] = max(20, int(result.get("minutes_confidence") or 75) - 8)
+            result["warnings"] = [
+                *(result.get("warnings") or []),
+                "Recent minutes suggest an unconfirmed rotation change; uncertainty is increased.",
+            ]
+    result["regime"] = regime
+    return result
+
+
+def _hybrid_empirical_probability(
+    mean_value: float,
+    line: float,
+    logs: list[dict[str, Any]],
+    stat_key: str,
+    analytical_more: float,
+) -> dict[str, Any]:
+    values = [float(stat_value(log, stat_key)) for log in logs[:20]]
+    if len(values) < 8:
+        return {
+            "probability_more": analytical_more,
+            "probability_less": 1.0 - analytical_more,
+            "sample_size": len(values),
+            "active": False,
+            "method": "analytical_fallback",
+            "warning": "At least eight logs are required for empirical probability blending.",
+        }
+    observed_mean = mean(values)
+    residual_more = sum(1 for value in values if mean_value + (value - observed_mean) > line)
+    empirical_more = residual_more / len(values)
+    blended_more = (
+        residual_more + EMPIRICAL_PROBABILITY_PRIOR_WEIGHT * analytical_more
+    ) / (len(values) + EMPIRICAL_PROBABILITY_PRIOR_WEIGHT)
+    return {
+        "probability_more": max(0.01, min(0.99, blended_more)),
+        "probability_less": max(0.01, min(0.99, 1.0 - blended_more)),
+        "empirical_more": round(empirical_more, 6),
+        "sample_size": len(values),
+        "active": True,
+        "method": "centered_empirical_with_analytical_prior",
+        "prior_weight": int(EMPIRICAL_PROBABILITY_PRIOR_WEIGHT),
+        "warning": None,
     }
 
 
@@ -438,7 +558,11 @@ def _recent_logs_for_player(player_id: int) -> list[dict[str, Any]]:
     return player_logs(player_id, limit=20)
 
 
-def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
+def _project_with_history(
+    snapshot: dict,
+    context: dict[str, Any] | None = None,
+    model_version: str = PLAYER_MODEL_VERSION,
+) -> ProjectionResult | None:
     if not snapshot.get("player_id"):
         return None
     player_id = int(snapshot["player_id"])
@@ -455,7 +579,11 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         return None
 
     minutes = splits["minutes"]
-    minutes_projection = _minutes_projection_v2(logs, minutes, context)
+    minutes_projection = (
+        _minutes_projection_v3(logs, minutes, context)
+        if model_version == PLAYER_MODEL_VERSION
+        else _minutes_projection_v2(logs, minutes, context)
+    )
     projected_minutes = minutes_projection.get("projected")
     noisy = is_noisy_stat(stat_key)
     rate_projection = _project_rate_v2(splits, stat_key, noisy) if stat_splits else {}
@@ -506,8 +634,43 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         uncertainty_scale += 0.08
     uncertainty_scale = min(1.85, max(0.9, uncertainty_scale))
 
-    probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
-    probability_less = 1.0 - probability_more
+    raw_probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
+    raw_probability_less = 1.0 - raw_probability_more
+    empirical = (
+        _hybrid_empirical_probability(projected_mean, line, logs, stat_key, raw_probability_more)
+        if model_version == PLAYER_MODEL_VERSION
+        else {
+            "probability_more": raw_probability_more,
+            "probability_less": raw_probability_less,
+            "sample_size": len(logs),
+            "active": False,
+            "method": "player_history_v2_analytical",
+            "warning": None,
+        }
+    )
+    empirical_probability_more = float(empirical["probability_more"])
+    empirical_probability_less = float(empirical["probability_less"])
+    selected_side = "MORE" if empirical_probability_more >= empirical_probability_less else "LESS"
+    selected_probability = empirical_probability_more if selected_side == "MORE" else empirical_probability_less
+    profile = (
+        calibrated_probability(model_version, prop_type, selected_side, selected_probability)
+        if model_version == PLAYER_MODEL_VERSION
+        else {
+            "probability": selected_probability,
+            "profile_id": None,
+            "scope_key": None,
+            "sample_count": 0,
+            "active": False,
+            "warning": "Shadow v2 projection does not apply v3 calibration profiles.",
+        }
+    )
+    calibrated_selected = float(profile["probability"])
+    if selected_side == "MORE":
+        probability_more = calibrated_selected
+        probability_less = 1.0 - calibrated_selected
+    else:
+        probability_less = calibrated_selected
+        probability_more = 1.0 - calibrated_selected
 
     market_more, market_less = no_vig_probabilities(snapshot.get("over_price"), snapshot.get("under_price"))
     edge = abs(max(probability_more, probability_less) - 0.5)
@@ -532,8 +695,8 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         market_less,
     )
     drivers = [
-        f"Projected minutes v2: {projected_minutes:.1f} (confidence {minutes_projection.get('minutes_confidence')}).",
-        f"Component projection v2: {component_projection.get('kind')}.",
+        f"Projected minutes {'v3' if model_version == PLAYER_MODEL_VERSION else 'v2'}: {projected_minutes:.1f} (confidence {minutes_projection.get('minutes_confidence')}).",
+        f"Component projection {'v3' if model_version == PLAYER_MODEL_VERSION else 'v2'}: {component_projection.get('kind')}.",
         "Projection uses player logs, component rates, and bounded context adjustments.",
     ]
     if projected_rate is not None:
@@ -551,7 +714,7 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         risks.extend(missing_data)
 
     evidence = {
-        "model_version": PLAYER_MODEL_VERSION,
+        "model_version": model_version,
         "minutes": {
             "projected": round(projected_minutes, 3),
             "season_avg": minutes.get("season_avg"),
@@ -578,6 +741,16 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
             "minutes_confidence": minutes_projection.get("minutes_confidence"),
             "minutes_volatility_score": minutes_projection.get("volatility_score"),
             "stat_family_noisy": noisy,
+        },
+        "probability_model": {
+            "analytical_more": round(raw_probability_more, 6),
+            "analytical_less": round(raw_probability_less, 6),
+            "empirical_hybrid_more": round(empirical_probability_more, 6),
+            "empirical_hybrid_less": round(empirical_probability_less, 6),
+            "calibrated_more": round(probability_more, 6),
+            "calibrated_less": round(probability_less, 6),
+            "empirical": empirical,
+            "calibration": profile,
         },
         "projection_diagnostics": {
             "warnings": [*(minutes_projection.get("warnings") or []), *mean_adjustment_warnings],
@@ -610,12 +783,12 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         risks=risks,
         missing_data=missing_data,
         evidence=evidence,
-        model_version=PLAYER_MODEL_VERSION,
+        model_version=model_version,
     )
     inputs_hash = hashlib.sha256(
         json.dumps(
             {
-                "model_version": PLAYER_MODEL_VERSION,
+                "model_version": model_version,
                 "prop_snapshot_id": snapshot.get("id"),
                 "player_id": player_id,
                 "prop_type": prop_type,
@@ -643,13 +816,20 @@ def _project_with_history(snapshot: dict, context: dict[str, Any] | None = None)
         drivers=drivers,
         risks=risks,
         inputs_hash=inputs_hash,
-        model_version=PLAYER_MODEL_VERSION,
+        model_version=model_version,
         projected_minutes=round(projected_minutes, 3),
         season_rate=season_rate,
         last5_rate=last5_rate,
         last10_rate=last10_rate,
         probability_more=round(probability_more, 4),
         probability_less=round(probability_less, 4),
+        raw_probability_more=round(raw_probability_more, 4),
+        raw_probability_less=round(raw_probability_less, 4),
+        empirical_probability_more=round(empirical_probability_more, 4),
+        empirical_probability_less=round(empirical_probability_less, 4),
+        calibrated_probability_more=round(probability_more, 4),
+        calibrated_probability_less=round(probability_less, 4),
+        probability_calibration_profile_id=profile.get("profile_id"),
         missing_data=missing_data,
         evidence=evidence,
     )
@@ -751,10 +931,14 @@ def _fallback_projection(snapshot: dict, missing_data: list[str] | None = None, 
 
 
 def project_prop(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult:
-    history = _project_with_history(snapshot, context=context)
+    history = _project_with_history(snapshot, context=context, model_version=PLAYER_MODEL_VERSION)
     if history is not None:
         return history
     return _fallback_projection(snapshot, context=context)
+
+
+def project_prop_v2(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
+    return _project_with_history(snapshot, context=context, model_version=PLAYER_MODEL_V2_VERSION)
 
 
 def distribution_stub(mean: float, line: float, prop_type: str) -> dict:

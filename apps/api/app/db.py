@@ -83,6 +83,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "team_assignment_confidence REAL",
         "team_assignment_warnings_json TEXT NOT NULL DEFAULT '[]'",
         "team_assignment_updated_at TEXT",
+        "position_name TEXT",
+        "position_abbreviation TEXT",
     ):
         _add_column(conn, "players", definition)
     for row in conn.execute("SELECT id, name FROM players WHERE normalized_name IS NULL OR normalized_name = ''").fetchall():
@@ -194,6 +196,13 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "risks_json TEXT NOT NULL DEFAULT '[]'",
         "missing_data_json TEXT NOT NULL DEFAULT '[]'",
         "evidence_json TEXT NOT NULL DEFAULT '{}'",
+        "raw_probability_more REAL",
+        "raw_probability_less REAL",
+        "empirical_probability_more REAL",
+        "empirical_probability_less REAL",
+        "calibrated_probability_more REAL",
+        "calibrated_probability_less REAL",
+        "probability_calibration_profile_id INTEGER",
     ):
         _add_column(conn, "prop_projections", definition)
 
@@ -615,6 +624,36 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
         );
 
+        CREATE TABLE IF NOT EXISTS probability_calibration_profiles (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          model_version TEXT NOT NULL,
+          scope_key TEXT NOT NULL,
+          market_family TEXT,
+          side TEXT,
+          sample_count INTEGER NOT NULL DEFAULT 0,
+          game_date_count INTEGER NOT NULL DEFAULT 0,
+          knots_json TEXT NOT NULL DEFAULT '[]',
+          summary_json TEXT NOT NULL DEFAULT '{}',
+          trained_through TEXT,
+          active INTEGER NOT NULL DEFAULT 0,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS shadow_projection_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL,
+          model_version TEXT NOT NULL,
+          projected_mean REAL NOT NULL,
+          probability_more REAL,
+          probability_less REAL,
+          confidence INTEGER,
+          label TEXT,
+          side TEXT,
+          evidence_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+        );
+
         CREATE TABLE IF NOT EXISTS context_refresh_runs (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           status TEXT NOT NULL,
@@ -803,6 +842,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_notifications_dedupe ON notifications(dedupe_key, created_at);
         CREATE INDEX IF NOT EXISTS idx_prop_conviction_snapshots_prop ON prop_conviction_snapshots(prop_snapshot_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_prop_conviction_snapshots_label ON prop_conviction_snapshots(conviction_label, created_at);
+        CREATE INDEX IF NOT EXISTS idx_probability_calibration_profiles_scope ON probability_calibration_profiles(model_version, scope_key, active, created_at);
+        CREATE INDEX IF NOT EXISTS idx_shadow_projection_snapshots_prop ON shadow_projection_snapshots(prop_snapshot_id, model_version, created_at);
         CREATE INDEX IF NOT EXISTS idx_context_refresh_runs_started ON context_refresh_runs(started_at);
         CREATE INDEX IF NOT EXISTS idx_context_player_updates_run ON context_player_updates(context_run_id, game_id, player_id);
         CREATE INDEX IF NOT EXISTS idx_context_prop_impacts_run ON context_prop_impacts(context_run_id, game_id, player_id);
@@ -889,6 +930,8 @@ CREATE TABLE IF NOT EXISTS players (
   team_id INTEGER,
   sport TEXT NOT NULL DEFAULT 'WNBA',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  position_name TEXT,
+  position_abbreviation TEXT,
   FOREIGN KEY(team_id) REFERENCES teams(id),
   UNIQUE(name, team_id, sport)
 );
@@ -1006,6 +1049,13 @@ CREATE TABLE IF NOT EXISTS prop_projections (
   fair_line REAL,
   confidence INTEGER NOT NULL,
   inputs_hash TEXT NOT NULL,
+  raw_probability_more REAL,
+  raw_probability_less REAL,
+  empirical_probability_more REAL,
+  empirical_probability_less REAL,
+  calibrated_probability_more REAL,
+  calibrated_probability_less REAL,
+  probability_calibration_profile_id INTEGER,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id)
 );
@@ -1486,6 +1536,42 @@ CREATE TABLE IF NOT EXISTS calibration_buckets (
   hits INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS probability_calibration_profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  model_version TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  market_family TEXT,
+  side TEXT,
+  sample_count INTEGER NOT NULL DEFAULT 0,
+  game_date_count INTEGER NOT NULL DEFAULT 0,
+  knots_json TEXT NOT NULL DEFAULT '[]',
+  summary_json TEXT NOT NULL DEFAULT '{}',
+  trained_through TEXT,
+  active INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_probability_calibration_profiles_scope
+  ON probability_calibration_profiles(model_version, scope_key, active, created_at);
+
+CREATE TABLE IF NOT EXISTS shadow_projection_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prop_snapshot_id INTEGER NOT NULL,
+  model_version TEXT NOT NULL,
+  projected_mean REAL NOT NULL,
+  probability_more REAL,
+  probability_less REAL,
+  confidence INTEGER,
+  label TEXT,
+  side TEXT,
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_shadow_projection_snapshots_prop
+  ON shadow_projection_snapshots(prop_snapshot_id, model_version, created_at);
 
 CREATE TABLE IF NOT EXISTS player_game_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

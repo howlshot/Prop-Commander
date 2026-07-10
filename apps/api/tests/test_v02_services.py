@@ -184,7 +184,11 @@ def test_espn_fixture_normalizes_teams_players_games_and_logs(temp_db: Path) -> 
                         {
                             "athletes": [
                                 {
-                                    "athlete": {"id": "99", "displayName": "Test Player"},
+                                    "athlete": {
+                                        "id": "99",
+                                        "displayName": "Test Player",
+                                        "position": {"name": "Center", "displayName": "Center", "abbreviation": "C"},
+                                    },
                                     "starter": True,
                                     "stats": ["31", "20", "8-15", "2-5", "2-2", "7", "5", "2", "1", "1", "1", "6", "2", "+8"],
                                 }
@@ -202,7 +206,9 @@ def test_espn_fixture_normalizes_teams_players_games_and_logs(temp_db: Path) -> 
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) AS count FROM teams").fetchone()["count"] == 2
         assert conn.execute("SELECT COUNT(*) AS count FROM players").fetchone()["count"] == 1
+        position = conn.execute("SELECT position_name, position_abbreviation FROM players").fetchone()
         log = conn.execute("SELECT points, rebounds, assists, three_pointers_made FROM player_game_logs").fetchone()
+    assert dict(position) == {"position_name": "Center", "position_abbreviation": "C"}
     assert dict(log) == {"points": 20, "rebounds": 7, "assists": 5, "three_pointers_made": 2}
 
 
@@ -216,7 +222,7 @@ def test_entity_matching_resolves_normalized_names_and_reports_unmatched(temp_db
     assert find_player_match("No Match")["matched"] is False
 
 
-def test_player_history_v2_projection_includes_minutes_rates_and_missing_data(temp_db: Path) -> None:
+def test_active_player_history_projection_includes_minutes_rates_and_missing_data(temp_db: Path) -> None:
     player_id = ensure_player("test", "p2", "History Player")
     _insert_player_logs(player_id, count=10, points=18, minutes=30)
     projection = project_prop(
@@ -230,7 +236,7 @@ def test_player_history_v2_projection_includes_minutes_rates_and_missing_data(te
             "bookmaker": "Test Book",
         }
     )
-    assert projection.model_version == "player_history_v2"
+    assert projection.model_version == "player_history_v3"
     assert projection.projected_minutes == 30
     assert projection.season_rate == pytest.approx(0.6)
     assert projection.evidence["minutes_projection"]["projected"] == 30
