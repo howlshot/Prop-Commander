@@ -13,7 +13,7 @@ from starlette.types import Scope
 
 from .db import init_db
 from .routers.api import router
-from .services.scheduler import start_scheduler_loop, stop_scheduler_loop
+from .services.scheduler import disable_background_schedules
 
 
 class SPAStaticFiles(StaticFiles):
@@ -33,11 +33,8 @@ class SPAStaticFiles(StaticFiles):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
-    start_scheduler_loop()
-    try:
-        yield
-    finally:
-        await stop_scheduler_loop()
+    disable_background_schedules()
+    yield
 
 
 app = FastAPI(title="Prop Commander API", version="0.1.0", lifespan=lifespan)

@@ -34,7 +34,7 @@ def test_operator_slate_aggregates_current_board_without_domain_writes(temp_db: 
     assert payload["board"]["ready_edges"] == 1
     assert payload["conviction_evaluation"]["clean_candidate_count"] == 1
     assert payload["watchlist"]["active"] == 0
-    assert payload["quota"]["market_mode"] == "major"
+    assert payload["quota"]["market_mode"] == "core"
     assert payload["recommended_next_action"] in {"refresh_context", "dry_run_conviction_eval", "watch_clean_eval_candidates"}
     assert _operator_runs_count() == before_runs
 
@@ -67,7 +67,7 @@ def test_operator_major_refresh_requires_quota_confirmation(temp_db: Path) -> No
     payload = response.json()
     assert payload["status"] == "skipped"
     assert payload["summary"]["reason"].startswith("confirm_spend_quota")
-    assert payload["summary"]["estimate"]["market_mode"] == "major"
+    assert payload["summary"]["estimate"]["market_mode"] == "core"
 
 
 def test_operator_watch_clean_excludes_context_warning_candidates(temp_db: Path) -> None:

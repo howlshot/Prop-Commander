@@ -422,7 +422,6 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                   CASE r.label WHEN 'PLAY' THEN 1 WHEN 'LEAN' THEN 2 WHEN 'PASS' THEN 3 ELSE 4 END,
                   pp.confidence DESC,
                   g.commence_time ASC
-                LIMIT 300
                 """,
                 params,
             ).fetchall()

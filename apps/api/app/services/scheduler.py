@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
 
 from ..config import get_settings
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
@@ -34,15 +32,13 @@ HERMES_JOBS = {"hermes_context_review"}
 EXTERNAL_JOBS = ODDS_JOBS | {"bovada_source_capture", "injury_refresh", "stats_refresh", "hermes_context_review"}
 LOCAL_JOBS = {"watchlist_summary_refresh", "closing_line_compute", "grade_final_games", "model_quality_activation"}
 NO_FORCE_JOBS = ODDS_JOBS
-RUNNING_TASK: asyncio.Task[None] | None = None
-STOP_EVENT: asyncio.Event | None = None
 
 
 JOB_DEFINITIONS: dict[str, dict[str, Any]] = {
     "trusted_major_board_refresh": {
-        "label": "Trusted major board refresh",
-        "description": "Refresh The Odds API major WNBA prop board plus spreads/totals.",
-        "config": {"market_mode": "major", "include_h2h": False},
+        "label": "Trusted core board refresh",
+        "description": "Manually refresh points, rebounds, assists, threes, spreads, and totals.",
+        "config": {"market_mode": "core", "include_h2h": False},
     },
     "trusted_game_context_refresh": {
         "label": "Trusted game context refresh",
@@ -193,7 +189,6 @@ def _next_action_for_job(job_name: str, status: str, summary: dict[str, Any]) ->
         return "Open Results or Model Quality to inspect new grading coverage."
     return "Review scheduler status and continue the daily workflow."
 
-
 def seed_scheduler_jobs() -> None:
     settings = get_settings()
     with connect() as conn:
@@ -215,6 +210,36 @@ def seed_scheduler_jobs() -> None:
                     json_dumps(definition.get("config") or {}),
                 ),
             )
+
+
+def disable_background_schedules() -> None:
+    """Permanently keep the legacy scheduler registry in manual-run mode."""
+    seed_scheduler_jobs()
+    with connect() as conn:
+        conn.execute(
+            """
+            UPDATE scheduler_jobs
+            SET enabled = 0,
+                schedule_type = 'manual',
+                interval_minutes = NULL,
+                cron_expression = NULL,
+                run_window_start = NULL,
+                run_window_end = NULL,
+                next_run_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE enabled != 0
+               OR schedule_type != 'manual'
+               OR next_run_at IS NOT NULL
+               OR interval_minutes IS NOT NULL
+               OR cron_expression IS NOT NULL
+               OR run_window_start IS NOT NULL
+               OR run_window_end IS NOT NULL
+            """
+        )
+        conn.execute(
+            "UPDATE scheduler_jobs SET config_json = ? WHERE job_name = 'trusted_major_board_refresh'",
+            (json_dumps(JOB_DEFINITIONS["trusted_major_board_refresh"]["config"]),),
+        )
 
 
 def _jobs() -> list[dict[str, Any]]:
@@ -259,6 +284,7 @@ def _recent_runs(job_name: str | None = None, status: str | None = None, limit: 
 
 
 def list_scheduler_jobs() -> dict[str, Any]:
+    disable_background_schedules()
     return {"jobs": _jobs()}
 
 
@@ -273,10 +299,10 @@ def update_scheduler_job(job_name: str, payload: dict[str, Any]) -> dict[str, An
     if not existing:
         seed_scheduler_jobs()
         existing = _job(job_name)
+    if payload.get("enabled") or payload.get("schedule_type") not in {None, "manual"}:
+        raise ValueError("Background scheduling has been removed. Jobs can only be run manually.")
     config = {**((existing or {}).get("config") or {}), **(payload.get("config") or {})}
-    schedule_type = str(payload.get("schedule_type") or (existing or {}).get("schedule_type") or "manual")
-    if schedule_type not in {"manual", "interval", "daily_slots"}:
-        raise ValueError("schedule_type must be manual, interval, or daily_slots")
+    schedule_type = "manual"
     with connect() as conn:
         conn.execute(
             """
@@ -292,20 +318,13 @@ def update_scheduler_job(job_name: str, payload: dict[str, Any]) -> dict[str, An
             WHERE job_name = ?
             """,
             (
-                None if "enabled" not in payload else (1 if payload.get("enabled") else 0),
+                0,
                 schedule_type,
-                payload.get("interval_minutes", (existing or {}).get("interval_minutes")),
-                payload.get("run_window_start", (existing or {}).get("run_window_start")),
-                payload.get("run_window_end", (existing or {}).get("run_window_end")),
+                None,
+                None,
+                None,
                 json_dumps(config),
-                _next_run_at(
-                    {
-                        **(existing or {}),
-                        "schedule_type": schedule_type,
-                        "interval_minutes": payload.get("interval_minutes", (existing or {}).get("interval_minutes")),
-                        "run_window_start": payload.get("run_window_start", (existing or {}).get("run_window_start")),
-                    }
-                ),
+                None,
                 job_name,
             ),
         )
@@ -315,10 +334,11 @@ def update_scheduler_job(job_name: str, payload: dict[str, Any]) -> dict[str, An
 def _settings_status() -> dict[str, Any]:
     settings = get_settings()
     return {
-        "enabled": settings.scheduler_enabled,
-        "mode": settings.scheduler_mode,
+        "enabled": False,
+        "background_removed": True,
+        "mode": "manual_only",
         "timezone": settings.scheduler_timezone,
-        "run_on_startup": settings.scheduler_run_on_startup,
+        "run_on_startup": False,
         "min_odds_requests_remaining": settings.scheduler_min_odds_requests_remaining,
         "daily_odds_request_budget": settings.scheduler_daily_odds_request_budget,
         "bovada_captures_enabled": settings.scheduler_enable_bovada_captures,
@@ -348,6 +368,7 @@ def storage_usage() -> dict[str, Any]:
 
 
 def scheduler_status() -> dict[str, Any]:
+    disable_background_schedules()
     latest_odds = latest_sync("the_odds_api")
     validation = source_validation(days=7)
     return {
@@ -368,7 +389,7 @@ def scheduler_status() -> dict[str, Any]:
         "notifications": list_notifications(limit=10),
         "freshness": freshness_indicators(),
         "storage": storage_usage(),
-        "warnings": [] if get_settings().scheduler_enabled else ["Scheduler background loop is disabled by default."],
+        "warnings": ["Background scheduling is removed. External and local jobs run only from explicit manual actions."],
     }
 
 
@@ -404,65 +425,6 @@ def _next_capture_slot(validation: dict[str, Any]) -> str:
         if slot not in latest:
             return slot
     return "manual"
-
-
-def _next_run_at(job: dict[str, Any]) -> str | None:
-    schedule_type = str(job.get("schedule_type") or "manual")
-    if schedule_type == "manual":
-        return None
-    tz = ZoneInfo(str(job.get("timezone") or get_settings().scheduler_timezone))
-    now_local = datetime.now(tz)
-    if schedule_type == "interval":
-        minutes = int(job.get("interval_minutes") or 0)
-        if minutes <= 0:
-            return None
-        last = _parse_time(job.get("last_run_at"))
-        base = last or _now()
-        return (base + timedelta(minutes=minutes)).isoformat()
-    times = [part.strip() for part in str(job.get("run_window_start") or "").split(",") if part.strip()]
-    for item in times:
-        hour, minute = _parse_hhmm(item)
-        candidate = now_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if candidate > now_local:
-            return candidate.astimezone(timezone.utc).isoformat()
-    if times:
-        hour, minute = _parse_hhmm(times[0])
-        return (now_local + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
-    return None
-
-
-def _parse_hhmm(value: str) -> tuple[int, int]:
-    try:
-        hour, minute = value.split(":", 1)
-        return max(0, min(int(hour), 23)), max(0, min(int(minute), 59))
-    except Exception:
-        return 0, 0
-
-
-def _parse_time(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
-
-
-def _due(job: dict[str, Any]) -> bool:
-    if not job.get("enabled"):
-        return False
-    next_run = _parse_time(job.get("next_run_at"))
-    if next_run:
-        return next_run <= _now()
-    schedule_type = str(job.get("schedule_type") or "manual")
-    if schedule_type == "interval":
-        minutes = int(job.get("interval_minutes") or 0)
-        last = _parse_time(job.get("last_run_at"))
-        return minutes > 0 and (last is None or _now() - last >= timedelta(minutes=minutes))
-    return False
 
 
 def _acquire_lock(job_name: str, ttl_seconds: int = 900) -> tuple[bool, str]:
@@ -580,7 +542,7 @@ def _notify_for_run(run_id: int, job_name: str, status: str, dry_run: bool, summ
 def _finish_run(run_id: int, job_name: str, status: str, started: float, summary: dict[str, Any], warnings: list[str], error: str | None = None, dry_run: bool = False) -> dict[str, Any]:
     latest_odds = latest_sync("the_odds_api")
     duration_ms = int((time.perf_counter() - started) * 1000)
-    next_run_at = _next_run_at({**(_job(job_name) or {}), "last_run_at": _iso()})
+    next_run_at = None
     summary = _enrich_summary(job_name, status, dry_run, summary, warnings)
     with connect() as conn:
         conn.execute(
@@ -683,19 +645,25 @@ async def run_scheduler_job(
 
 async def _execute_job(job_name: str, config: dict[str, Any], *, force: bool, dry_run: bool) -> dict[str, Any]:
     if job_name == "trusted_major_board_refresh":
-        payload = {"market_mode": "major", "include_h2h": False, "force": force, "dry_run": dry_run}
+        payload = {
+            "market_mode": "core",
+            "include_h2h": False,
+            "force": force,
+            "dry_run": dry_run,
+            "confirm_spend_quota": bool(config.get("confirm_spend_quota")),
+        }
         return await refresh_current_board({**payload, **{k: v for k, v in config.items() if k in {"include_h2h"}}})
     if job_name == "trusted_game_context_refresh":
-        payload = {"market_mode": "game_context_only", "include_h2h": bool(config.get("include_h2h", False)), "force": force, "dry_run": dry_run}
+        payload = {"market_mode": "game_context_only", "include_h2h": bool(config.get("include_h2h", False)), "force": force, "dry_run": dry_run, "confirm_spend_quota": bool(config.get("confirm_spend_quota"))}
         result = await refresh_today(payload)
         return {"status": result.get("status", "success"), "odds": result, "warnings": result.get("warnings") or []}
     if job_name == "trusted_watchlist_refresh":
-        payload = {"market_mode": "watchlist_only", "include_h2h": False, "force": force, "dry_run": dry_run}
+        payload = {"market_mode": "watchlist_only", "include_h2h": False, "force": force, "dry_run": dry_run, "confirm_spend_quota": bool(config.get("confirm_spend_quota"))}
         odds = await refresh_today(payload)
         watchlist = {"status": "dry_run"} if dry_run else refresh_watchlist_items()
         return {"status": odds.get("status", "success"), "odds": odds, "watchlist": watchlist, "warnings": odds.get("warnings") or []}
     if job_name == "secondary_markets_refresh":
-        payload = {"market_mode": "secondary_only", "include_h2h": False, "force": force, "dry_run": dry_run}
+        payload = {"market_mode": "secondary_only", "include_h2h": False, "force": force, "dry_run": dry_run, "confirm_spend_quota": bool(config.get("confirm_spend_quota"))}
         result = await refresh_today(payload)
         return {"status": result.get("status", "success"), "odds": result, "warnings": result.get("warnings") or []}
     if job_name == "bovada_source_capture":
@@ -820,6 +788,7 @@ async def run_daily_cycle(
     include_supplemental_sources: bool = False,
     include_local_jobs: bool = True,
     force: bool = False,
+    confirm_spend_quota: bool = False,
 ) -> dict[str, Any]:
     no_paid_calls = bool(no_paid_calls or mode == "no_paid_calls")
     steps: list[dict[str, Any]] = []
@@ -852,7 +821,13 @@ async def run_daily_cycle(
         else:
             order.append(job_name)
     for job_name in order:
-        run = await run_scheduler_job(job_name, trigger_type="daily_cycle", dry_run=dry_run, force=force)
+        run = await run_scheduler_job(
+            job_name,
+            trigger_type="daily_cycle",
+            dry_run=dry_run,
+            force=force,
+            config_override={"confirm_spend_quota": confirm_spend_quota},
+        )
         steps.append({"job_name": job_name, "run": run})
         warnings.extend(run.get("warnings") or [])
         if job_name == "trusted_major_board_refresh" and run.get("status") == "failed":
@@ -952,42 +927,3 @@ def _daily_cycle_next_action(skipped_jobs: list[dict[str, Any]], warnings: list[
     if "no_paid_calls" in reasons:
         return "No-paid-calls cycle finished; live odds and supplemental sources were intentionally skipped."
     return "Review scheduler status and continue the daily workflow."
-
-
-async def _scheduler_loop() -> None:
-    settings = get_settings()
-    if settings.scheduler_run_on_startup:
-        for job in _jobs():
-            if job.get("enabled") and _due(job):
-                await run_scheduler_job(str(job["job_name"]), trigger_type="startup", dry_run=False)
-    while STOP_EVENT is not None and not STOP_EVENT.is_set():
-        for job in _jobs():
-            if _due(job):
-                await run_scheduler_job(str(job["job_name"]), trigger_type="scheduled", dry_run=False)
-        try:
-            await asyncio.wait_for(STOP_EVENT.wait(), timeout=60 if STOP_EVENT else 60)
-        except asyncio.TimeoutError:
-            continue
-
-
-def start_scheduler_loop() -> None:
-    global RUNNING_TASK, STOP_EVENT
-    seed_scheduler_jobs()
-    settings = get_settings()
-    if not settings.scheduler_enabled or RUNNING_TASK is not None:
-        return
-    STOP_EVENT = asyncio.Event()
-    RUNNING_TASK = asyncio.create_task(_scheduler_loop())
-
-
-async def stop_scheduler_loop() -> None:
-    global RUNNING_TASK, STOP_EVENT
-    if STOP_EVENT is not None:
-        STOP_EVENT.set()
-    if RUNNING_TASK is not None:
-        try:
-            await RUNNING_TASK
-        except asyncio.CancelledError:
-            pass
-    RUNNING_TASK = None
-    STOP_EVENT = None

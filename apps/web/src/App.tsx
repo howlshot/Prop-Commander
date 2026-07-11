@@ -70,7 +70,6 @@ import type {
   PropRow,
   ResultsData,
   SchedulerStatus,
-  SchedulerDailyCyclePayload,
   SourceCoverage,
   SourceValidation,
   WatchlistData,
@@ -486,9 +485,9 @@ function OperatorPage() {
     setError(null);
     try {
       if (step === "refresh_major_board" && !options.dryRun && !options.confirmSpendQuota) {
-        const approved = window.confirm("Refresh major markets now? This can spend Odds API credits.");
+        const approved = window.confirm("Refresh core props and game context now? This can spend Odds API credits.");
         if (!approved) {
-          setMessage("Major board refresh canceled.");
+          setMessage("Core board refresh canceled.");
           setBusyStep(null);
           return;
         }
@@ -569,8 +568,8 @@ function OperatorPage() {
               onDryRun={() => runStep("estimate_refresh", { dryRun: true })}
             />
             <OperatorStepRow
-              title="Refresh major board"
-              detail="Explicit trusted Odds refresh using major markets only."
+              title="Refresh core board"
+              detail="Explicit trusted Odds refresh using core props plus spreads and totals."
               busy={busyStep === "refresh_major_board"}
               onDryRun={() => runStep("refresh_major_board", { dryRun: true })}
               onRun={() => runStep("refresh_major_board", { dryRun: false, confirmSpendQuota: true })}
@@ -707,7 +706,7 @@ function operatorStepShortLabel(step: string) {
 function operatorStepDescription(step: string | null | undefined) {
   const descriptions: Record<string, string> = {
     estimate_refresh: "Check refresh cost before spending quota.",
-    refresh_major_board: "Refresh major markets only, with explicit quota confirmation.",
+    refresh_major_board: "Refresh core props plus game context, with explicit quota confirmation.",
     refresh_context: "Run pre-game context refresh.",
     hermes_review: "Run advisory Hermes context review.",
     dry_run_conviction_eval: "Preview conviction candidates.",
@@ -846,6 +845,7 @@ function Dashboard() {
   const [propType, setPropType] = useState("all");
   const [book, setBook] = useState("all");
   const [sortBy, setSortBy] = useState("edge");
+  const [refreshMode, setRefreshMode] = useState<OddsRefreshPayload["market_mode"]>("core");
   const [showAllOffers, setShowAllOffers] = useState(true);
   const [reviewExpanded, setReviewExpanded] = useState(false);
   const [watchedKeys, setWatchedKeys] = useState<Set<string>>(new Set());
@@ -999,7 +999,13 @@ function Dashboard() {
     setRefreshing(true);
     setError(null);
     try {
-      await api.refreshToday();
+      const estimate = await api.estimateOddsRefresh({ market_mode: refreshMode, include_h2h: false });
+      const remaining = estimate.latest_requests_remaining ?? "unknown";
+      const confirmed = window.confirm(
+        `Refresh ${refreshMode?.replace(/_/g, " ")} markets for ${estimate.event_count} games? Estimated cost: ${estimate.estimated_total_credits} credits. Known remaining: ${remaining}.`
+      );
+      if (!confirmed) return;
+      await api.refreshToday({ market_mode: refreshMode, include_h2h: false, confirm_spend_quota: true });
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Refresh failed");
@@ -1134,16 +1140,25 @@ function Dashboard() {
             Filtered first to the modelable markets: points, rebounds, assists, threes, combos, and fantasy.
           </p>
         </div>
-        <button className="primary-button" onClick={refresh} disabled={refreshing}>
-          {refreshing ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
-          <span>{refreshing ? "Refreshing" : "Refresh board"}</span>
-        </button>
+        <div className="button-row">
+          <select value={refreshMode} onChange={(event) => setRefreshMode(event.currentTarget.value as OddsRefreshPayload["market_mode"])} aria-label="Odds refresh mode">
+            <option value="core">Core + context</option>
+            <option value="core_props_only">Core props only</option>
+            <option value="major">Major + context</option>
+            <option value="watchlist_only">Watchlist only</option>
+            <option value="game_context_only">Game context only</option>
+          </select>
+          <button className="primary-button" onClick={refresh} disabled={refreshing}>
+            {refreshing ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
+            <span>{refreshing ? "Refreshing" : "Estimate + refresh"}</span>
+          </button>
+        </div>
       </section>
 
       {error && <Alert tone="danger" text={error} />}
       {watchMessage && <Alert tone={watchMessage.includes("failed") || watchMessage.includes("not") ? "danger" : "warning"} text={watchMessage} />}
       {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
-      {boardFreshness && <Alert tone="info" text={`Latest scheduled board refresh: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.started_at)}.`} />}
+      {boardFreshness && <Alert tone="info" text={`Latest recorded board refresh: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.started_at)}.`} />}
       {schedulerWarning && <Alert tone={schedulerWarning.level === "error" ? "danger" : "warning"} text={`${schedulerWarning.title}: ${schedulerWarning.message}`} />}
       {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
@@ -3657,11 +3672,20 @@ function SettingsPage() {
       setRefreshingStats(false);
     }
   }
-  async function refreshCurrentBoard(payload: OddsRefreshPayload = { market_mode: "major" }) {
+  async function refreshCurrentBoard(payload: OddsRefreshPayload = { market_mode: "core" }) {
     setRefreshingCurrent(true);
     setError(null);
     try {
-      setRefreshResult(await api.refreshCurrentBoard(payload));
+      let finalPayload = payload;
+      if (!payload.dry_run) {
+        const estimate = await api.estimateOddsRefresh(payload);
+        const confirmed = window.confirm(
+          `Run ${String(payload.market_mode ?? "core").replace(/_/g, " ")} refresh? Estimated cost: ${estimate.estimated_total_credits} credits across ${estimate.event_count} games. Known remaining: ${estimate.latest_requests_remaining ?? "unknown"}.`
+        );
+        if (!confirmed) return;
+        finalPayload = { ...payload, confirm_spend_quota: true };
+      }
+      setRefreshResult(await api.refreshCurrentBoard(finalPayload));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Current-board refresh failed");
@@ -3751,33 +3775,12 @@ function SettingsPage() {
     setRefreshingCurrent(true);
     setError(null);
     try {
-      setRefreshResult(await api.runSchedulerJob(jobName, { dry_run: dryRun }));
+      const paidOddsJob = ["trusted_major_board_refresh", "trusted_game_context_refresh", "trusted_watchlist_refresh", "secondary_markets_refresh"].includes(jobName);
+      if (!dryRun && paidOddsJob && !window.confirm("This manual operation can spend Odds API credits. Run it now?")) return;
+      setRefreshResult(await api.runSchedulerJob(jobName, { dry_run: dryRun, confirm_spend_quota: !dryRun && paidOddsJob }));
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Scheduler job failed");
-    } finally {
-      setRefreshingCurrent(false);
-    }
-  }
-  async function toggleSchedulerJob(jobName: string, enabled: boolean) {
-    setError(null);
-    try {
-      await api.updateSchedulerJob(jobName, { enabled });
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Scheduler update failed");
-    }
-  }
-  async function runSchedulerDailyCycle(payload: SchedulerDailyCyclePayload) {
-    setRefreshingCurrent(true);
-    setError(null);
-    try {
-      const canSpend = payload.include_trusted_odds || payload.include_supplemental_sources || payload.include_bovada_capture;
-      if (!payload.dry_run && canSpend && !window.confirm("Run an automation cycle that can call external sources?")) return;
-      setRefreshResult(await api.runSchedulerDailyCycle(payload));
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Scheduler daily cycle failed");
     } finally {
       setRefreshingCurrent(false);
     }
@@ -3805,7 +3808,7 @@ function SettingsPage() {
       <DailyPrepCard
         data={dailyPrep}
         busy={refreshingCurrent}
-        onRefresh={() => runPrepAction({ refresh_board: true, market_mode: "major" })}
+        onRefresh={() => refreshCurrentBoard({ market_mode: "core" })}
         onVerify={() => runPrepAction({ verify_safe_identities: true })}
         onRepairTeams={() => runPrepAction({ repair_teams: true })}
         onInfer={() => runPrepAction({ infer_availability: true })}
@@ -3833,7 +3836,7 @@ function SettingsPage() {
       <CurrentBoardReadiness
         coverage={coverage}
         nextRepairAction={asText(readiness.nextRepairAction, "Refresh current board and review readiness warnings.")}
-        onRefresh={() => refreshCurrentBoard({ market_mode: "major" })}
+        onRefresh={() => refreshCurrentBoard({ market_mode: "core" })}
         onRepairTeams={() => runPrepAction({ repair_teams: true })}
         refreshing={refreshingCurrent}
       />
@@ -3871,8 +3874,6 @@ function SettingsPage() {
           scheduler={scheduler}
           busy={refreshingCurrent}
           onRunJob={runSchedulerJob}
-          onToggleJob={toggleSchedulerJob}
-          onRunDailyCycle={runSchedulerDailyCycle}
           notifications={notifications}
           retention={retention}
           onReadNotification={readNotification}
@@ -3895,7 +3896,7 @@ function SettingsPage() {
         <div className="panel-heading">
           <Settings size={18} />
           <h2>Operations</h2>
-          <button className="ghost-button ml-auto" onClick={() => refreshCurrentBoard({ market_mode: "major" })} disabled={refreshingCurrent}>
+          <button className="ghost-button ml-auto" onClick={() => refreshCurrentBoard({ market_mode: "core" })} disabled={refreshingCurrent}>
             {refreshingCurrent ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
             <span>{refreshingCurrent ? "Checking" : "Refresh board + readiness"}</span>
           </button>
@@ -3989,33 +3990,46 @@ function OddsRefreshModeCard({
 }) {
   const odds = (data?.odds as Record<string, unknown> | undefined) ?? {};
   const estimates = (odds.estimates as Record<string, OddsRefreshEstimate> | undefined) ?? {};
+  const core = estimates.core;
+  const coreProps = estimates.core_props_only;
   const major = estimates.major;
   const all = estimates.all;
   const watchlist = estimates.watchlist_only;
   const secondary = estimates.secondary_only;
   const context = estimates.game_context_only;
   async function run(payload: OddsRefreshPayload, confirmAll = false) {
-    if (confirmAll && !window.confirm("All Markets can spend significantly more Odds API quota. Run anyway?")) return;
+    if (confirmAll && !window.confirm("All Markets can spend significantly more Odds API quota. Continue to the final cost confirmation?")) return;
     await onRefresh(payload);
   }
   return (
     <section className="panel readiness-panel">
       <div className="panel-heading">
         <Database size={18} />
-        <h2>Odds refresh mode</h2>
+        <h2>Manual odds refresh</h2>
+        <span className="status-chip">No background refreshes</span>
       </div>
       <div className="stat-grid readiness-grid">
-        <Stat label="Default mode" value={asText(odds.default_market_mode, "major")} compact />
+        <Stat label="Default mode" value={asText(odds.default_market_mode, "core")} compact />
         <Stat label="Last mode" value={asText(odds.last_market_mode, "-")} compact />
         <Stat label="Quota left" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.requests_remaining, "-")} compact />
         <Stat label="Last estimate" value={asText(odds.last_estimated_credits, "-")} compact />
-        <Stat label="Major est." value={major ? String(major.estimated_total_credits) : "-"} compact />
+        <Stat label="Last actual" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.actual_credits, "-")} compact />
+        <Stat label="Untracked gap" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.untracked_quota_gap, "0")} compact />
+        <Stat label="Core est." value={core ? String(core.estimated_total_credits) : "-"} compact />
         <Stat label="All est." value={all ? String(all.estimated_total_credits) : "-"} compact />
       </div>
       <div className="button-row">
-        <button className="primary-button" onClick={() => run({ market_mode: "major" })} disabled={busy}>
+        <button className="primary-button" onClick={() => run({ market_mode: "core" })} disabled={busy}>
           <RefreshCcw size={16} />
-          <span>Refresh Major Markets</span>
+          <span>Core + Context</span>
+        </button>
+        <button className="ghost-button" onClick={() => run({ market_mode: "core_props_only" })} disabled={busy}>
+          <RefreshCcw size={16} />
+          <span>Core Props Only</span>
+        </button>
+        <button className="ghost-button" onClick={() => run({ market_mode: "major" })} disabled={busy}>
+          <ListFilter size={16} />
+          <span>Major + Context</span>
         </button>
         <button className="ghost-button" onClick={() => run({ market_mode: "game_context_only" })} disabled={busy}>
           <Gauge size={16} />
@@ -4033,13 +4047,13 @@ function OddsRefreshModeCard({
           <AlertTriangle size={16} />
           <span>All Markets</span>
         </button>
-        <button className="ghost-button" onClick={() => run({ market_mode: "major", dry_run: true })} disabled={busy}>
+        <button className="ghost-button" onClick={() => run({ market_mode: "core", dry_run: true })} disabled={busy}>
           <Search size={16} />
           <span>Dry Run / Estimate</span>
         </button>
       </div>
       <div className="note">
-        Major uses {major?.player_markets.length ?? 9} player markets plus spreads/totals.
+        Core uses {core?.player_markets.length ?? 4} player markets plus spreads/totals. Core Props Only skips game context; Major adds combo and fantasy markets.
         {asText(odds.include_h2h_default) === "true" ? " H2H is included by default." : " H2H is skipped by default."}
       </div>
       {all?.warnings?.length ? <Alert tone="warning" text={`All mode warning: ${all.warnings[0]}`} /> : null}
@@ -4059,6 +4073,8 @@ function OddsRefreshModeCard({
             </thead>
             <tbody>
               {[
+                ["core", core],
+                ["core_props_only", coreProps],
                 ["major", major],
                 ["game_context_only", context],
                 ["watchlist_only", watchlist],
@@ -4498,8 +4514,6 @@ function SchedulerAutomationSection({
   scheduler,
   busy,
   onRunJob,
-  onToggleJob,
-  onRunDailyCycle,
   notifications,
   retention,
   onReadNotification,
@@ -4509,8 +4523,6 @@ function SchedulerAutomationSection({
   scheduler: SchedulerStatus;
   busy: boolean;
   onRunJob: (jobName: string, dryRun?: boolean) => Promise<void>;
-  onToggleJob: (jobName: string, enabled: boolean) => Promise<void>;
-  onRunDailyCycle: (payload: SchedulerDailyCyclePayload) => Promise<void>;
   notifications: NotificationsData | null;
   retention: RetentionPlan | null;
   onReadNotification: (id: number) => Promise<void>;
@@ -4525,35 +4537,19 @@ function SchedulerAutomationSection({
     <section className="panel automation-panel">
       <div className="panel-heading">
         <History size={18} />
-        <h2>Automation / Scheduled Jobs</h2>
-        <span className={`status-chip ${scheduler.enabled ? "status-chip-live" : ""}`}>
-          {scheduler.enabled ? "Background on" : "Background off"}
-        </span>
+        <h2>Manual Operations</h2>
+        <span className="status-chip">Background scheduling removed</span>
       </div>
       <div className="stat-grid readiness-grid">
-        <Stat label="Mode" value={asText(scheduler.mode, "conservative")} compact />
+        <Stat label="Mode" value={asText(scheduler.mode, "manual only").replace(/_/g, " ")} compact />
         <Stat label="Timezone" value={asText(scheduler.timezone, "America/Chicago")} compact />
         <Stat label="Quota left" value={asText(scheduler.quota?.requests_remaining, "-")} compact />
         <Stat label="Recent runs" value={String(scheduler.recent_runs?.length ?? 0)} compact />
         <Stat label="Source captures" value={asText(sourceSummary.captures, "0")} compact />
-        <Stat label="Next capture" value={asText(scheduler.source_validation?.next_suggested_capture, "manual").replace(/_/g, " ")} compact />
-      </div>
-      <div className="button-row">
-        <button className="primary-button" onClick={() => onRunDailyCycle({ dry_run: true, include_trusted_odds: false, include_supplemental_sources: false, include_local_jobs: true })} disabled={busy}>
-          {busy ? <Loader2 className="animate-spin" size={16} /> : <Search size={16} />}
-          <span>Daily cycle dry run</span>
-        </button>
-        <button className="ghost-button" onClick={() => onRunDailyCycle({ dry_run: false, no_paid_calls: true, mode: "no_paid_calls", include_local_jobs: true })} disabled={busy}>
-          <ShieldCheck size={16} />
-          <span>No paid calls cycle</span>
-        </button>
-        <button className="ghost-button danger-text" onClick={() => onRunDailyCycle({ dry_run: false, include_trusted_odds: true, include_supplemental_sources: false, include_local_jobs: true })} disabled={busy}>
-          <RefreshCcw size={16} />
-          <span>Trusted odds cycle</span>
-        </button>
+        <Stat label="Operations" value={String(scheduler.jobs.length)} compact />
       </div>
       <div className="note">
-        Dry run records scheduler history only. No paid calls skips The Odds API and live supplemental fetches. Trusted odds cycle may spend quota.
+        Nothing runs on startup or on a timer. Use Dry to inspect a plan, or Run for one explicit operation. Paid Odds operations require a separate confirmation.
       </div>
       {scheduler.warnings?.length ? <Alert tone="warning" text={scheduler.warnings[0]} /> : null}
       <div className="layout-grid">
@@ -4616,10 +4612,7 @@ function SchedulerAutomationSection({
           <thead>
             <tr>
               <th>Job</th>
-              <th>Enabled</th>
-              <th>Schedule</th>
               <th>Last</th>
-              <th>Next</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -4630,19 +4623,7 @@ function SchedulerAutomationSection({
                   <strong>{job.label}</strong>
                   <span>{job.description}</span>
                 </td>
-                <td>
-                  <label className="toggle-inline">
-                    <input
-                      type="checkbox"
-                      checked={job.enabled}
-                      onChange={(event) => void onToggleJob(job.job_name, event.currentTarget.checked)}
-                    />
-                    <span>{job.enabled ? "On" : "Off"}</span>
-                  </label>
-                </td>
-                <td>{job.schedule_type}{job.interval_minutes ? ` / ${job.interval_minutes}m` : ""}</td>
                 <td>{job.last_status ? `${job.last_status} ${fmtDate(job.last_run_at)}` : "-"}</td>
-                <td>{fmtDate(job.next_run_at)}</td>
                 <td>
                   <div className="button-row table-actions">
                     <button className="ghost-button" onClick={() => onRunJob(job.job_name, true)} disabled={busy}>

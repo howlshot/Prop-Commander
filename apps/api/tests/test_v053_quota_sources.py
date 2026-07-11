@@ -9,6 +9,7 @@ import pytest
 
 from app.db import connect, init_db
 from app.markets import ALL_MARKETS, MAJOR_MARKETS, SECONDARY_MARKETS
+from app.services.odds_api import CORE_MARKETS
 from app.services.odds_api import estimate_refresh, refresh_today, resolve_market_plan
 from app.services.odds_providers import BovadaExperimentalProvider, ExperimentalProviderStub
 from app.services.ops import refresh_current_board
@@ -29,6 +30,14 @@ def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_market_mode_selection_defaults_and_modes(temp_db: Path) -> None:
+    core = resolve_market_plan({"market_mode": "core"})
+    assert list(core.player_markets) == list(CORE_MARKETS)
+    assert list(core.game_markets) == ["spreads", "totals"]
+
+    core_props = resolve_market_plan({"market_mode": "core_props_only"})
+    assert list(core_props.player_markets) == list(CORE_MARKETS)
+    assert list(core_props.game_markets) == []
+
     major = resolve_market_plan({"market_mode": "major"})
     assert list(major.player_markets) == MAJOR_MARKETS
     assert list(major.game_markets) == ["spreads", "totals"]

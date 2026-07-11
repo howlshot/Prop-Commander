@@ -1097,13 +1097,14 @@ export type ClvReadiness = {
   next_actions: string[];
 };
 
-export type OddsMarketMode = "major" | "all" | "game_context_only" | "watchlist_only" | "secondary_only" | "custom";
+export type OddsMarketMode = "core" | "core_props_only" | "major" | "all" | "game_context_only" | "watchlist_only" | "secondary_only" | "custom";
 
 export type OddsRefreshPayload = {
   market_mode?: OddsMarketMode;
   include_h2h?: boolean;
   force?: boolean;
   dry_run?: boolean;
+  confirm_spend_quota?: boolean;
   custom_markets?: string[];
 };
 
@@ -1256,6 +1257,7 @@ export type SchedulerJobPatch = {
 export type SchedulerRunPayload = {
   force?: boolean;
   dry_run?: boolean;
+  confirm_spend_quota?: boolean;
   config_override?: Record<string, unknown>;
 };
 

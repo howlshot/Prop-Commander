@@ -29,20 +29,16 @@ Use `.env.local` or process environment variables. Do not commit real values.
 ODDS_API_KEY=...
 PROP_COMMANDER_DB=data/app.db
 APP_TIMEZONE=America/Chicago
-SCHEDULER_ENABLED=false
 EXPERIMENTAL_BOVADA_ENABLED=false
 ```
 
 Recommended safety defaults:
 
 ```bash
-ODDS_REFRESH_DEFAULT_MODE=major
+ODDS_REFRESH_DEFAULT_MODE=core
 ODDS_INCLUDE_H2H_DEFAULT=false
 ODDS_MIN_REQUESTS_REMAINING=50
 ODDS_ALLOW_ALL_MODE=false
-SCHEDULER_MODE=conservative
-SCHEDULER_MIN_ODDS_REQUESTS_REMAINING=50
-SCHEDULER_ENABLE_BOVADA_CAPTURES=false
 ```
 
 If the Odds API key has ever been pasted into a public chat, issue tracker, screenshot, or terminal recording, rotate it before exposing the app over a tunnel.
@@ -113,22 +109,19 @@ Before sharing broadly:
 
 1. Open the Access-protected hostname from a phone off home Wi-Fi.
 2. Confirm Dashboard, Settings, Watchlist, Model Quality, Results, and a prop detail page render without horizontal page overflow.
-3. Confirm Settings shows Fix Ready Edges, Automation / Scheduled Jobs, notifications, and source validation without layout breakage.
+3. Confirm Settings shows Fix Ready Edges, Manual Operations, notifications, and source validation without layout breakage.
 4. Ask one allowlisted friend to load a direct route such as `/dashboard`.
 5. Confirm one non-allowlisted browser profile is blocked by Access.
 
-## Scheduler And Process Caveats
+## Manual Operations And Process Caveats
 
-The scheduler is local/private infrastructure:
+Background scheduling is removed:
 
-- It runs only while the FastAPI process is alive.
-- It does not install an OS daemon.
-- It does not keep the laptop awake.
-- It does not automate Cloudflare.
-- It is disabled by default with `SCHEDULER_ENABLED=false`.
-- No-paid-calls mode does not refresh live Odds or live supplemental source data.
+- No timed or startup jobs run when FastAPI starts.
+- Refreshes, context checks, grading, and source captures require explicit user actions.
+- Manual trusted Odds refreshes estimate quota and require confirmation.
 
-For a private tunnel, run the FastAPI process and `cloudflared` under a process manager you trust, or keep them manual while validating. A future deployment pass can add launchd/systemd examples.
+For a private tunnel, run the FastAPI process and `cloudflared` under a process manager you trust. Do not add an external scheduler without reintroducing the same quota lock and confirmation guarantees.
 
 ## Source And API Safety
 
@@ -162,12 +155,9 @@ Then run safe checks:
 curl http://127.0.0.1:8000/api/health
 curl http://127.0.0.1:8000/api/dashboard/grouped
 curl http://127.0.0.1:8000/api/readiness/repair-plan
-curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
+curl -X POST http://127.0.0.1:8000/api/odds/estimate-refresh \
   -H 'Content-Type: application/json' \
-  -d '{"dry_run":true,"include_trusted_odds":false,"include_supplemental_sources":false,"include_local_jobs":true}'
-curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
-  -H 'Content-Type: application/json' \
-  -d '{"no_paid_calls":true,"include_local_jobs":true}'
+  -d '{"market_mode":"core"}'
 ```
 
 Use a cloned database for repair-flow testing:
@@ -188,7 +178,7 @@ Against the clone, validate:
 - conservative availability inference.
 - manual availability checklist behavior.
 - Watch Ready Edges only when ready edges exist.
-- no-paid scheduler daily cycle.
+- manual-operation history and quota estimates.
 
 Do not bulk-mark unknown players available in the live DB unless you have independently verified the current injury/availability source.
 

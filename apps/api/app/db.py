@@ -173,6 +173,14 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "market_mode TEXT",
         "market_count INTEGER",
         "event_count INTEGER",
+        "actual_credits INTEGER NOT NULL DEFAULT 0",
+        "quota_used_before INTEGER",
+        "quota_used_after INTEGER",
+        "quota_remaining_before INTEGER",
+        "quota_remaining_after INTEGER",
+        "untracked_quota_gap INTEGER NOT NULL DEFAULT 0",
+        "refresh_fingerprint TEXT",
+        "duplicate_of_sync_run_id INTEGER",
     ):
         _add_column(conn, "source_sync_runs", definition)
 

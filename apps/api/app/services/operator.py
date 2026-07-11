@@ -161,7 +161,7 @@ async def operator_slate() -> dict[str, Any]:
     conviction = conviction_evaluation_run(dry_run=True, watch_ready_edges=False, max_watch_count=5)
     model_quality = model_quality_status()
     scheduler = scheduler_status()
-    quota = estimate_refresh({"market_mode": "major", "include_h2h": False})
+    quota = estimate_refresh({"market_mode": "core", "include_h2h": False})
     return {
         "generated_at": _now(),
         "board": _board_summary(board),
@@ -206,7 +206,7 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     selected_group_ids = [str(group_id) for group_id in (payload.get("selected_group_ids") or []) if group_id]
 
     if step == "estimate_refresh":
-        return estimate_refresh({"market_mode": "major", "include_h2h": False}), []
+        return estimate_refresh({"market_mode": "core", "include_h2h": False}), []
 
     if step == "refresh_major_board":
         if dry_run:
@@ -215,9 +215,16 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
             return {
                 "status": "skipped",
                 "reason": "confirm_spend_quota=true is required to refresh the trusted board.",
-                "estimate": estimate_refresh({"market_mode": "major", "include_h2h": False}),
-            }, ["Major board refresh was skipped because quota-spend confirmation was missing."]
-        return await refresh_current_board({"market_mode": "major", "include_h2h": False, "dry_run": False}), []
+                "estimate": estimate_refresh({"market_mode": "core", "include_h2h": False}),
+            }, ["Core board refresh was skipped because quota-spend confirmation was missing."]
+        return await refresh_current_board(
+            {
+                "market_mode": "core",
+                "include_h2h": False,
+                "dry_run": False,
+                "confirm_spend_quota": True,
+            }
+        ), []
 
     if step == "refresh_context":
         return await pre_game_context_refresh(include_ai=False, include_hermes=False, dry_run=dry_run), []

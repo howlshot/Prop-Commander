@@ -61,7 +61,7 @@ def _next_repair_action(coverage: dict[str, Any]) -> str:
 
 async def refresh_current_board(options: dict[str, Any] | None = None) -> dict[str, Any]:
     settings = get_settings()
-    options = options or {"market_mode": settings.odds_refresh_default_mode}
+    options = options or {"market_mode": "core"}
     steps: dict[str, Any] = {}
     warnings: list[str] = []
     ok = True
@@ -134,6 +134,8 @@ def daily_prep_status() -> dict[str, Any]:
     quality = model_quality_status()
     latest_odds = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
     odds_estimates = {
+        "core": estimate_refresh({"market_mode": "core"}),
+        "core_props_only": estimate_refresh({"market_mode": "core_props_only"}),
         "major": estimate_refresh({"market_mode": "major"}),
         "all": estimate_refresh({"market_mode": "all"}),
         "watchlist_only": estimate_refresh({"market_mode": "watchlist_only"}),

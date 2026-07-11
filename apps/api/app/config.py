@@ -92,7 +92,7 @@ def get_settings() -> Settings:
         odds_api_key=os.getenv("ODDS_API_KEY", ""),
         odds_api_base_url=os.getenv("ODDS_API_BASE_URL", "https://api.the-odds-api.com").rstrip("/"),
         odds_api_sport_key=os.getenv("ODDS_API_SPORT_KEY", "basketball_wnba"),
-        odds_refresh_default_mode=os.getenv("ODDS_REFRESH_DEFAULT_MODE", "major"),
+        odds_refresh_default_mode=os.getenv("ODDS_REFRESH_DEFAULT_MODE", "core"),
         odds_include_h2h_default=os.getenv("ODDS_INCLUDE_H2H_DEFAULT", "false").lower() in {"1", "true", "yes", "on"},
         odds_min_requests_remaining=int(os.getenv("ODDS_MIN_REQUESTS_REMAINING", "50") or "50"),
         odds_allow_all_mode=os.getenv("ODDS_ALLOW_ALL_MODE", "false").lower() in {"1", "true", "yes", "on"},

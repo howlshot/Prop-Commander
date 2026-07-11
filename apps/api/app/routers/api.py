@@ -168,6 +168,7 @@ class ModelQualityActivateIn(BaseModel):
     include_h2h: bool | None = None
     force: bool = False
     dry_run: bool = False
+    confirm_spend_quota: bool = False
     custom_markets: list[str] | None = None
 
 
@@ -228,6 +229,7 @@ class DailyPrepRunIn(BaseModel):
     force: bool = False
     dry_run: bool = False
     custom_markets: list[str] | None = None
+    confirm_spend_quota: bool = False
 
 
 class OddsRefreshIn(BaseModel):
@@ -236,6 +238,7 @@ class OddsRefreshIn(BaseModel):
     force: bool = False
     dry_run: bool = False
     custom_markets: list[str] | None = None
+    confirm_spend_quota: bool = False
 
 
 class OddsEstimateIn(BaseModel):
@@ -276,6 +279,7 @@ class SchedulerJobPatchIn(BaseModel):
 class SchedulerJobRunIn(BaseModel):
     force: bool = False
     dry_run: bool = False
+    confirm_spend_quota: bool = False
     config_override: dict[str, Any] | None = None
 
 
@@ -288,6 +292,7 @@ class SchedulerDailyCycleIn(BaseModel):
     include_bovada_capture: bool = False
     include_local_jobs: bool = True
     force: bool = False
+    confirm_spend_quota: bool = False
 
 
 class VerifySelectedIn(BaseModel):
@@ -415,6 +420,7 @@ def _odds_payload(payload: OddsRefreshIn | DailyPrepRunIn | ModelQualityActivate
         "force": payload.force,
         "dry_run": payload.dry_run,
         "custom_markets": payload.custom_markets or [],
+        "confirm_spend_quota": bool(getattr(payload, "confirm_spend_quota", False)),
     }
 
 
@@ -571,7 +577,10 @@ async def post_scheduler_job_run(job_name: str, payload: SchedulerJobRunIn | Non
             job_name,
             force=payload.force,
             dry_run=payload.dry_run,
-            config_override=payload.config_override,
+            config_override={
+                **(payload.config_override or {}),
+                "confirm_spend_quota": payload.confirm_spend_quota,
+            },
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -597,6 +606,7 @@ async def post_scheduler_daily_cycle(payload: SchedulerDailyCycleIn | None = Non
         include_supplemental_sources=payload.include_supplemental_sources if payload.include_supplemental_sources is not None else payload.include_bovada_capture,
         include_local_jobs=payload.include_local_jobs,
         force=payload.force,
+        confirm_spend_quota=payload.confirm_spend_quota,
     )
 
 

@@ -15,7 +15,6 @@ HERMES_MAX_PROMPT_CHARS=24000
 HERMES_REQUIRE_JSON=true
 HERMES_SCHEDULE_MAX_GAMES=6
 HERMES_REVIEW_BEFORE_TIP_MINUTES=90
-SCHEDULER_ENABLE_HERMES_REVIEWS=false
 ```
 
 To enable local review, set `HERMES_ENABLED=true` in `.env.local`. The browser never calls Hermes directly; FastAPI runs the local Hermes CLI subprocess.
@@ -27,7 +26,7 @@ To enable local review, set `HERMES_ENABLED=true` in `.env.local`. The browser n
 3. Run `Context + Hermes Review` when you want Hermes to check public sources for late status and role-shift context.
 4. Review Hermes findings on prop detail before watching ready edges.
 5. Treat clean ready edges separately from ready edges with Hermes/context warnings.
-6. Optional: enable `hermes_context_review` as a scheduler job after manual reviews are stable.
+6. Re-run Hermes manually before tip when fresh context is useful.
 
 API examples:
 
@@ -97,9 +96,9 @@ Hermes must return JSON only:
 
 If Hermes times out, is disabled, is missing, or returns invalid JSON, Prop Commander stores warnings and keeps the regular board/context flow usable.
 
-## Scheduler
+## Manual Operation
 
-Phase 2 adds an opt-in scheduler job named `hermes_context_review`.
+The legacy manual operation is named `hermes_context_review`; it is never run in the background.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/hermes_context_review/run \
@@ -107,7 +106,7 @@ curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/hermes_context_review/run 
   -d '{"dry_run":true}'
 ```
 
-Live scheduled Hermes reviews require `SCHEDULER_ENABLE_HERMES_REVIEWS=true` unless the job is run manually with `force=true`.
+Live Hermes reviews should normally be run from Dashboard, Settings, or Operator. The compatibility job endpoint requires an explicit manual run.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/hermes_context_review/run \

@@ -20,7 +20,7 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `WNBA_INJURY_REPORT_URL=https://www.wnba.com/wnba-injury-report`
    - `PROP_COMMANDER_DB=data/app.db`
    - `AVAILABILITY_DEFAULT_POLICY=assume_available_unless_listed`
-   - `ODDS_REFRESH_DEFAULT_MODE=major`
+   - `ODDS_REFRESH_DEFAULT_MODE=core`
    - `ODDS_INCLUDE_H2H_DEFAULT=false`
    - `ODDS_MIN_REQUESTS_REMAINING=50`
    - `ODDS_ALLOW_ALL_MODE=false`
@@ -29,14 +29,6 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `BOVADA_REQUEST_TIMEOUT_SECONDS=15`
    - `BOVADA_MAX_EVENTS_PER_PROBE=12`
    - `BOVADA_MIN_SECONDS_BETWEEN_REQUESTS=2`
-   - `SCHEDULER_ENABLED=false`
-   - `SCHEDULER_MODE=conservative`
-   - `SCHEDULER_TIMEZONE=America/Chicago`
-   - `SCHEDULER_RUN_ON_STARTUP=false`
-   - `SCHEDULER_MIN_ODDS_REQUESTS_REMAINING=50`
-   - `SCHEDULER_DAILY_ODDS_REQUEST_BUDGET=` optional
-   - `SCHEDULER_ENABLE_BOVADA_CAPTURES=false`
-   - `SCHEDULER_ENABLE_HERMES_REVIEWS=false`
    - `HERMES_ENABLED=false`
    - `HERMES_BIN=/Users/user/.local/bin/hermes`
    - `HERMES_TOOLSETS=web,browser`
@@ -318,14 +310,15 @@ Repair endpoints such as bulk safe identity verification, availability inference
 
 ## Odds Refresh Modes And Quota
 
-The Odds API quota cost scales by `market count × region count`. Prop Commander uses `regions=us`, so each market requested for each event is roughly one credit. The app now estimates cost before refreshes and defaults to quota-safe major-market ingestion.
+The Odds API quota cost scales by markets returned and regions. Prop Commander uses `regions=us`, estimates cost before every refresh, and defaults to the four core props plus spreads/totals. Multiple bookmakers, player rows, or duplicate-looking offers do not multiply provider credits; requesting more market keys does.
 
 Refresh payload:
 
 ```json
 {
-  "market_mode": "major",
+  "market_mode": "core",
   "include_h2h": false,
+  "confirm_spend_quota": true,
   "force": false,
   "dry_run": false,
   "custom_markets": []
@@ -334,10 +327,12 @@ Refresh payload:
 
 Modes:
 
-- `major`: points, rebounds, assists, threes, PRA, PR, PA, RA, fantasy, plus `spreads` and `totals`. This is the default.
+- `core`: points, rebounds, assists, threes, plus `spreads` and `totals`. This is the default.
+- `core_props_only`: points, rebounds, assists, and threes without game context.
+- `major`: core props plus PRA, PR, PA, RA, fantasy, `spreads`, and `totals`.
 - `all`: every supported player prop plus game context. This requires `force=true` unless `ODDS_ALLOW_ALL_MODE=true`.
 - `game_context_only`: only `spreads` and `totals`, with optional `h2h`.
-- `watchlist_only`: active watched prop types only; no-ops when no active watchlist markets exist.
+- `watchlist_only`: active watched prop types for active watched games only; no-ops when no supported watchlist scope exists.
 - `secondary_only`: steals, blocks, stocks, turnovers, field goals, free throws, double-double, and triple-double markets.
 - `custom`: backend/API mode for exact supported market lists.
 
@@ -349,7 +344,7 @@ curl -X POST http://127.0.0.1:8000/api/ops/refresh-current-board \
   -d '{"market_mode":"major","dry_run":true}'
 ```
 
-Settings and Daily Prep show latest quota used/remaining, last refresh mode, estimated cost for common modes, and warnings when a mode is not quota-safe. Future scheduled jobs should use `major` or `watchlist_only` by default, run `POST /api/odds/estimate-refresh` first, and skip when the remaining quota is below `ODDS_MIN_REQUESTS_REMAINING`.
+Every live paid refresh requires `confirm_spend_quota=true`. Settings and Dashboard estimate cost first and ask for confirmation. A shared lock prevents concurrent refreshes, and an identical event/market fingerprint is blocked for 15 minutes unless `force=true` is intentionally supplied. Sync history stores estimated and actual credits, quota before/after, untracked quota gaps, and forced duplicate provenance.
 
 ## Supplemental Sources
 
@@ -398,11 +393,11 @@ curl http://127.0.0.1:8000/api/sources/capture-history
 
 Settings shows seven-day captures, events with player props, offers parsed, trusted overlap, matched-player rate, current recommendation, and capture history. Recommendations are conservative: Bovada cannot become a promotion candidate until at least three capture days and meaningful trusted overlap exist.
 
-## Scheduled Refresh And Capture Automation
+## Manual Operations And History
 
-v0.6 adds an opt-in local scheduler. v0.6.1 hardens scheduler safety and adds an in-app notification digest. The scheduler is disabled by default and only runs while the FastAPI backend is running. It does not install an OS daemon, keep a laptop awake, send external push notifications, or automate Cloudflare. Manual job runs work even when the background loop is disabled. FastAPI startup/shutdown uses lifespan to initialize SQLite and start/stop the scheduler cleanly.
+Background scheduling was removed in v0.9.1 after duplicate trusted refreshes consumed quota. FastAPI never launches timed or startup jobs. The legacy job registry and run history remain for explicit manual operations and auditability.
 
-Scheduler status and controls:
+Manual operation status and history:
 
 ```bash
 curl http://127.0.0.1:8000/api/scheduler/status
@@ -410,7 +405,7 @@ curl http://127.0.0.1:8000/api/scheduler/jobs
 curl http://127.0.0.1:8000/api/scheduler/runs
 ```
 
-Run a safe dry run:
+Run a dry plan:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/scheduler/jobs/trusted_major_board_refresh/run \
@@ -422,25 +417,9 @@ curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
   -d '{"dry_run":true,"include_trusted_odds":false,"include_supplemental_sources":false,"include_local_jobs":true}'
 ```
 
-Run local-only automation with no paid or live source calls:
-
-```bash
-curl -X POST http://127.0.0.1:8000/api/scheduler/run-daily-cycle \
-  -H 'Content-Type: application/json' \
-  -d '{"dry_run":false,"mode":"no_paid_calls","no_paid_calls":true,"include_local_jobs":true}'
-```
-
-Enable or configure a job:
-
-```bash
-curl -X PATCH http://127.0.0.1:8000/api/scheduler/jobs/watchlist_summary_refresh \
-  -H 'Content-Type: application/json' \
-  -d '{"enabled":true,"schedule_type":"interval","interval_minutes":60}'
-```
-
 Available jobs:
 
-- `trusted_major_board_refresh`: The Odds API major props plus spreads/totals.
+- `trusted_major_board_refresh`: compatibility name for the manual trusted core refresh.
 - `trusted_game_context_refresh`: spreads/totals only.
 - `trusted_watchlist_refresh`: active watchlist markets only, then watchlist movement refresh.
 - `secondary_markets_refresh`: secondary/noisy prop markets only.
@@ -453,35 +432,34 @@ Available jobs:
 - `grade_final_games`: grade final games.
 - `model_quality_activation`: update Model Quality analytics without refreshing board by default.
 
-Scheduler quota policy:
+Manual operation quota policy:
 
-- Scheduled trusted Odds jobs never use `all` mode.
+- Trusted Odds operations never use `all` mode through the legacy job endpoint.
 - `include_trusted_odds=false` excludes all The Odds API jobs, including watchlist-only and game-context refreshes.
 - `include_supplemental_sources=false` excludes Bovada/source captures.
 - `no_paid_calls=true` excludes The Odds API and live supplemental fetches while allowing local DB-only jobs.
-- `trusted_major_board_refresh` uses `major`.
+- `trusted_major_board_refresh` uses `core`.
 - `trusted_watchlist_refresh` uses `watchlist_only`.
 - `trusted_game_context_refresh` uses `game_context_only`.
 - `secondary_markets_refresh` is opt-in and should be used sparingly.
-- Conservative mode skips scheduled Odds jobs when latest quota is unknown or below guardrails.
-- `force=true` is for explicit manual runs and is logged.
+- A paid run also requires `confirm_spend_quota=true`; `force=true` does not substitute for confirmation.
 - Dry runs do not call paid Odds endpoints.
 
-Every scheduler run and daily cycle reports whether external calls, trusted Odds calls, supplemental calls, or DB mutations were attempted. Run summaries also include skipped jobs, quota estimates, latest quota fields, warnings, and next recommended action.
+Every manual run reports whether external calls, trusted Odds calls, supplemental calls, or DB mutations were attempted. Existing scheduler run history is retained.
 
-Bovada scheduler policy:
+Bovada manual-operation policy:
 
 - Bovada remains supplemental and experimental.
-- Scheduled live Bovada captures require both `EXPERIMENTAL_BOVADA_ENABLED=true` and `SCHEDULER_ENABLE_BOVADA_CAPTURES=true`.
+- Bovada captures require an explicit manual action and `EXPERIMENTAL_BOVADA_ENABLED=true`.
 - Captures write raw/supplemental/source-validation rows only.
 - Bovada never mutates `player_prop_snapshots`, projections, labels, readiness, grading, CLV, or Model Quality truth.
 
 Recommended capture cadence remains morning, midday, pre-tip, and final pre-tip. Recommended Odds cadence is sparse major refreshes, watchlist-only refreshes once you have active watches, game-context-only refreshes for spread/total updates, and manual/rare secondary-only refreshes.
 
-Hermes scheduler policy:
+Hermes manual-operation policy:
 
 - Hermes remains local-only and advisory.
-- Scheduled live Hermes reviews require `SCHEDULER_ENABLE_HERMES_REVIEWS=true` or an explicit manual `force=true` run.
+- Hermes reviews run only through explicit Dashboard, Settings, Operator, or API actions.
 - Dry runs build the context packet and write scheduler history only; they do not call Hermes or write context rows.
 - Hermes may add advisory context impacts but never overwrites manual/official availability, projections, recommendations, readiness, trusted odds, CLV, or grading.
 
@@ -550,7 +528,7 @@ Recommended daily flow:
 5. Infer availability only from fresh covered official reports.
 6. Manually review remaining availability by matchup/team.
 7. Watch ready edges when they appear.
-8. Let the scheduler collect movement and local Model Quality updates.
+8. Manually refresh watched markets before tip, then compute closing lines and Model Quality after games.
 
 In strict mode, unknown availability remains blocking unless official inference or manual review resolves it. In the local MVP default mode, unknown availability can be policy-default available and will no longer block readiness by itself. Manual “available today” statuses are explicit user actions and follow the existing game-day expiry/staleness rules. Readiness repair can still end with zero ready edges when the board has no strong model edge or when identity, logs, or game context remain insufficient.
 
@@ -607,7 +585,7 @@ Watchlist movement compares the original watched state to the current latest boa
 - Same-book movement is tracked separately from best-market movement.
 - Recommendation, confidence, readiness, availability, book changes, disappeared offers, and grading results are stored as watchlist events.
 
-The v0.6 scheduler can run trusted watchlist-market refreshes and watchlist summary refreshes while the backend is running. There is still no push notification system; use the Watchlist page or Settings Automation panel to inspect freshness and movement.
+Use the manual Watchlist refresh and trusted watchlist-only Odds mode when you intentionally want a new movement snapshot. There is no push notification system; use the Watchlist page or Settings Manual Operations panel to inspect freshness and movement.
 
 Ready Edge actions can watch selected ready grouped markets or all ready grouped markets. Duplicate active watches are skipped by the same group/side/book rules as normal Watchlist creation.
 
@@ -755,8 +733,7 @@ pnpm build
 - Closing-line and CLV analytics depend on refresh frequency and overlap between watched/graded rows and stored closing proxies.
 - Calibration remains directional until probability coverage is high and buckets have enough graded rows.
 - Conviction analytics remain directional until enough conviction snapshots overlap graded results and closing-line proxies.
-- The local scheduler only runs while the backend process is running and does not keep the machine awake.
-- No-paid-calls mode does not refresh live odds or live supplemental source data.
+- Background scheduling is removed; all refresh, source, and analytics operations are manual.
 - Retention is report-only; there is no destructive cleanup endpoint.
 - No on/off splits, defender assignments, full play-by-play rotation modeling, screenshot upload, public accounts, automated Cloudflare setup, external push notifications, or real Codex-login analyst bridge replacement yet.
 - The app is private tooling and does not place bets.

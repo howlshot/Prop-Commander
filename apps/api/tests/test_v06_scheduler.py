@@ -39,8 +39,9 @@ def temp_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_scheduler_schema_and_defaults(temp_db: Path) -> None:
     status = scheduler_status()
     assert status["enabled"] is False
-    assert status["mode"] == "conservative"
-    assert any("disabled" in warning for warning in status["warnings"])
+    assert status["mode"] == "manual_only"
+    assert status["background_removed"] is True
+    assert any("removed" in warning for warning in status["warnings"])
     jobs = list_scheduler_jobs()["jobs"]
     assert {job["job_name"] for job in jobs} >= {
         "trusted_major_board_refresh",
@@ -96,7 +97,7 @@ def test_scheduler_never_honors_all_mode_override(temp_db: Path) -> None:
         )
     )
     planned = result["summary"]["steps"]["odds"]["planned"]
-    assert planned["market_mode"] == "major"
+    assert planned["market_mode"] == "core"
 
 
 def test_bovada_capture_dry_run_works_when_scheduled_live_capture_disabled(temp_db: Path) -> None:
@@ -150,10 +151,12 @@ def test_hermes_scheduler_manual_force_calls_context_refresh(temp_db: Path, monk
 
 
 def test_update_job_and_run_history(temp_db: Path) -> None:
-    updated = update_scheduler_job("watchlist_summary_refresh", {"enabled": True, "schedule_type": "interval", "interval_minutes": 30})
-    assert updated["enabled"] is True
-    assert updated["schedule_type"] == "interval"
-    assert updated["next_run_at"]
+    with pytest.raises(ValueError, match="Background scheduling has been removed"):
+        update_scheduler_job("watchlist_summary_refresh", {"enabled": True, "schedule_type": "interval", "interval_minutes": 30})
+    updated = update_scheduler_job("watchlist_summary_refresh", {"enabled": False, "schedule_type": "manual"})
+    assert updated["enabled"] is False
+    assert updated["schedule_type"] == "manual"
+    assert updated["next_run_at"] is None
     asyncio.run(run_scheduler_job("watchlist_summary_refresh", dry_run=True))
     runs = list_scheduler_runs(job_name="watchlist_summary_refresh")["runs"]
     assert runs

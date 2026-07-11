@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import os
+import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -23,15 +26,18 @@ from .temporal import projection_cutoff
 SOURCE = "the_odds_api"
 GAME_MARKETS = ("h2h", "spreads", "totals")
 DEFAULT_GAME_MARKETS = ("spreads", "totals")
-REFRESH_MODES = {"major", "all", "game_context_only", "watchlist_only", "secondary_only", "custom"}
+CORE_MARKETS = ("player_points", "player_rebounds", "player_assists", "player_threes")
+REFRESH_MODES = {"core", "core_props_only", "major", "all", "game_context_only", "watchlist_only", "secondary_only", "custom"}
+REFRESH_COOLDOWN_MINUTES = 15
 
 
 @dataclass(frozen=True)
 class RefreshOptions:
-    market_mode: str = "major"
+    market_mode: str = "core"
     include_h2h: bool | None = None
     force: bool = False
     dry_run: bool = False
+    confirm_spend_quota: bool = False
     custom_markets: tuple[str, ...] = ()
 
 
@@ -42,6 +48,7 @@ class MarketPlan:
     game_markets: tuple[str, ...]
     warnings: tuple[str, ...] = ()
     no_op_reason: str | None = None
+    target_event_ids: tuple[str, ...] = ()
 
     @property
     def market_count(self) -> int:
@@ -63,20 +70,22 @@ def _normalize_options(options: RefreshOptions | dict[str, Any] | None = None) -
     else:
         payload = options or {}
         raw = RefreshOptions(
-            market_mode=str(payload.get("market_mode") or settings.odds_refresh_default_mode or "major"),
+            market_mode=str(payload.get("market_mode") or settings.odds_refresh_default_mode or "core"),
             include_h2h=payload.get("include_h2h"),
             force=bool(payload.get("force") or False),
             dry_run=bool(payload.get("dry_run") or False),
+            confirm_spend_quota=bool(payload.get("confirm_spend_quota") or False),
             custom_markets=tuple(str(market) for market in (payload.get("custom_markets") or []) if market),
         )
     mode = raw.market_mode if raw.market_mode in REFRESH_MODES else settings.odds_refresh_default_mode
     if mode not in REFRESH_MODES:
-        mode = "major"
+        mode = "core"
     return RefreshOptions(
         market_mode=mode,
         include_h2h=raw.include_h2h,
         force=raw.force,
         dry_run=raw.dry_run,
+        confirm_spend_quota=raw.confirm_spend_quota,
         custom_markets=raw.custom_markets,
     )
 
@@ -99,18 +108,21 @@ def _current_event_count() -> int:
         return int(row[0] or 0)
 
 
-def _watchlist_markets() -> tuple[str, ...]:
+def _watchlist_scope() -> tuple[tuple[str, ...], tuple[str, ...]]:
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT DISTINCT prop_type
-            FROM watchlist_items
-            WHERE COALESCE(status, 'active') = 'active'
-              AND prop_type IS NOT NULL
-            ORDER BY prop_type
+            SELECT DISTINCT wi.prop_type, g.source_event_id
+            FROM watchlist_items wi
+            LEFT JOIN games g ON g.id = wi.game_id
+            WHERE COALESCE(wi.status, 'active') = 'active'
+              AND wi.prop_type IS NOT NULL
+            ORDER BY wi.prop_type, g.source_event_id
             """
         ).fetchall()
-    return tuple(str(row["prop_type"]) for row in rows if row["prop_type"] in ALL_MARKETS)
+    markets = tuple(dict.fromkeys(str(row["prop_type"]) for row in rows if row["prop_type"] in ALL_MARKETS))
+    event_ids = tuple(dict.fromkeys(str(row["source_event_id"]) for row in rows if row["source_event_id"]))
+    return markets, event_ids
 
 
 def _game_markets(include_h2h: bool) -> tuple[str, ...]:
@@ -122,7 +134,14 @@ def resolve_market_plan(options: RefreshOptions | dict[str, Any] | None = None) 
     normalized = _normalize_options(options)
     include_h2h = _bool_or_default(normalized.include_h2h, settings.odds_include_h2h_default)
     warnings: list[str] = []
-    if normalized.market_mode == "major":
+    target_event_ids: tuple[str, ...] = ()
+    if normalized.market_mode == "core":
+        player_markets = CORE_MARKETS
+        game_markets = _game_markets(include_h2h)
+    elif normalized.market_mode == "core_props_only":
+        player_markets = CORE_MARKETS
+        game_markets = ()
+    elif normalized.market_mode == "major":
         player_markets = tuple(MAJOR_MARKETS)
         game_markets = _game_markets(include_h2h)
     elif normalized.market_mode == "all":
@@ -137,15 +156,15 @@ def resolve_market_plan(options: RefreshOptions | dict[str, Any] | None = None) 
         player_markets = tuple(SECONDARY_MARKETS)
         game_markets = ()
     elif normalized.market_mode == "watchlist_only":
-        player_markets = _watchlist_markets()
+        player_markets, target_event_ids = _watchlist_scope()
         game_markets = ()
-        if not player_markets:
+        if not player_markets or not target_event_ids:
             return MarketPlan(
                 market_mode=normalized.market_mode,
                 player_markets=(),
                 game_markets=(),
-                warnings=("No active watchlist markets are available to refresh.",),
-                no_op_reason="No active watchlist items with supported prop markets.",
+                warnings=("No active watchlist games and supported markets are available to refresh.",),
+                no_op_reason="No active watchlist items with a supported game and prop market.",
             )
     else:
         invalid = [market for market in normalized.custom_markets if market not in ALL_MARKETS and market not in GAME_MARKETS]
@@ -167,6 +186,7 @@ def resolve_market_plan(options: RefreshOptions | dict[str, Any] | None = None) 
         player_markets=player_markets,
         game_markets=game_markets,
         warnings=tuple(warnings),
+        target_event_ids=target_event_ids,
     )
 
 
@@ -175,7 +195,7 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     plan = resolve_market_plan(options)
     event_count = payload.get("event_count") if payload else None
     try:
-        event_count_int = int(event_count) if event_count is not None else _current_event_count()
+        event_count_int = int(event_count) if event_count is not None else (len(plan.target_event_ids) if plan.target_event_ids else _current_event_count())
     except (TypeError, ValueError):
         event_count_int = _current_event_count()
     if event_count_int <= 0:
@@ -203,6 +223,7 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         "event_count": event_count_int,
         "player_markets": list(plan.player_markets),
         "game_markets": list(plan.game_markets),
+        "target_event_ids": list(plan.target_event_ids),
         "regions": regions,
         "estimated_credits_per_event": per_event,
         "estimated_total_credits": total,
@@ -234,6 +255,8 @@ def _assert_refresh_allowed(options: RefreshOptions, event_count: int | None = N
     estimate = estimate_refresh(estimate_payload)
     if estimate["no_op"]:
         return estimate
+    if not options.confirm_spend_quota:
+        raise RuntimeError("confirm_spend_quota=true is required before any paid Odds API refresh.")
     if not options.force and not estimate["quota_safe"]:
         raise RuntimeError("; ".join(estimate["warnings"]) or "Refresh blocked by quota guardrails.")
     return estimate
@@ -263,16 +286,105 @@ def _update_sync_quota(sync_run_id: int, headers: httpx.Headers) -> None:
     if used is None and remaining is None and last is None:
         return
     with connect() as conn:
+        current = conn.execute(
+            "SELECT quota_used_before, actual_credits FROM source_sync_runs WHERE id = ?",
+            (sync_run_id,),
+        ).fetchone()
+        inferred_before_used = None if used is None else used - int(last or 0)
+        inferred_before_remaining = None if remaining is None else remaining + int(last or 0)
+        untracked_gap = 0
+        if current and current["quota_used_before"] is None and inferred_before_used is not None:
+            previous = conn.execute(
+                """
+                SELECT requests_used
+                FROM source_sync_runs
+                WHERE source = ? AND id < ? AND requests_used IS NOT NULL
+                ORDER BY id DESC LIMIT 1
+                """,
+                (SOURCE, sync_run_id),
+            ).fetchone()
+            if previous and previous["requests_used"] is not None:
+                untracked_gap = max(0, inferred_before_used - int(previous["requests_used"]))
         conn.execute(
             """
             UPDATE source_sync_runs
             SET requests_used = COALESCE(?, requests_used),
                 requests_remaining = COALESCE(?, requests_remaining),
-                requests_last = COALESCE(?, requests_last)
+                requests_last = COALESCE(?, requests_last),
+                actual_credits = COALESCE(actual_credits, 0) + COALESCE(?, 0),
+                quota_used_before = COALESCE(quota_used_before, ?),
+                quota_used_after = COALESCE(?, quota_used_after),
+                quota_remaining_before = COALESCE(quota_remaining_before, ?),
+                quota_remaining_after = COALESCE(?, quota_remaining_after),
+                untracked_quota_gap = CASE
+                  WHEN quota_used_before IS NULL THEN MAX(COALESCE(untracked_quota_gap, 0), ?)
+                  ELSE COALESCE(untracked_quota_gap, 0)
+                END
             WHERE id = ?
             """,
-            (used, remaining, last, sync_run_id),
+            (used, remaining, last, last, inferred_before_used, used, inferred_before_remaining, remaining, untracked_gap, sync_run_id),
         )
+
+
+def _refresh_fingerprint(plan: MarketPlan, event_ids: list[str]) -> str:
+    payload = {
+        "source": SOURCE,
+        "mode": plan.market_mode,
+        "events": sorted(event_ids),
+        "player_markets": sorted(plan.player_markets),
+        "game_markets": sorted(plan.game_markets),
+    }
+    return hashlib.sha256(json_dumps(payload).encode("utf-8")).hexdigest()
+
+
+def _recent_duplicate(fingerprint: str) -> dict[str, Any] | None:
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=REFRESH_COOLDOWN_MINUTES)).isoformat()
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT id, started_at, market_mode, actual_credits
+            FROM source_sync_runs
+            WHERE source = ? AND status = 'success' AND refresh_fingerprint = ?
+              AND datetime(started_at) >= datetime(?)
+            ORDER BY id DESC LIMIT 1
+            """,
+            (SOURCE, fingerprint, cutoff),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def _acquire_refresh_lock(ttl_seconds: int = 1800) -> tuple[bool, str]:
+    owner = f"odds-{os.getpid()}-{time.time_ns()}"
+    expires = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
+    try:
+        with connect() as conn:
+            conn.execute("DELETE FROM scheduler_locks WHERE datetime(expires_at) <= datetime('now')")
+            conn.execute(
+                "INSERT INTO scheduler_locks(lock_name, expires_at, owner) VALUES ('odds_refresh', ?, ?)",
+                (expires.isoformat(), owner),
+            )
+        return True, owner
+    except Exception:
+        return False, owner
+
+
+def _release_refresh_lock(owner: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM scheduler_locks WHERE lock_name = 'odds_refresh' AND owner = ?", (owner,))
+
+
+def _sync_quota_summary(sync_run_id: int) -> dict[str, Any]:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT actual_credits, estimated_credits, quota_used_before, quota_used_after,
+                   quota_remaining_before, quota_remaining_after, untracked_quota_gap,
+                   refresh_fingerprint, duplicate_of_sync_run_id
+            FROM source_sync_runs WHERE id = ?
+            """,
+            (sync_run_id,),
+        ).fetchone()
+    return dict(row) if row else {}
 
 
 def _safe_headers(headers: httpx.Headers) -> dict[str, str]:
@@ -286,15 +398,22 @@ def _safe_headers(headers: httpx.Headers) -> dict[str, str]:
     return {key: value for key, value in headers.items() if key.lower() in allow}
 
 
-def _insert_sync_run(sync_type: str, estimate: dict[str, Any] | None = None) -> int:
+def _insert_sync_run(
+    sync_type: str,
+    estimate: dict[str, Any] | None = None,
+    *,
+    refresh_fingerprint: str | None = None,
+    duplicate_of_sync_run_id: int | None = None,
+) -> int:
     estimate = estimate or {}
     with connect() as conn:
         cur = conn.execute(
             """
             INSERT INTO source_sync_runs(
-              source, sync_type, status, estimated_credits, market_mode, market_count, event_count, metadata_json
+              source, sync_type, status, estimated_credits, market_mode, market_count, event_count,
+              refresh_fingerprint, duplicate_of_sync_run_id, metadata_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 SOURCE,
@@ -304,6 +423,8 @@ def _insert_sync_run(sync_type: str, estimate: dict[str, Any] | None = None) -> 
                 estimate.get("market_mode"),
                 len(estimate.get("player_markets") or []) + len(estimate.get("game_markets") or []),
                 estimate.get("event_count"),
+                refresh_fingerprint,
+                duplicate_of_sync_run_id,
                 json_dumps({"estimate": estimate} if estimate else {}),
             ),
         )
@@ -668,17 +789,20 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
                 "market_mode": options.market_mode,
                 "include_h2h": options.include_h2h,
                 "force": options.force,
+                "confirm_spend_quota": options.confirm_spend_quota,
                 "custom_markets": list(options.custom_markets),
             }
         )
         return {"status": "dry_run" if options.dry_run else "skipped", "planned": estimate, "warnings": estimate["warnings"]}
 
+    _seed_market_table()
+    preflight = _assert_refresh_allowed(options)
     settings = get_settings()
     if not settings.has_odds_key:
         raise RuntimeError("ODDS_API_KEY is missing. Add it to .env.local before refreshing data.")
-
-    _seed_market_table()
-    preflight = _assert_refresh_allowed(options)
+    locked, lock_owner = _acquire_refresh_lock()
+    if not locked:
+        raise RuntimeError("Another Odds refresh is already running. Wait for it to finish before retrying.")
     sync_run_id = _insert_sync_run("today", preflight)
     events_inserted = 0
     props_inserted = 0
@@ -691,6 +815,39 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
             _save_raw_response(sync_run_id, "events", str(events_response.request.url), events_response)
             events_response.raise_for_status()
             events = events_response.json()
+            if plan.target_event_ids:
+                target_ids = set(plan.target_event_ids)
+                events = [event for event in events if str(event.get("id")) in target_ids]
+            event_ids = [str(event.get("id")) for event in events if event.get("id")]
+            fingerprint = _refresh_fingerprint(plan, event_ids)
+            duplicate = _recent_duplicate(fingerprint)
+            with connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE source_sync_runs
+                    SET refresh_fingerprint = ?, duplicate_of_sync_run_id = ?, event_count = ?
+                    WHERE id = ?
+                    """,
+                    (fingerprint, int(duplicate["id"]) if duplicate else None, len(events), sync_run_id),
+                )
+            if duplicate and not options.force:
+                _finish_sync_run(
+                    sync_run_id,
+                    "skipped",
+                    f"Duplicate refresh blocked by {REFRESH_COOLDOWN_MINUTES}-minute cooldown.",
+                    {"duplicate_of_sync_run_id": duplicate["id"], "fingerprint": fingerprint},
+                )
+                return {
+                    "status": "skipped",
+                    "sync_run_id": sync_run_id,
+                    "reason": "duplicate_refresh_cooldown",
+                    "duplicate_of_sync_run_id": duplicate["id"],
+                    "cooldown_minutes": REFRESH_COOLDOWN_MINUTES,
+                    "planned": {**preflight, "event_count": len(events)},
+                    "warnings": [
+                        f"The same events and markets were refreshed within {REFRESH_COOLDOWN_MINUTES} minutes. Use force=true only when a repeat is intentional."
+                    ],
+                }
             for event in events:
                 _upsert_game(event)
                 events_inserted += 1
@@ -756,6 +913,7 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
                     props_inserted += _normalize_event_odds(response.json(), raw_id, sync_run_id)
 
         reconciliation = reconcile_games()
+        quota = _sync_quota_summary(sync_run_id)
         _finish_sync_run(
             sync_run_id,
             "success",
@@ -768,6 +926,8 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
                 "player_markets": list(plan.player_markets),
                 "game_markets": list(plan.game_markets),
                 "estimated_credits": len(events) * plan.market_count,
+                "quota": quota,
+                "duplicate_refresh": bool(quota.get("duplicate_of_sync_run_id")),
                 "reconciliation": reconciliation,
             },
         )
@@ -780,12 +940,17 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
             "player_markets": list(plan.player_markets),
             "game_markets": list(plan.game_markets),
             "estimated_credits": len(events) * plan.market_count,
+            "actual_credits": quota.get("actual_credits"),
+            "quota": quota,
+            "duplicate_refresh": bool(quota.get("duplicate_of_sync_run_id")),
             "warnings": list(plan.warnings),
             "reconciliation": reconciliation,
         }
     except Exception as exc:
         _finish_sync_run(sync_run_id, "failed", str(exc))
         raise
+    finally:
+        _release_refresh_lock(lock_owner)
 
 
 async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | None = None) -> dict[str, Any]:
@@ -797,22 +962,43 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
                 "market_mode": options.market_mode,
                 "include_h2h": options.include_h2h,
                 "force": options.force,
+                "confirm_spend_quota": options.confirm_spend_quota,
                 "event_count": 1,
                 "custom_markets": list(options.custom_markets),
             }
         )
         return {"status": "dry_run" if options.dry_run else "skipped", "planned": estimate, "warnings": estimate["warnings"]}
 
-    settings = get_settings()
-    if not settings.has_odds_key:
-        raise RuntimeError("ODDS_API_KEY is missing. Add it to .env.local before refreshing data.")
     with connect() as conn:
         game = conn.execute("SELECT * FROM games WHERE id = ?", (game_id,)).fetchone()
     if game is None:
         raise ValueError("Game not found.")
 
     estimate = _assert_refresh_allowed(options, event_count=1)
-    sync_run_id = _insert_sync_run("game", estimate)
+    settings = get_settings()
+    if not settings.has_odds_key:
+        raise RuntimeError("ODDS_API_KEY is missing. Add it to .env.local before refreshing data.")
+    locked, lock_owner = _acquire_refresh_lock()
+    if not locked:
+        raise RuntimeError("Another Odds refresh is already running. Wait for it to finish before retrying.")
+    fingerprint = _refresh_fingerprint(plan, [str(game["source_event_id"])])
+    duplicate = _recent_duplicate(fingerprint)
+    if duplicate and not options.force:
+        _release_refresh_lock(lock_owner)
+        return {
+            "status": "skipped",
+            "reason": "duplicate_refresh_cooldown",
+            "duplicate_of_sync_run_id": duplicate["id"],
+            "cooldown_minutes": REFRESH_COOLDOWN_MINUTES,
+            "planned": estimate,
+            "warnings": [f"This game and market set was refreshed within {REFRESH_COOLDOWN_MINUTES} minutes."],
+        }
+    sync_run_id = _insert_sync_run(
+        "game",
+        estimate,
+        refresh_fingerprint=fingerprint,
+        duplicate_of_sync_run_id=int(duplicate["id"]) if duplicate else None,
+    )
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             odds_url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events/{game['source_event_id']}/odds"
@@ -854,6 +1040,7 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
                     response.raise_for_status()
                     props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
         reconciliation = reconcile_games()
+        quota = _sync_quota_summary(sync_run_id)
         _finish_sync_run(
             sync_run_id,
             "success",
@@ -865,6 +1052,8 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
                 "player_markets": list(plan.player_markets),
                 "game_markets": list(plan.game_markets),
                 "estimated_credits": plan.market_count,
+                "quota": quota,
+                "duplicate_refresh": bool(quota.get("duplicate_of_sync_run_id")),
                 "reconciliation": reconciliation,
             },
         )
@@ -876,9 +1065,14 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
             "player_markets": list(plan.player_markets),
             "game_markets": list(plan.game_markets),
             "estimated_credits": plan.market_count,
+            "actual_credits": quota.get("actual_credits"),
+            "quota": quota,
+            "duplicate_refresh": bool(quota.get("duplicate_of_sync_run_id")),
             "warnings": list(plan.warnings),
             "reconciliation": reconciliation,
         }
     except Exception as exc:
         _finish_sync_run(sync_run_id, "failed", str(exc))
         raise
+    finally:
+        _release_refresh_lock(lock_owner)
