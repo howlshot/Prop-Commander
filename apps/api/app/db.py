@@ -805,6 +805,57 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         _add_column(conn, "supplemental_source_runs", definition)
 
     for definition in (
+        "training_run_id INTEGER",
+        "projected_median REAL",
+        "lower_bound REAL",
+        "upper_bound REAL",
+        "probability_push REAL NOT NULL DEFAULT 0",
+        "market_probability_more REAL",
+        "market_probability_less REAL",
+        "model_market_edge REAL",
+        "distribution_json TEXT NOT NULL DEFAULT '{}'",
+        "feature_snapshot_json TEXT NOT NULL DEFAULT '{}'",
+        "as_of_time TEXT",
+        "feature_set_version TEXT",
+    ):
+        _add_column(conn, "shadow_projection_snapshots", definition)
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS model_training_runs (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          model_version TEXT NOT NULL,
+          feature_set_version TEXT NOT NULL,
+          status TEXT NOT NULL,
+          random_seed INTEGER NOT NULL,
+          trained_through TEXT,
+          row_count INTEGER NOT NULL DEFAULT 0,
+          game_date_count INTEGER NOT NULL DEFAULT 0,
+          heldout_game_date_count INTEGER NOT NULL DEFAULT 0,
+          feature_schema_hash TEXT NOT NULL,
+          artifact_path TEXT,
+          artifact_sha256 TEXT,
+          metrics_json TEXT NOT NULL DEFAULT '{}',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          finished_at TEXT,
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE TABLE IF NOT EXISTS model_activation_state (
+          model_version TEXT PRIMARY KEY,
+          training_run_id INTEGER,
+          active INTEGER NOT NULL DEFAULT 0,
+          eligibility_json TEXT NOT NULL DEFAULT '{}',
+          activated_at TEXT,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(training_run_id) REFERENCES model_training_runs(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_model_training_runs_version
+          ON model_training_runs(model_version, created_at DESC);
+        """
+    )
+
+    for definition in (
         "source_start_time TEXT",
         "source_home_team TEXT",
         "source_away_team TEXT",
@@ -1591,13 +1642,25 @@ CREATE TABLE IF NOT EXISTS shadow_projection_snapshots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   prop_snapshot_id INTEGER NOT NULL,
   model_version TEXT NOT NULL,
+  training_run_id INTEGER,
   projected_mean REAL NOT NULL,
+  projected_median REAL,
+  lower_bound REAL,
+  upper_bound REAL,
   probability_more REAL,
   probability_less REAL,
+  probability_push REAL NOT NULL DEFAULT 0,
+  market_probability_more REAL,
+  market_probability_less REAL,
+  model_market_edge REAL,
   confidence INTEGER,
   label TEXT,
   side TEXT,
+  distribution_json TEXT NOT NULL DEFAULT '{}',
+  feature_snapshot_json TEXT NOT NULL DEFAULT '{}',
   evidence_json TEXT NOT NULL DEFAULT '{}',
+  as_of_time TEXT,
+  feature_set_version TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id)
 );
@@ -1632,8 +1695,40 @@ CREATE TABLE IF NOT EXISTS model_evaluation_samples (
   FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
 );
 
+CREATE TABLE IF NOT EXISTS model_training_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  model_version TEXT NOT NULL,
+  feature_set_version TEXT NOT NULL,
+  status TEXT NOT NULL,
+  random_seed INTEGER NOT NULL,
+  trained_through TEXT,
+  row_count INTEGER NOT NULL DEFAULT 0,
+  game_date_count INTEGER NOT NULL DEFAULT 0,
+  heldout_game_date_count INTEGER NOT NULL DEFAULT 0,
+  feature_schema_hash TEXT NOT NULL,
+  artifact_path TEXT,
+  artifact_sha256 TEXT,
+  metrics_json TEXT NOT NULL DEFAULT '{}',
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  finished_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS model_activation_state (
+  model_version TEXT PRIMARY KEY,
+  training_run_id INTEGER,
+  active INTEGER NOT NULL DEFAULT 0,
+  eligibility_json TEXT NOT NULL DEFAULT '{}',
+  activated_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(training_run_id) REFERENCES model_training_runs(id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_model_evaluation_samples_game
   ON model_evaluation_samples(game_id, policy, sample_mode);
+CREATE INDEX IF NOT EXISTS idx_model_training_runs_version
+  ON model_training_runs(model_version, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS player_game_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -595,6 +595,7 @@ export type EvidencePacket = {
   uncertainty?: Record<string, unknown> | null;
   projection_diagnostics?: Record<string, unknown> | null;
   probability_model?: Record<string, unknown> | null;
+  shadow_projection_v4?: V4ShadowProjection | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
     matched: boolean;
@@ -848,6 +849,55 @@ export type ProbabilityCalibrationStatus = {
 export type ModelComparison = {
   models: Array<{ model_version: string; count: number; mae: number | null; bias: number | null; hit_rate?: number | null; brier?: number | null }>;
   warnings: string[];
+};
+
+export type V4Metric = {
+  count?: number;
+  mae?: number | null;
+  bias?: number | null;
+  brier?: number | null;
+  log_loss?: number | null;
+  hit_rate?: number | null;
+};
+
+export type V4Comparison = {
+  summary: { v3: V4Metric; v4: V4Metric };
+  game_date_count: number;
+  by_market_family: Array<{ market_family: string; v3: V4Metric; v4: V4Metric }>;
+  bootstrap: Record<string, { dates?: number; mae_95_interval?: number[] | null; warning?: string | null }>;
+  warnings: string[];
+};
+
+export type V4Validation = {
+  model_version: string;
+  latest_training_run?: Record<string, unknown> | null;
+  walk_forward?: {
+    prediction_count?: number;
+    heldout_game_date_count?: number;
+    targets?: Record<string, { v3_baseline_mae?: number | null; v4_mae?: number | null }>;
+    aggregate_component_mae?: { v3?: number | null; v4?: number | null };
+  };
+  prospective: { count: number; game_date_count: number };
+  comparison: V4Comparison;
+  activation: { eligible: boolean; blockers: string[] };
+};
+
+export type V4ShadowProjection = {
+  model_version?: string;
+  projected_mean?: number | null;
+  projected_median?: number | null;
+  lower_bound?: number | null;
+  upper_bound?: number | null;
+  probability_more?: number | null;
+  probability_less?: number | null;
+  probability_push?: number | null;
+  market_probability_more?: number | null;
+  market_probability_less?: number | null;
+  model_market_edge?: number | null;
+  side?: string | null;
+  label?: string | null;
+  distribution?: Record<string, unknown> | null;
+  feature_snapshot?: Record<string, unknown> | null;
 };
 
 export type ModelQualityConviction = {

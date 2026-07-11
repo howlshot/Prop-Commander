@@ -58,6 +58,7 @@ import type {
   ProbabilityCoverage,
   ProbabilityCalibrationStatus,
   ModelComparison,
+  V4Validation,
   ProjectionDiagnostics,
   ReadinessRepairPlan,
   ProjectionAudit,
@@ -2253,6 +2254,7 @@ function PropPage() {
   const probabilityModel = evidence?.probability_model ?? {};
   const probabilityProfile = (probabilityModel.calibration as Record<string, unknown> | undefined) ?? {};
   const minutesRegime = (evidence?.minutes_projection?.regime as Record<string, unknown> | undefined) ?? {};
+  const shadowV4 = evidence?.shadow_projection_v4;
 
   return (
     <div className="space-y-5">
@@ -2310,6 +2312,23 @@ function PropPage() {
             <Stat label="Profile sample" value={String(probabilityProfile.sample_count ?? 0)} compact />
           </div>
           {Boolean(probabilityProfile.warning) && <p className="note">{String(probabilityProfile.warning)}</p>}
+        </Panel>
+        <Panel title="v4 Shadow Projection" icon={Gauge}>
+          {shadowV4 ? (
+            <>
+              <Alert tone="info" text="Research-only shadow output. It does not affect this card's recommendation, readiness, watchlist, or grading." />
+              <div className="stat-grid mt-3">
+                <Stat label="Mean" value={fmtNum(shadowV4.projected_mean)} compact />
+                <Stat label="Median" value={fmtNum(shadowV4.projected_median)} compact />
+                <Stat label="10th" value={fmtNum(shadowV4.lower_bound)} compact />
+                <Stat label="90th" value={fmtNum(shadowV4.upper_bound)} compact />
+                <Stat label="More" value={fmtPct(shadowV4.probability_more)} compact />
+                <Stat label="Less" value={fmtPct(shadowV4.probability_less)} compact />
+                <Stat label="Push" value={fmtPct(shadowV4.probability_push)} compact />
+                <Stat label="Market edge" value={fmtEdgePoints(shadowV4.model_market_edge == null ? null : shadowV4.model_market_edge * 100)} compact />
+              </div>
+            </>
+          ) : <div className="empty-state">No v4 shadow exists for this historical prop. v3 remains the production model.</div>}
         </Panel>
         <Panel title="Drivers and risks" icon={Activity}>
           <FactList title="Drivers" items={detail.drivers} />
@@ -2943,6 +2962,7 @@ function ModelQualityPage() {
   const [projectionDiagnostics, setProjectionDiagnostics] = useState<ProjectionDiagnostics | null>(null);
   const [probabilityCalibration, setProbabilityCalibration] = useState<ProbabilityCalibrationStatus | null>(null);
   const [modelComparison, setModelComparison] = useState<ModelComparison | null>(null);
+  const [v4Validation, setV4Validation] = useState<V4Validation | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
@@ -2957,13 +2977,14 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
       api.modelQualityProjectionDiagnostics(),
       api.modelQualityProbabilityCalibration(),
       api.modelQualityModelComparison(),
+      api.modelQualityV4Validation(),
       api.modelQualityConviction(),
       api.resultsCoverage(),
       api.closingLines(),
@@ -2978,6 +2999,7 @@ function ModelQualityPage() {
     setProjectionDiagnostics(nextProjectionDiagnostics);
     setProbabilityCalibration(nextProbabilityCalibration);
     setModelComparison(nextModelComparison);
+    setV4Validation(nextV4Validation);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
@@ -3016,6 +3038,21 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Probability calibration rebuild failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function dryRunV4() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildV4(true);
+      const validation = (result.validation as Record<string, unknown> | undefined) ?? {};
+      setMessage(`v4 shadow validation: ${asNumber(validation.prediction_count)} predictions across ${asNumber(validation.heldout_game_date_count)} held-out dates. No model was activated.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "v4 shadow validation failed");
     } finally {
       setBusy(false);
     }
@@ -3202,6 +3239,29 @@ function ModelQualityPage() {
             labelKey="key"
           />
           <FactList title="Comparison notes" items={modelComparison?.warnings ?? []} />
+        </Panel>
+        <Panel title="v4 Shadow Validation" icon={Gauge}>
+          <Alert
+            tone={v4Validation?.activation.eligible ? "info" : "warning"}
+            text={v4Validation?.activation.eligible
+              ? "Historical gates pass, but prospective activation requirements still apply."
+              : "v4 is blocked and remains research-only. v3 continues to drive every production workflow."}
+          />
+          <div className="stat-grid mt-3">
+            <Stat label="Held-out rows" value={String(asNumber(v4Validation?.walk_forward?.prediction_count))} compact />
+            <Stat label="Held-out dates" value={String(asNumber(v4Validation?.walk_forward?.heldout_game_date_count))} compact />
+            <Stat label="v3 component MAE" value={fmtNum(v4Validation?.walk_forward?.aggregate_component_mae?.v3 ?? null, 3)} compact />
+            <Stat label="v4 component MAE" value={fmtNum(v4Validation?.walk_forward?.aggregate_component_mae?.v4 ?? null, 3)} compact />
+            <Stat label="v3 minutes MAE" value={fmtNum(v4Validation?.walk_forward?.targets?.minutes?.v3_baseline_mae ?? null, 3)} compact />
+            <Stat label="v4 minutes MAE" value={fmtNum(v4Validation?.walk_forward?.targets?.minutes?.v4_mae ?? null, 3)} compact />
+            <Stat label="Prospective rows" value={String(asNumber(v4Validation?.prospective.count))} compact />
+            <Stat label="Prospective dates" value={String(asNumber(v4Validation?.prospective.game_date_count))} compact />
+          </div>
+          <FactList title="Activation blockers" items={v4Validation?.activation.blockers ?? ["Train and validate a v4 shadow before considering activation."]} />
+          <button className="ghost-button mt-3" onClick={dryRunV4} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>Run local dry validation</span>
+          </button>
         </Panel>
         <Panel title="Large Edge Failures" icon={AlertTriangle}>
           <MiniRows rows={projectionDiagnostics?.large_edge_examples ?? []} labelKey="player_name" valueKey="projection_error" />

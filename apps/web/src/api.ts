@@ -28,6 +28,8 @@ import type {
   ModelQualityPerformance,
   ProbabilityCalibrationStatus,
   ModelComparison,
+  V4Comparison,
+  V4Validation,
   OddsRefreshEstimate,
   OddsRefreshPayload,
   PreGameContextPayload,
@@ -133,6 +135,11 @@ export const api = {
   rebuildProbabilityCalibration: (payload: { model_version?: string; dry_run?: boolean } = {}) =>
     request<Record<string, unknown>>("/model-quality/probability-calibration/rebuild", { method: "POST", body: JSON.stringify(payload) }),
   modelQualityModelComparison: () => request<ModelComparison>("/model-quality/model-comparison"),
+  modelQualityV4Validation: () => request<V4Validation>("/model-quality/v4-validation"),
+  modelQualityV3V4Comparison: () => request<V4Comparison>("/model-quality/v3-v4-comparison"),
+  rebuildV4: (dryRun = true) =>
+    request<Record<string, unknown>>("/model-training/v4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
+  activateV4: () => request<Record<string, unknown>>("/model-training/v4/activate", { method: "POST" }),
   modelQualityConviction: () => request<ModelQualityConviction>("/model-quality/conviction"),
   convictionEvaluationRun: (payload: ConvictionEvaluationRunPayload = {}) =>
     request<ConvictionEvaluationRun>("/model-quality/conviction-evaluation-run", { method: "POST", body: JSON.stringify(payload) }),

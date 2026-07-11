@@ -700,6 +700,22 @@ New projections freeze an `as_of` cutoff and immutable context so later ESPN res
 - `POST /api/model-quality/evaluation-integrity/rebuild` defaults to a dry-run retrospective candidate audit.
 - Player logs, splits, team context, and matchup context accept an optional `as_of` query parameter.
 
+### v0.9 Learned Projection Engine (Shadow)
+
+`player_history_v4` is a time-safe scikit-learn research model. It trains deterministic minutes and component models from expanding as-of player-game features, then derives combo and fantasy distributions through correlated residual simulation. The learned output is shadow-only: v3 continues to control the dashboard, readiness, conviction, watchlist, and grading.
+
+Artifacts are written under ignored `data/models/` with their SHA-256 digest, feature-schema hash, training cutoff, and validation metrics. Training and validation are local and never call Odds, ESPN, Bovada, or Hermes.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-training/v4/rebuild \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true}'
+curl http://127.0.0.1:8000/api/model-quality/v4-validation
+curl http://127.0.0.1:8000/api/model-quality/v3-v4-comparison
+```
+
+Activation is deliberately blocked unless historical and prospective gates pass. A failed experiment stays visible in Model Quality instead of replacing the stronger production baseline.
+
 ### CLV Readiness
 
 CLV is only meaningful when graded or watched rows overlap stored closing proxies. Check readiness:

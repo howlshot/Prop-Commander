@@ -15,6 +15,7 @@ from .evaluation_integrity import record_evaluation_candidate
 from .game_reconciliation import reconcile_games
 from .prop_context import prop_context
 from .projections import distribution_stub, project_prop, project_prop_v2
+from .projection_v4 import project_v4_shadow, store_v4_shadow
 from .queries import latest_sync
 from .temporal import projection_cutoff
 
@@ -444,6 +445,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         context = prop_context(snapshot_dict, as_of=cutoff)
         projection = project_prop(snapshot_dict, context=context)
         shadow_v2 = project_prop_v2(snapshot_dict, context=context)
+        shadow_v4 = project_v4_shadow(snapshot_dict, context=context)
         cur = conn.execute(
             """
             INSERT INTO prop_projections(
@@ -515,6 +517,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                     json_dumps(shadow_v2.evidence),
                 ),
             )
+        store_v4_shadow(prop_snapshot_id, shadow_v4, conn=conn)
         recommendation = conn.execute(
             """
             INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json)

@@ -46,6 +46,7 @@ from ..services.ops import daily_prep_status, refresh_current_board, run_daily_p
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop, project_prop_v2
+from ..services.projection_v4 import project_v4_shadow, rebuild_v4, store_v4_shadow
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -59,6 +60,7 @@ from ..services.model_quality import (
 )
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
+from ..services.model_v4_quality import activate_v4, v3_v4_comparison, v4_validation
 from ..services.probability_calibration import (
     model_comparison,
     probability_calibration_status,
@@ -177,6 +179,10 @@ class ProbabilityCalibrationRebuildIn(BaseModel):
 class EvaluationSamplesRebuildIn(BaseModel):
     dry_run: bool = True
     sample_mode: str = "retrospective"
+
+
+class ModelV4RebuildIn(BaseModel):
+    dry_run: bool = True
 
 
 class ConvictionEvaluationRunIn(BaseModel):
@@ -817,6 +823,7 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
         context = prop_context(snapshot, as_of=cutoff)
         projection = project_prop(snapshot, context=context)
         shadow_v2 = project_prop_v2(snapshot, context=context)
+        shadow_v4 = project_v4_shadow(snapshot, context=context)
         pcur = conn.execute(
             """
             INSERT INTO prop_projections(
@@ -888,6 +895,7 @@ async def post_manual_prop(payload: ManualPropIn) -> dict[str, Any]:
                     json_dumps(shadow_v2.evidence),
                 ),
             )
+        store_v4_shadow(prop_snapshot_id, shadow_v4, conn=conn)
         conn.execute(
             "INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json) VALUES (?, ?, ?, ?, ?, ?)",
             (
@@ -1300,6 +1308,29 @@ async def get_probability_calibration(model_version: str | None = Query(None)) -
 @router.get("/model-quality/evaluation-integrity")
 async def get_model_quality_evaluation_integrity() -> dict[str, Any]:
     return evaluation_integrity_status()
+
+
+@router.post("/model-training/v4/rebuild")
+async def post_model_training_v4_rebuild(payload: ModelV4RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v4(dry_run=(payload or ModelV4RebuildIn()).dry_run)
+
+
+@router.get("/model-quality/v4-validation")
+async def get_model_quality_v4_validation() -> dict[str, Any]:
+    return v4_validation()
+
+
+@router.get("/model-quality/v3-v4-comparison")
+async def get_model_quality_v3_v4_comparison() -> dict[str, Any]:
+    return v3_v4_comparison()
+
+
+@router.post("/model-training/v4/activate")
+async def post_model_training_v4_activate() -> dict[str, Any]:
+    try:
+        return activate_v4()
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/model-quality/evaluation-integrity/rebuild")

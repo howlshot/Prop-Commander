@@ -20,6 +20,7 @@ coverage.xml
 htmlcov/
 data/*.db
 data/raw/
+data/models/
 .playwright-cli/
 output/
 logs/

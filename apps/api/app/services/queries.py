@@ -1472,6 +1472,23 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         recommendation_id=detail.get("recommendation_id"),
         calibration=calibration,
     )
+    with connect() as conn:
+        shadow_v4_row = row_to_dict(
+            conn.execute(
+                """
+                SELECT * FROM shadow_projection_snapshots
+                WHERE prop_snapshot_id=? AND model_version='player_history_v4'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (prop_snapshot_id,),
+            ).fetchone()
+        )
+    shadow_v4 = None
+    if shadow_v4_row:
+        try:
+            shadow_v4 = json.loads(str(shadow_v4_row.get("evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            shadow_v4 = {"model_version": "player_history_v4", "warnings": ["Stored v4 evidence could not be parsed."]}
     packet = {
         "player": {
             "id": detail.get("player_id"),
@@ -1525,6 +1542,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "calibrated_less": detail.get("calibrated_probability_less"),
             "calibration": {"profile_id": detail.get("probability_calibration_profile_id")},
         },
+        "shadow_projection_v4": shadow_v4,
         "recent_logs": logs,
         "match_provenance": provenance,
         "team_assignment": team_assignment_provenance(int(detail["player_id"])),
