@@ -65,6 +65,7 @@ export type GroupedOfferProjection = {
   original_confidence?: number | null;
   calibration?: CalibrationBlock | null;
   minutes_projection?: Record<string, unknown> | null;
+  minutes_scenarios?: Record<string, unknown> | null;
   component_projection?: Record<string, unknown> | null;
   role_usage_context?: Record<string, unknown> | null;
   mean_adjustments?: Array<Record<string, unknown>> | null;
@@ -592,6 +593,7 @@ export type EvidencePacket = {
   projection: Record<string, unknown>;
   minutes: Record<string, number | null>;
   minutes_projection?: Record<string, unknown> | null;
+  minutes_scenarios?: Record<string, unknown> | null;
   rates: Record<string, number | string | null>;
   component_projection?: Record<string, unknown> | null;
   role_usage_context?: Record<string, unknown> | null;
@@ -830,6 +832,11 @@ export type ProjectionDiagnostics = {
   by_matchup_rating: QualityMetric[];
   by_component_kind: QualityMetric[];
   by_minutes_regime?: QualityMetric[];
+  by_minutes_scenario?: QualityMetric[];
+  by_minutes_error?: QualityMetric[];
+  by_position_source?: QualityMetric[];
+  by_context_adjustment?: QualityMetric[];
+  v3_1_shadow_comparison?: Record<string, unknown>;
   probability_reliability?: Array<Record<string, unknown>>;
   large_edge_examples?: Array<Record<string, unknown>>;
   warnings?: string[];

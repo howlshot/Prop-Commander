@@ -17,7 +17,7 @@ from .entity_matching import normalize_name
 from .evaluation_integrity import record_evaluation_candidate
 from .game_reconciliation import reconcile_games
 from .prop_context import prop_context
-from .projections import distribution_stub, project_prop, project_prop_v2
+from .projections import distribution_stub, project_prop, project_prop_v2, project_prop_v3_1
 from .projection_v4 import project_v4_shadow, store_v4_shadow
 from .queries import latest_sync
 from .temporal import projection_cutoff
@@ -566,6 +566,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         context = prop_context(snapshot_dict, as_of=cutoff)
         projection = project_prop(snapshot_dict, context=context)
         shadow_v2 = project_prop_v2(snapshot_dict, context=context)
+        shadow_v3_1 = project_prop_v3_1(snapshot_dict, context=context)
         shadow_v4 = project_v4_shadow(snapshot_dict, context=context)
         cur = conn.execute(
             """
@@ -636,6 +637,26 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                     shadow_v2.label,
                     shadow_v2.side,
                     json_dumps(shadow_v2.evidence),
+                ),
+            )
+        if shadow_v3_1 is not None:
+            conn.execute(
+                """
+                INSERT INTO shadow_projection_snapshots(
+                  prop_snapshot_id, model_version, projected_mean, probability_more,
+                  probability_less, confidence, label, side, evidence_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    prop_snapshot_id,
+                    shadow_v3_1.model_version,
+                    shadow_v3_1.projected_mean,
+                    shadow_v3_1.probability_more,
+                    shadow_v3_1.probability_less,
+                    shadow_v3_1.confidence,
+                    shadow_v3_1.label,
+                    shadow_v3_1.side,
+                    json_dumps(shadow_v3_1.evidence),
                 ),
             )
         store_v4_shadow(prop_snapshot_id, shadow_v4, conn=conn)

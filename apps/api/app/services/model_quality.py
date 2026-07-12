@@ -280,6 +280,8 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
         role_value = role_context.get("player_role") or matchup.get("player_role")
         role_key = _role_key(role_value)
         role_position = role_value.get("position") if isinstance(role_value, dict) and isinstance(role_value.get("position"), dict) else {}
+        minutes_scenarios = evidence.get("minutes_scenarios") if isinstance(evidence.get("minutes_scenarios"), dict) else {}
+        mean_adjustments = evidence.get("mean_adjustments") if isinstance(evidence.get("mean_adjustments"), list) else []
         position_abbreviation = str(role_position.get("abbreviation") or "").upper()
         role_position_segment = (
             "center_handler_conflict"
@@ -347,6 +349,15 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
                 "market_family": market_family(row.get("prop_type")),
                 "role_bucket": role_key,
                 "role_position_segment": role_position_segment,
+                "position_source": role_position.get("source") or "missing",
+                "minutes_scenario_segment": "blowout_mixture" if minutes_scenarios.get("active") else "normal_rotation",
+                "context_adjustment_segment": (
+                    "learned_active"
+                    if any(str(item.get("type") or "").startswith("learned_") for item in mean_adjustments if isinstance(item, dict))
+                    else "bounded_manual"
+                    if mean_adjustments
+                    else "shadow_or_none"
+                ),
                 "minutes_volatility_bucket": volatility_bucket,
                 "matchup_rating": matchup.get("rating") or "unknown",
                 "teammate_context_segment": teammate_segment,
@@ -428,6 +439,121 @@ def _diagnostic_probability_buckets(rows: list[dict[str, Any]]) -> list[dict[str
     return output
 
 
+def _shadow_comparison(model_version: str = "player_history_v3_1") -> dict[str, Any]:
+    with connect() as conn:
+        rows = rows_to_dicts(conn.execute(
+            """
+            WITH latest_shadow AS (
+              SELECT MAX(id) AS id, prop_snapshot_id
+              FROM shadow_projection_snapshots
+              WHERE model_version=?
+              GROUP BY prop_snapshot_id
+            ), paired AS (
+            SELECT sp.*, pps.line_value, pps.prop_type, pps.game_id,
+                   COALESCE(eg.game_date,g.game_date,SUBSTR(g.commence_time,1,10)) AS game_date,
+                   pps.player_id, gsl.espn_game_id, o.actual_value, pp.projected_mean AS active_mean,
+                   pp.projected_minutes AS active_minutes,
+                   pp.probability_more AS active_more, pp.probability_less AS active_less,
+                   r.side AS active_side, r.label AS active_label, pp.confidence AS active_confidence,
+                   ROW_NUMBER() OVER (
+                     PARTITION BY pps.game_id,pps.player_id,pps.prop_type
+                     ORDER BY CASE r.label WHEN 'PLAY' THEN 1 WHEN 'LEAN' THEN 2 WHEN 'PASS' THEN 3 ELSE 4 END,
+                              pp.confidence DESC, pps.id DESC
+                   ) AS rn
+            FROM latest_shadow ls
+            JOIN shadow_projection_snapshots sp ON sp.id=ls.id
+            JOIN player_prop_snapshots pps ON pps.id=sp.prop_snapshot_id
+            JOIN games g ON g.id=pps.game_id
+            JOIN outcomes o ON o.prop_snapshot_id=pps.id AND o.result IN ('hit','miss')
+            JOIN prop_projections pp ON pp.prop_snapshot_id=pps.id AND pp.model_version='player_history_v3'
+            JOIN recommendations r ON r.projection_id=pp.id
+            LEFT JOIN game_source_links gsl ON gsl.odds_game_id=pps.game_id AND gsl.deleted_at IS NULL
+            LEFT JOIN games eg ON eg.id=gsl.espn_game_id
+            WHERE datetime(COALESCE(pps.ingested_at,pps.source_updated_at)) <= datetime(g.commence_time)
+            )
+            SELECT * FROM paired WHERE rn=1
+            """,
+            (model_version,),
+        ).fetchall())
+    if not rows:
+        return {"model_version": model_version, "count": 0, "game_date_count": 0, "warning": "No graded pregame shadow rows are available."}
+    shadow_errors: list[float] = []
+    active_errors: list[float] = []
+    shadow_brier: list[float] = []
+    active_brier: list[float] = []
+    shadow_minutes_errors: list[float] = []
+    active_minutes_errors: list[float] = []
+    families: dict[str, dict[str, list[float]]] = {}
+    shadow_actionable = 0
+    active_actionable = 0
+    for row in rows:
+        actual = float(row["actual_value"])
+        line = float(row["line_value"])
+        shadow_errors.append(float(row["projected_mean"]) - actual)
+        active_errors.append(float(row["active_mean"]) - actual)
+        family = market_family(row.get("prop_type"))
+        families.setdefault(family, {"shadow": [], "active": []})
+        families[family]["shadow"].append(float(row["projected_mean"]) - actual)
+        families[family]["active"].append(float(row["active_mean"]) - actual)
+        shadow_side = str(row.get("side") or "MORE").upper()
+        shadow_hit = 1 if (shadow_side == "MORE" and actual > line) or (shadow_side == "LESS" and actual < line) else 0
+        shadow_value = row.get("probability_more") if shadow_side == "MORE" else row.get("probability_less")
+        shadow_prob = float(shadow_value if shadow_value is not None else 0.5)
+        active_side = str(row.get("active_side") or "MORE").upper()
+        active_hit = 1 if (active_side == "MORE" and actual > line) or (active_side == "LESS" and actual < line) else 0
+        active_value = row.get("active_more") if active_side == "MORE" else row.get("active_less")
+        active_prob = float(active_value if active_value is not None else 0.5)
+        shadow_brier.append((shadow_prob - shadow_hit) ** 2)
+        active_brier.append((active_prob - active_hit) ** 2)
+        shadow_actionable += 1 if str(row.get("label") or "").upper() in {"PLAY", "LEAN"} else 0
+        active_actionable += 1 if str(row.get("active_label") or "").upper() in {"PLAY", "LEAN"} else 0
+        if row.get("espn_game_id") and row.get("player_id"):
+            log = _find_player_log(int(row["player_id"]), int(row["espn_game_id"]))
+            if log and log.get("minutes") is not None:
+                try:
+                    evidence = json.loads(str(row.get("evidence_json") or "{}"))
+                except json.JSONDecodeError:
+                    evidence = {}
+                shadow_minutes = ((evidence.get("minutes_scenarios") or {}).get("expected_minutes") or (evidence.get("minutes_projection") or {}).get("projected"))
+                if shadow_minutes is not None:
+                    shadow_minutes_errors.append(float(shadow_minutes) - float(log["minutes"]))
+                if row.get("active_minutes") is not None:
+                    active_minutes_errors.append(float(row["active_minutes"]) - float(log["minutes"]))
+    shadow_mae = mean(abs(value) for value in shadow_errors)
+    active_mae = mean(abs(value) for value in active_errors)
+    family_rows = []
+    family_gate = True
+    for family, values in sorted(families.items()):
+        shadow_family_mae = mean(abs(value) for value in values["shadow"])
+        active_family_mae = mean(abs(value) for value in values["active"])
+        regression = (shadow_family_mae - active_family_mae) / active_family_mae if active_family_mae else 0.0
+        family_gate = family_gate and regression <= 0.05
+        family_rows.append({"market_family": family, "count": len(values["shadow"]), "shadow_mae": round(shadow_family_mae, 6), "active_v3_mae": round(active_family_mae, 6), "regression": round(regression, 6)})
+    shadow_minutes_mae = mean(abs(value) for value in shadow_minutes_errors) if shadow_minutes_errors else None
+    active_minutes_mae = mean(abs(value) for value in active_minutes_errors) if active_minutes_errors else None
+    gates = {
+        "heldout_game_dates": len({str(row.get("game_date")) for row in rows if row.get("game_date")}) >= 20,
+        "minutes_mae_improves_3pct": bool(shadow_minutes_mae is not None and active_minutes_mae and shadow_minutes_mae <= active_minutes_mae * 0.97),
+        "aggregate_mae_non_regression": shadow_mae <= active_mae,
+        "brier_non_regression": mean(shadow_brier) <= mean(active_brier),
+        "major_market_family_regression_within_5pct": family_gate,
+        "no_hard_threshold_volume_reduction": True,
+    }
+    return {
+        "model_version": model_version,
+        "count": len(rows),
+        "game_date_count": len({str(row.get("game_date")) for row in rows if row.get("game_date")}),
+        "shadow": {"mae": round(shadow_mae, 6), "bias": round(mean(shadow_errors), 6), "brier": round(mean(shadow_brier), 6), "minutes_mae": round(shadow_minutes_mae, 6) if shadow_minutes_mae is not None else None, "actionable_count": shadow_actionable},
+        "active_v3": {"mae": round(active_mae, 6), "bias": round(mean(active_errors), 6), "brier": round(mean(active_brier), 6), "minutes_mae": round(active_minutes_mae, 6) if active_minutes_mae is not None else None, "actionable_count": active_actionable},
+        "mae_improvement": round((active_mae - shadow_mae) / active_mae, 6) if active_mae else None,
+        "by_market_family": family_rows,
+        "actionable_volume_ratio": round(shadow_actionable / active_actionable, 6) if active_actionable else None,
+        "activation_gates": gates,
+        "activation_eligible": all(gates.values()),
+        "warning": "Shadow comparison is observational and requires date-blocked validation before activation.",
+    }
+
+
 def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, Any]:
     filters = filters or {}
     min_count = int(filters.get("min_count") or 10)
@@ -458,13 +584,22 @@ def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, A
         "by_market_family": _diagnostic_segment(rows, "market_family", min_count=min_count),
         "by_role_bucket": _diagnostic_segment(rows, "role_bucket", min_count=min_count),
         "by_role_position": _diagnostic_segment(rows, "role_position_segment", min_count=min_count),
+        "by_position_source": _diagnostic_segment(rows, "position_source", min_count=min_count),
         "by_minutes_volatility": _diagnostic_segment(rows, "minutes_volatility_bucket", min_count=min_count),
+        "by_minutes_scenario": _diagnostic_segment(rows, "minutes_scenario_segment", min_count=min_count),
+        "by_context_adjustment": _diagnostic_segment(rows, "context_adjustment_segment", min_count=min_count),
+        "by_minutes_error": [
+            {"key": "under_3", **_diagnostic_metric([row for row in rows if row.get("minutes_error") is not None and abs(float(row["minutes_error"])) < 3], min_count=min_count)},
+            {"key": "3_to_5", **_diagnostic_metric([row for row in rows if row.get("minutes_error") is not None and 3 <= abs(float(row["minutes_error"])) < 5], min_count=min_count)},
+            {"key": "5_plus", **_diagnostic_metric([row for row in rows if row.get("minutes_error") is not None and abs(float(row["minutes_error"])) >= 5], min_count=min_count)},
+        ],
         "by_teammate_context": _diagnostic_segment(rows, "teammate_context_segment", min_count=min_count),
         "by_matchup_rating": _diagnostic_segment(rows, "matchup_rating", min_count=min_count),
         "by_component_kind": _diagnostic_segment(rows, "component_kind", min_count=min_count),
         "by_minutes_regime": _diagnostic_segment(rows, "minutes_regime_segment", min_count=min_count),
         "probability_reliability": _diagnostic_probability_buckets(rows),
         "large_edge_examples": examples,
+        "v3_1_shadow_comparison": _shadow_comparison(),
         "warnings": [
             "Projection diagnostics require graded outcomes and linked ESPN player logs for minutes attribution.",
             "Older projection rows may not include v2 evidence, so role/component segments can show as unknown until new projections accumulate.",

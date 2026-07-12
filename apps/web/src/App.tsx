@@ -351,7 +351,7 @@ function maybeNumber(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function projectionV2Chips(projection: { minutes_projection?: Record<string, unknown> | null; component_projection?: Record<string, unknown> | null; mean_adjustments?: Array<Record<string, unknown>> | null; projection_diagnostics?: Record<string, unknown> | null }) {
+function projectionV2Chips(projection: { minutes_projection?: Record<string, unknown> | null; minutes_scenarios?: Record<string, unknown> | null; component_projection?: Record<string, unknown> | null; mean_adjustments?: Array<Record<string, unknown>> | null; projection_diagnostics?: Record<string, unknown> | null; role_usage_context?: Record<string, unknown> | null }) {
   const chips: Array<{ text: string; tone: "info" | "warning" | "danger"; help: string }> = [];
   const minutes = projection.minutes_projection ?? {};
   const volatility = Number(minutes.volatility_score ?? 0);
@@ -370,6 +370,20 @@ function projectionV2Chips(projection: { minutes_projection?: Record<string, unk
       help: String(regime.reason ?? "Recent minutes differ from the prior rotation baseline.")
     });
   }
+  const scenarios = projection.minutes_scenarios ?? {};
+  if (scenarios.active) {
+    const blowout = (scenarios.blowout_rotation as Record<string, unknown> | undefined) ?? {};
+    chips.push({
+      text: "blowout minutes risk",
+      tone: "warning",
+      help: `Blowout scenario weight ${fmtPct(maybeNumber(blowout.weight))}; expected minutes ${fmtNum(maybeNumber(scenarios.expected_minutes), 1)}.`
+    });
+  }
+  const playerRole = ((projection.role_usage_context?.player_role as Record<string, unknown> | undefined) ?? {});
+  const position = ((playerRole.position as Record<string, unknown> | undefined) ?? {});
+  if (position.abbreviation) {
+    chips.push({ text: "position verified", tone: "info", help: `Role uses ${String(position.abbreviation)} position from ${String(position.source ?? "matched player")}.` });
+  }
   const component = projection.component_projection ?? {};
   if (component.kind) {
     chips.push({
@@ -379,6 +393,9 @@ function projectionV2Chips(projection: { minutes_projection?: Record<string, unk
     });
   }
   const adjustments = projection.mean_adjustments ?? [];
+  if (adjustments.some((item) => String(item.type ?? "").startsWith("learned_"))) {
+    chips.push({ text: "context profile active", tone: "info", help: "A residual-based context profile met its sample and game-date activation gates." });
+  }
   const matchupAdjustment = adjustments.find((item) => item.type === "role_matchup");
   if (matchupAdjustment) {
     const pct = Number(matchupAdjustment.percent ?? 0);
@@ -2273,6 +2290,9 @@ function PropPage() {
   const probabilityModel = evidence?.probability_model ?? {};
   const probabilityProfile = (probabilityModel.calibration as Record<string, unknown> | undefined) ?? {};
   const minutesRegime = (evidence?.minutes_projection?.regime as Record<string, unknown> | undefined) ?? {};
+  const minutesScenarios = (evidence?.minutes_scenarios as Record<string, unknown> | undefined) ?? {};
+  const normalScenario = (minutesScenarios.normal_rotation as Record<string, unknown> | undefined) ?? {};
+  const blowoutScenario = (minutesScenarios.blowout_rotation as Record<string, unknown> | undefined) ?? {};
   const shadowV4 = evidence?.shadow_projection_v4;
 
   return (
@@ -2367,6 +2387,10 @@ function PropPage() {
               <Stat label="Trend" value={fmtNum(maybeNumber(evidence.minutes_projection?.recent_trend), 1)} compact />
               <Stat label="Regime" value={minutesRegime.confirmed ? "Confirmed" : minutesRegime.detected ? "Unconfirmed" : "Stable"} compact />
               <Stat label="Regime adj" value={fmtNum(maybeNumber(minutesRegime.adjustment), 1)} compact />
+              <Stat label="Expected" value={fmtNum(maybeNumber(minutesScenarios.expected_minutes), 1)} compact />
+              <Stat label="Normal" value={fmtNum(maybeNumber(normalScenario.minutes), 1)} compact />
+              <Stat label="Blowout" value={fmtNum(maybeNumber(blowoutScenario.minutes), 1)} compact />
+              <Stat label="Blowout weight" value={fmtPct(maybeNumber(blowoutScenario.weight))} compact />
             </div>
             {Boolean(minutesRegime.reason) && <p className="note">{String(minutesRegime.reason)}</p>}
             <FactList title="Minutes warnings" items={(evidence.minutes_projection?.warnings as string[] | undefined) ?? []} />
@@ -3167,6 +3191,10 @@ function ModelQualityPage() {
   const coverageSummary = coverage?.summary ?? {};
   const closingSummary = closing?.summary ?? {};
   const reconciliationSummary = reconciliation?.summary ?? {};
+  const v31Comparison = (projectionDiagnostics?.v3_1_shadow_comparison ?? {}) as Record<string, unknown>;
+  const v31Shadow = (v31Comparison.shadow ?? {}) as Record<string, unknown>;
+  const v31Active = (v31Comparison.active_v3 ?? {}) as Record<string, unknown>;
+  const v31Gates = (v31Comparison.activation_gates ?? {}) as Record<string, unknown>;
   const modelFreshness = scheduler?.freshness ?? {};
   const modelWarning = scheduler?.notifications?.notifications?.find((item) => item.category === "model_quality" && ["warning", "error"].includes(item.level));
   return (
@@ -3222,12 +3250,29 @@ function ModelQualityPage() {
           </div>
           <FactList title="Notes" items={projectionDiagnostics?.warnings ?? []} />
         </Panel>
+        <Panel title="v3.1 Shadow Reliability" icon={ShieldCheck}>
+          <div className="stat-grid">
+            <Stat label="Paired rows" value={String(asNumber(v31Comparison.count))} compact />
+            <Stat label="Game dates" value={String(asNumber(v31Comparison.game_date_count))} compact />
+            <Stat label="v3.1 MAE" value={fmtNum(maybeNumber(v31Shadow.mae), 3)} compact />
+            <Stat label="v3 MAE" value={fmtNum(maybeNumber(v31Active.mae), 3)} compact />
+            <Stat label="v3.1 min MAE" value={fmtNum(maybeNumber(v31Shadow.minutes_mae), 3)} compact />
+            <Stat label="v3 min MAE" value={fmtNum(maybeNumber(v31Active.minutes_mae), 3)} compact />
+            <Stat label="v3.1 Brier" value={fmtNum(maybeNumber(v31Shadow.brier), 3)} compact />
+            <Stat label="Activation" value={v31Comparison.activation_eligible ? "Eligible" : "Shadow only"} compact />
+          </div>
+          <FactList title="Activation blockers" items={Object.entries(v31Gates).filter(([, passed]) => !passed).map(([key]) => key.replace(/_/g, " "))} />
+        </Panel>
         <Panel title="Projection Segments" icon={BarChart3}>
           <QualityTable rows={projectionDiagnostics?.by_model_version ?? []} labelKey="key" />
           <QualityTable rows={projectionDiagnostics?.by_market_family ?? []} labelKey="key" />
           <QualityTable rows={projectionDiagnostics?.by_minutes_volatility ?? []} labelKey="key" />
           <QualityTable rows={projectionDiagnostics?.by_minutes_regime ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_minutes_scenario ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_minutes_error ?? []} labelKey="key" />
           <QualityTable rows={projectionDiagnostics?.by_role_position ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_position_source ?? []} labelKey="key" />
+          <QualityTable rows={projectionDiagnostics?.by_context_adjustment ?? []} labelKey="key" />
         </Panel>
         <Panel title="Probability Reliability" icon={Activity}>
           <div className="stat-grid">

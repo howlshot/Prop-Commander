@@ -566,6 +566,7 @@ def _projection_block(prop: dict[str, Any]) -> dict[str, Any]:
         "calibrated_model": evidence.get("calibrated_model"),
         "calibration": calibration,
         "minutes_projection": evidence.get("minutes_projection"),
+        "minutes_scenarios": evidence.get("minutes_scenarios"),
         "component_projection": evidence.get("component_projection"),
         "role_usage_context": evidence.get("role_usage_context"),
         "mean_adjustments": evidence.get("mean_adjustments"),
@@ -1573,6 +1574,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "volatility": None,
         },
         "minutes_projection": evidence.get("minutes_projection"),
+        "minutes_scenarios": evidence.get("minutes_scenarios"),
         "rates": evidence.get("rates")
         or {
             "stat_key": stat_key,

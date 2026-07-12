@@ -46,7 +46,9 @@ from ..services.ops import daily_prep_status, refresh_current_board, run_daily_p
 from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop, project_prop_v2
+from ..services.context_adjustment_profiles import context_adjustment_status, rebuild_context_adjustment_profiles
 from ..services.projection_v4 import project_v4_shadow, rebuild_v4, store_v4_shadow
+from ..services.projection_v3_1 import rebuild_v3_1_shadows
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -177,12 +179,21 @@ class ProbabilityCalibrationRebuildIn(BaseModel):
     dry_run: bool = True
 
 
+class ContextAdjustmentRebuildIn(BaseModel):
+    model_version: str = "player_history_v3"
+    dry_run: bool = True
+
+
 class EvaluationSamplesRebuildIn(BaseModel):
     dry_run: bool = True
     sample_mode: str = "retrospective"
 
 
 class ModelV4RebuildIn(BaseModel):
+    dry_run: bool = True
+
+
+class ModelV31RebuildIn(BaseModel):
     dry_run: bool = True
 
 
@@ -1315,6 +1326,11 @@ async def get_probability_calibration(model_version: str | None = Query(None)) -
     return probability_calibration_status(model_version=model_version)
 
 
+@router.get("/model-quality/context-adjustments")
+async def get_context_adjustments(model_version: str = Query("player_history_v3")) -> dict[str, Any]:
+    return context_adjustment_status(model_version=model_version)
+
+
 @router.get("/model-quality/evaluation-integrity")
 async def get_model_quality_evaluation_integrity() -> dict[str, Any]:
     return evaluation_integrity_status()
@@ -1323,6 +1339,11 @@ async def get_model_quality_evaluation_integrity() -> dict[str, Any]:
 @router.post("/model-training/v4/rebuild")
 async def post_model_training_v4_rebuild(payload: ModelV4RebuildIn | None = None) -> dict[str, Any]:
     return rebuild_v4(dry_run=(payload or ModelV4RebuildIn()).dry_run)
+
+
+@router.post("/model-training/v3-1/rebuild")
+async def post_model_training_v3_1_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v3_1_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
 
 
 @router.get("/model-quality/v4-validation")
@@ -1356,6 +1377,12 @@ async def post_model_quality_evaluation_integrity_rebuild(
 @router.post("/model-quality/probability-calibration/rebuild")
 async def post_probability_calibration_rebuild(payload: ProbabilityCalibrationRebuildIn) -> dict[str, Any]:
     return rebuild_probability_calibration(model_version=payload.model_version, dry_run=payload.dry_run)
+
+
+@router.post("/model-quality/context-adjustments/rebuild")
+async def post_context_adjustments_rebuild(payload: ContextAdjustmentRebuildIn | None = None) -> dict[str, Any]:
+    payload = payload or ContextAdjustmentRebuildIn()
+    return rebuild_context_adjustment_profiles(model_version=payload.model_version, dry_run=payload.dry_run)
 
 
 @router.get("/model-quality/model-comparison")

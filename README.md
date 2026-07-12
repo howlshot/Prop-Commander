@@ -678,6 +678,23 @@ New projections freeze an `as_of` cutoff and immutable context so later ESPN res
 - `POST /api/model-quality/evaluation-integrity/rebuild` defaults to a dry-run retrospective candidate audit.
 - Player logs, splits, team context, and matchup context accept an optional `as_of` query parameter.
 
+### v0.9.2–v0.9.3 Reliability Checkpoints
+
+Evaluation samples are now classified as `t60_qualified`, `early_pregame`, `post_tip_ineligible`, or `missing_time`. Only prospective T-60 rows within the configured two-hour window count toward calibration and activation. Context is also game-specific: a run from another slate is `missing`, while a run older than `CONTEXT_FRESHNESS_MINUTES` or older than the current board is `stale`. Missing/stale context stays visible but is excluded from automatic evaluation/watch selection.
+
+`player_history_v3_1` is a shadow-only reliability candidate. It replaces the deterministic blowout penalty with normal-rotation and blowout-rotation minutes scenarios. Residual context profiles require 80 grouped cluster-primary outcomes across 10 game dates and remain inactive below those gates.
+
+```bash
+curl http://127.0.0.1:8000/api/model-quality/evaluation-integrity
+curl -X POST http://127.0.0.1:8000/api/model-training/v3-1/rebuild \
+  -H 'Content-Type: application/json' -d '{"dry_run":true}'
+curl http://127.0.0.1:8000/api/model-quality/context-adjustments
+curl -X POST http://127.0.0.1:8000/api/model-quality/context-adjustments/rebuild \
+  -H 'Content-Type: application/json' -d '{"model_version":"player_history_v3","dry_run":true}'
+```
+
+v3.1 cannot replace active v3 until its paired comparison has at least 20 game dates, improves minutes MAE by 3%, does not regress aggregate MAE or Brier, and keeps each major market family within the 5% regression guard.
+
 ### v0.9 Learned Projection Engine (Shadow)
 
 `player_history_v4` is a time-safe scikit-learn research model. It trains deterministic minutes and component models from expanding as-of player-game features, then derives combo and fantasy distributions through correlated residual simulation. The learned output is shadow-only: v3 continues to control the dashboard, readiness, conviction, watchlist, and grading.

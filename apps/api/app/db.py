@@ -795,6 +795,26 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           error_message TEXT,
           created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS projection_context_adjustment_profiles (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          model_version TEXT NOT NULL,
+          factor TEXT NOT NULL,
+          segment TEXT NOT NULL,
+          market_family TEXT NOT NULL,
+          sample_count INTEGER NOT NULL DEFAULT 0,
+          game_date_count INTEGER NOT NULL DEFAULT 0,
+          residual_mean REAL NOT NULL DEFAULT 0,
+          shrinkage REAL NOT NULL DEFAULT 0,
+          adjustment_percent REAL NOT NULL DEFAULT 0,
+          active INTEGER NOT NULL DEFAULT 0,
+          trained_through TEXT,
+          summary_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_projection_context_profiles_lookup
+          ON projection_context_adjustment_profiles(model_version, factor, segment, market_family, active, id);
         """
     )
 

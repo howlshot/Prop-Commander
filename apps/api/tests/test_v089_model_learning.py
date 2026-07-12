@@ -12,6 +12,8 @@ from app.services.model_quality import _diagnostic_metric, _role_key
 from app.services.odds_api import _insert_projection
 from app.services.probability_calibration import apply_isotonic, fit_isotonic, rebuild_probability_calibration
 from app.services.projections import project_prop
+from app.services.projections import project_prop_v3_1
+from app.services.context_adjustment_profiles import rebuild_context_adjustment_profiles
 
 
 @pytest.fixture()
@@ -85,7 +87,7 @@ def test_v089_schema_is_additive(temp_db: Path) -> None:
         tables = {row["name"] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         player_columns = {row["name"] for row in conn.execute("PRAGMA table_info(players)").fetchall()}
         projection_columns = {row["name"] for row in conn.execute("PRAGMA table_info(prop_projections)").fetchall()}
-    assert {"probability_calibration_profiles", "shadow_projection_snapshots"}.issubset(tables)
+    assert {"probability_calibration_profiles", "shadow_projection_snapshots", "projection_context_adjustment_profiles"}.issubset(tables)
     assert {"position_name", "position_abbreviation"}.issubset(player_columns)
     assert {"raw_probability_more", "empirical_probability_more", "calibrated_probability_more"}.issubset(projection_columns)
 
@@ -151,6 +153,47 @@ def test_dominant_scorer_is_not_secondary_handler(temp_db: Path) -> None:
     role = classify_player_role(player_id)
     assert role["role"] == "wing_scorer"
     assert role["role_scores"]["scorer"] > role["role_scores"]["handler"]
+
+
+def test_v3_1_blowlout_minutes_are_a_deterministic_mixture(temp_db: Path) -> None:
+    player_id = ensure_player("test", "mixture-player", "Mixture Player")
+    _logs(player_id, [34, 35, 34, 36, 35, 34, 35, 36, 34, 35], points=18)
+    context = {"game_context": {"spread": -15, "team_implied_total": 86}}
+    first = project_prop_v3_1(_snapshot(player_id), context=context)
+    second = project_prop_v3_1(_snapshot(player_id), context=context)
+    assert first is not None and second is not None
+    scenarios = first.evidence["minutes_scenarios"]
+    assert scenarios["active"] is True
+    assert scenarios["blowout_rotation"]["weight"] == pytest.approx(0.18)
+    assert scenarios["expected_minutes"] < scenarios["normal_rotation"]["minutes"]
+    assert first.projected_mean == second.projected_mean
+    assert not any(item.get("type") == "blowout_minutes" for item in first.evidence["minutes_projection"]["adjustments"])
+
+
+def test_context_profiles_remain_shadow_below_thresholds(temp_db: Path) -> None:
+    result = rebuild_context_adjustment_profiles(dry_run=True)
+    assert result["active_profiles"] == 0
+    with connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM projection_context_adjustment_profiles").fetchone()[0] == 0
+
+
+def test_v3_1_applies_only_active_learned_context_profiles(temp_db: Path) -> None:
+    player_id = ensure_player("test", "profile-player", "Profile Player")
+    _logs(player_id, [30] * 10, points=18)
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO projection_context_adjustment_profiles(
+              model_version,factor,segment,market_family,sample_count,game_date_count,
+              residual_mean,shrinkage,adjustment_percent,active
+            ) VALUES ('player_history_v3','matchup','favorable','points',100,12,-0.03,0.7,0.03,1)
+            """
+        )
+    context = {"role_matchup_context": {"rating": "favorable", "player_role": {"role": "wing_scorer"}}}
+    projection = project_prop_v3_1(_snapshot(player_id), context=context)
+    assert projection is not None
+    learned = [item for item in projection.evidence["mean_adjustments"] if item["type"] == "learned_matchup"]
+    assert learned and learned[0]["percent"] == pytest.approx(0.03)
 
 
 def test_minutes_regime_adjustment_is_confirmed_and_bounded(temp_db: Path) -> None:
@@ -222,7 +265,7 @@ def test_diagnostics_only_attribute_drivers_to_actual_misses(temp_db: Path) -> N
     assert _role_key({"role": "frontcourt_rebounder", "rates": {"rebounds": 9}}) == "frontcourt_rebounder"
 
 
-def test_odds_projection_writes_v3_active_and_v2_shadow(temp_db: Path) -> None:
+def test_odds_projection_writes_v3_active_and_v2_v31_shadows(temp_db: Path) -> None:
     player_id = ensure_player("test", "shadow-player", "Shadow Player")
     _logs(player_id, [30] * 10)
     with connect() as conn:
@@ -240,6 +283,6 @@ def test_odds_projection_writes_v3_active_and_v2_shadow(temp_db: Path) -> None:
     _insert_projection(prop_id)
     with connect() as conn:
         active = conn.execute("SELECT model_version FROM prop_projections WHERE prop_snapshot_id=?", (prop_id,)).fetchone()
-        shadow = conn.execute("SELECT model_version FROM shadow_projection_snapshots WHERE prop_snapshot_id=?", (prop_id,)).fetchone()
+        shadows = {row["model_version"] for row in conn.execute("SELECT model_version FROM shadow_projection_snapshots WHERE prop_snapshot_id=?", (prop_id,)).fetchall()}
     assert active["model_version"] == "player_history_v3"
-    assert shadow["model_version"] == "player_history_v2"
+    assert {"player_history_v2", "player_history_v3_1"}.issubset(shadows)

@@ -9,12 +9,14 @@ from typing import Any
 
 from ..db import connect
 from .calibration import calibrate_recommendation
+from .context_adjustment_profiles import active_context_adjustments
 from .probability_calibration import calibrated_probability
 from .player_splits import player_logs, player_splits
 from .stat_math import FANTASY_SCORING_NOTE, is_noisy_stat, prop_type_to_stat_key, safe_float, stat_value
 
 
 PLAYER_MODEL_VERSION = "player_history_v3"
+PLAYER_MODEL_V3_1_VERSION = "player_history_v3_1"
 PLAYER_MODEL_V2_VERSION = "player_history_v2"
 PLAYER_MODEL_V1_VERSION = "player_history_v1"
 FALLBACK_MODEL_VERSION = "fallback_market_proxy_v0"
@@ -126,7 +128,13 @@ def _avg(values: list[float]) -> float | None:
     return mean(clean) if clean else None
 
 
-def _minutes_projection_v2(logs: list[dict[str, Any]], minutes: dict[str, Any], context: dict[str, Any] | None) -> dict[str, Any]:
+def _minutes_projection_v2(
+    logs: list[dict[str, Any]],
+    minutes: dict[str, Any],
+    context: dict[str, Any] | None,
+    *,
+    deterministic_blowout: bool = True,
+) -> dict[str, Any]:
     projected = _weighted_average(
         [
             (minutes.get("season_avg"), 0.25),
@@ -155,7 +163,7 @@ def _minutes_projection_v2(logs: list[dict[str, Any]], minutes: dict[str, Any], 
 
     game = (context or {}).get("game_context") or {}
     spread = game.get("spread")
-    if projected is not None and spread is not None and abs(float(spread)) >= 10 and projected >= 26:
+    if deterministic_blowout and projected is not None and spread is not None and abs(float(spread)) >= 10 and projected >= 26:
         pct = -0.06 if abs(float(spread)) >= 14 else -0.03
         before = projected
         projected = projected * (1 + pct)
@@ -190,8 +198,14 @@ def _minutes_projection_v2(logs: list[dict[str, Any]], minutes: dict[str, Any], 
     }
 
 
-def _minutes_projection_v3(logs: list[dict[str, Any]], minutes: dict[str, Any], context: dict[str, Any] | None) -> dict[str, Any]:
-    result = _minutes_projection_v2(logs, minutes, context)
+def _minutes_projection_v3(
+    logs: list[dict[str, Any]],
+    minutes: dict[str, Any],
+    context: dict[str, Any] | None,
+    *,
+    deterministic_blowout: bool = True,
+) -> dict[str, Any]:
+    result = _minutes_projection_v2(logs, minutes, context, deterministic_blowout=deterministic_blowout)
     baseline = result.get("projected")
     recent = [safe_float(log.get("minutes")) for log in logs[:3] if log.get("minutes") is not None]
     prior = [safe_float(log.get("minutes")) for log in logs[3:8] if log.get("minutes") is not None]
@@ -263,6 +277,32 @@ def _minutes_projection_v3(logs: list[dict[str, Any]], minutes: dict[str, Any], 
             ]
     result["regime"] = regime
     return result
+
+
+def _minutes_scenarios(minutes_projection: dict[str, Any], context: dict[str, Any] | None) -> dict[str, Any]:
+    normal = float(minutes_projection.get("projected") or 0.0)
+    spread = ((context or {}).get("game_context") or {}).get("spread")
+    weight = 0.0
+    reduction = 0.0
+    if spread is not None and normal >= 26:
+        absolute = abs(float(spread))
+        if absolute >= 16:
+            weight, reduction = 0.25, 7.0
+        elif absolute >= 12:
+            weight, reduction = 0.18, 5.0
+        elif absolute >= 8:
+            weight, reduction = 0.10, 3.0
+    floor = float(minutes_projection.get("minutes_floor") or 0.0)
+    blowout = max(floor, normal - reduction) if weight else normal
+    expected = (1.0 - weight) * normal + weight * blowout
+    return {
+        "active": weight > 0,
+        "spread": float(spread) if spread is not None else None,
+        "normal_rotation": {"weight": round(1.0 - weight, 3), "minutes": round(normal, 3)},
+        "blowout_rotation": {"weight": round(weight, 3), "minutes": round(blowout, 3), "reduction": round(reduction, 3)},
+        "expected_minutes": round(expected, 3),
+        "method": "deterministic_two_scenario_mixture" if weight else "single_normal_rotation",
+    }
 
 
 def _hybrid_empirical_probability(
@@ -367,7 +407,13 @@ def _component_projection_v2(prop_type: str, stat_key: str, logs: list[dict[str,
     return {"kind": "single_stat_rate", "components": {stat_key: rate}, "mean": projected_minutes * float(rate["projected_per_minute"]), "projected_per_minute": rate["projected_per_minute"]}
 
 
-def _bounded_mean_adjustments(projected_mean: float, prop_type: str, stat_key: str, context: dict[str, Any] | None) -> tuple[float, list[dict[str, Any]], list[str]]:
+def _bounded_mean_adjustments(
+    projected_mean: float,
+    prop_type: str,
+    stat_key: str,
+    context: dict[str, Any] | None,
+    model_version: str,
+) -> tuple[float, list[dict[str, Any]], list[str]]:
     if not context:
         return projected_mean, [], []
     adjustments: list[dict[str, Any]] = []
@@ -380,6 +426,22 @@ def _bounded_mean_adjustments(projected_mean: float, prop_type: str, stat_key: s
         before = adjusted
         adjusted = max(0.0, adjusted * (1 + pct))
         adjustments.append({"type": kind, "percent": round(pct, 4), "before": round(before, 3), "after": round(adjusted, 3), "reason": reason})
+
+    if model_version == PLAYER_MODEL_V3_1_VERSION:
+        for profile in active_context_adjustments(PLAYER_MODEL_VERSION, prop_type, context):
+            apply_adjustment(
+                f"learned_{profile['factor']}",
+                float(profile["adjustment_percent"]),
+                f"Learned {profile['factor']}={profile['segment']} residual adjustment from {profile['sample_count']} samples.",
+            )
+        teammate = context.get("teammate_context") or {}
+        if teammate.get("out_teammates") and stat_key in {"points", "assists", "pra", "pa", "pr", "ra", "fantasy_points"}:
+            apply_adjustment("confirmed_teammate_out", 0.02, "Confirmed impact teammate absence adds a bounded role adjustment.")
+        elif teammate.get("questionable_teammates"):
+            warnings.append("Unresolved impact teammate status increases uncertainty but does not change mean.")
+        if not adjustments:
+            warnings.append("Context adjustment profiles are shadow-only or below activation thresholds; context changes uncertainty only.")
+        return adjusted, adjustments, warnings
 
     role = context.get("role_matchup_context") or {}
     sample = int((role.get("allowance") or {}).get("season_sample_size") or 0)
@@ -581,12 +643,20 @@ def _project_with_history(
         return None
 
     minutes = splits["minutes"]
+    history_v3 = model_version in {PLAYER_MODEL_VERSION, PLAYER_MODEL_V3_1_VERSION}
     minutes_projection = (
-        _minutes_projection_v3(logs, minutes, context)
-        if model_version == PLAYER_MODEL_VERSION
+        _minutes_projection_v3(logs, minutes, context, deterministic_blowout=model_version != PLAYER_MODEL_V3_1_VERSION)
+        if history_v3
         else _minutes_projection_v2(logs, minutes, context)
     )
-    projected_minutes = minutes_projection.get("projected")
+    minutes_scenarios = _minutes_scenarios(minutes_projection, context) if model_version == PLAYER_MODEL_V3_1_VERSION else {
+        "active": False,
+        "normal_rotation": {"weight": 1.0, "minutes": minutes_projection.get("projected")},
+        "blowout_rotation": {"weight": 0.0, "minutes": minutes_projection.get("projected"), "reduction": 0.0},
+        "expected_minutes": minutes_projection.get("projected"),
+        "method": "legacy_single_projection",
+    }
+    projected_minutes = minutes_scenarios.get("expected_minutes")
     noisy = is_noisy_stat(stat_key)
     rate_projection = _project_rate_v2(splits, stat_key, noisy) if stat_splits else {}
     season_rate = rate_projection.get("season_per_minute")
@@ -615,13 +685,29 @@ def _project_with_history(
         projected_mean = max(0.0, min(1.0, event_rate))
         missing_data.append("Milestone projection is a limited v0.2 event-rate proxy.")
 
+    scenario_components: dict[str, Any] = {}
+    if model_version == PLAYER_MODEL_V3_1_VERSION and minutes_scenarios.get("active"):
+        normal_component = _component_projection_v2(prop_type, stat_key, logs, splits, float(minutes_scenarios["normal_rotation"]["minutes"]))
+        blowout_component = _component_projection_v2(prop_type, stat_key, logs, splits, float(minutes_scenarios["blowout_rotation"]["minutes"]))
+        if normal_component and blowout_component:
+            scenario_components = {"normal_rotation": normal_component, "blowout_rotation": blowout_component}
+            projected_mean = (
+                float(minutes_scenarios["normal_rotation"]["weight"]) * float(normal_component["mean"])
+                + float(minutes_scenarios["blowout_rotation"]["weight"]) * float(blowout_component["mean"])
+            )
+            component_projection = {**component_projection, "kind": f"{component_projection.get('kind')}_scenario_mixture", "mean": projected_mean, "scenarios": scenario_components}
+
+    unadjusted_mean = projected_mean
     adjusted_mean, mean_adjustments, mean_adjustment_warnings = _bounded_mean_adjustments(
         projected_mean,
         prop_type,
         stat_key,
         context,
+        model_version,
     )
     for warning in mean_adjustment_warnings:
+        if warning.startswith("Context adjustment profiles are shadow-only"):
+            continue
         if warning not in missing_data:
             missing_data.append(warning)
     projected_mean = adjusted_mean
@@ -636,11 +722,20 @@ def _project_with_history(
         uncertainty_scale += 0.08
     uncertainty_scale = min(1.85, max(0.9, uncertainty_scale))
 
-    raw_probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
+    if scenario_components:
+        adjustment_ratio = projected_mean / unadjusted_mean if unadjusted_mean else 1.0
+        normal_probability = _prob_more(float(scenario_components["normal_rotation"]["mean"]) * adjustment_ratio, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
+        blowout_probability = _prob_more(float(scenario_components["blowout_rotation"]["mean"]) * adjustment_ratio, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
+        raw_probability_more = (
+            float(minutes_scenarios["normal_rotation"]["weight"]) * normal_probability
+            + float(minutes_scenarios["blowout_rotation"]["weight"]) * blowout_probability
+        )
+    else:
+        raw_probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
     raw_probability_less = 1.0 - raw_probability_more
     empirical = (
         _hybrid_empirical_probability(projected_mean, line, logs, stat_key, raw_probability_more)
-        if model_version == PLAYER_MODEL_VERSION
+        if history_v3
         else {
             "probability_more": raw_probability_more,
             "probability_less": raw_probability_less,
@@ -656,7 +751,7 @@ def _project_with_history(
     selected_probability = empirical_probability_more if selected_side == "MORE" else empirical_probability_less
     profile = (
         calibrated_probability(model_version, prop_type, selected_side, selected_probability, as_of=as_of)
-        if model_version == PLAYER_MODEL_VERSION
+        if history_v3
         else {
             "probability": selected_probability,
             "profile_id": None,
@@ -697,8 +792,8 @@ def _project_with_history(
         market_less,
     )
     drivers = [
-        f"Projected minutes {'v3' if model_version == PLAYER_MODEL_VERSION else 'v2'}: {projected_minutes:.1f} (confidence {minutes_projection.get('minutes_confidence')}).",
-        f"Component projection {'v3' if model_version == PLAYER_MODEL_VERSION else 'v2'}: {component_projection.get('kind')}.",
+        f"Projected minutes {model_version}: {projected_minutes:.1f} (confidence {minutes_projection.get('minutes_confidence')}).",
+        f"Component projection {model_version}: {component_projection.get('kind')}.",
         "Projection uses player logs, component rates, and bounded context adjustments.",
     ]
     if projected_rate is not None:
@@ -726,6 +821,7 @@ def _project_with_history(
             "volatility": minutes.get("volatility"),
         },
         "minutes_projection": minutes_projection,
+        "minutes_scenarios": minutes_scenarios,
         "rates": {
             "season_per_min": season_rate,
             "last_5_per_min": last5_rate,
@@ -942,6 +1038,10 @@ def project_prop(snapshot: dict, context: dict[str, Any] | None = None) -> Proje
 
 def project_prop_v2(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
     return _project_with_history(snapshot, context=context, model_version=PLAYER_MODEL_V2_VERSION)
+
+
+def project_prop_v3_1(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
+    return _project_with_history(snapshot, context=context, model_version=PLAYER_MODEL_V3_1_VERSION)
 
 
 def distribution_stub(mean: float, line: float, prop_type: str) -> dict:
