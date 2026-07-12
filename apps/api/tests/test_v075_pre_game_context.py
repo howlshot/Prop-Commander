@@ -9,7 +9,7 @@ from app.db import connect, init_db
 from app.services.entity_matching import ensure_player, ensure_team
 from app.services.hermes_agent import hermes_status, run_hermes_context_review
 from app.services.injuries import manual_status
-from app.services.pre_game_context import context_status, pre_game_context_refresh
+from app.services.pre_game_context import build_context_packet, context_status, pre_game_context_refresh
 
 
 @pytest.fixture()
@@ -144,6 +144,12 @@ def test_context_refresh_dry_run_writes_no_rows(temp_db: Path) -> None:
     assert result["affected_teammates"]
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM context_refresh_runs").fetchone()[0] == 0
+
+
+def test_context_packet_records_all_covered_games_when_unfiltered(temp_db: Path) -> None:
+    game_id, _, _ = _fixture()
+    packet = build_context_packet()
+    assert packet["game_ids"] == [game_id]
 
 
 def test_context_refresh_writes_run_and_prop_impacts(temp_db: Path) -> None:

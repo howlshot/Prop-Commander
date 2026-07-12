@@ -566,6 +566,8 @@ def _store_rows(run_id: int, status_rows: list[dict[str, Any]], impacts: list[di
 def build_context_packet(game_ids: list[int] | None = None) -> dict[str, Any]:
     selected_game_ids = [int(game_id) for game_id in (game_ids or [])]
     markets = _board_markets(selected_game_ids or None)
+    if not selected_game_ids:
+        selected_game_ids = sorted({int(market["game_id"]) for market in markets if market.get("game_id")})
     players = _current_players(markets)
     status_rows = [_status_row(player) for player in players]
     status_by_player = {int(row["player_id"]): row for row in status_rows}
