@@ -9,6 +9,38 @@ from .temporal import iso_timestamp, parse_timestamp
 
 
 EVALUATION_POLICY = "t60"
+T60_WINDOW_SECONDS = 120 * 60
+
+
+def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
+    decision_time = parse_timestamp(decision)
+    start_time = parse_timestamp(start)
+    if not decision_time or not start_time:
+        return {
+            "eligibility_status": "missing_time",
+            "pregame_eligible": False,
+            "t60_qualified": False,
+            "distance_seconds": None,
+            "post_tip_seconds": None,
+        }
+    target = start_time - timedelta(minutes=60)
+    distance = int(abs((decision_time - target).total_seconds()))
+    if decision_time > start_time:
+        return {
+            "eligibility_status": "post_tip_ineligible",
+            "pregame_eligible": False,
+            "t60_qualified": False,
+            "distance_seconds": distance,
+            "post_tip_seconds": int((decision_time - start_time).total_seconds()),
+        }
+    qualified = distance <= T60_WINDOW_SECONDS
+    return {
+        "eligibility_status": "t60_qualified" if qualified else "early_pregame",
+        "pregame_eligible": True,
+        "t60_qualified": qualified,
+        "distance_seconds": distance,
+        "post_tip_seconds": None,
+    }
 
 
 def record_evaluation_candidate(
@@ -37,10 +69,11 @@ def record_evaluation_candidate(
         return None
     start = parse_timestamp(row.get("commence_time"))
     decision = parse_timestamp(row.get("ingested_at") or row.get("source_updated_at"))
-    if not start or not decision or decision > start:
+    classification = classify_evaluation_snapshot(decision, start)
+    if not start or not decision or not classification["pregame_eligible"]:
         return None
     target = start - timedelta(minutes=60)
-    distance = int(abs((decision - target).total_seconds()))
+    distance = int(classification["distance_seconds"] or 0)
     values = (
         EVALUATION_POLICY,
         sample_mode,
@@ -57,6 +90,10 @@ def record_evaluation_candidate(
         row.get("as_of_time") or iso_timestamp(decision),
         distance,
         "closest_trusted_snapshot_to_t60",
+        classification["eligibility_status"],
+        1,
+        1 if classification["t60_qualified"] else 0,
+        classification["post_tip_seconds"],
     )
     with connect() as conn:
         existing = row_to_dict(
@@ -68,15 +105,22 @@ def record_evaluation_candidate(
                 values[:6],
             ).fetchone()
         )
-        if existing and int(existing["distance_seconds"]) <= distance:
+        if existing and (
+            int(existing.get("t60_qualified") or 0) > int(classification["t60_qualified"])
+            or (
+                int(existing.get("t60_qualified") or 0) == int(classification["t60_qualified"])
+                and int(existing["distance_seconds"]) <= distance
+            )
+        ):
             return existing
         conn.execute(
             """
             INSERT INTO model_evaluation_samples(
               policy, sample_mode, game_id, player_id, prop_type, model_version,
               prop_snapshot_id, projection_id, recommendation_id, game_date,
-              target_time, decision_time, as_of_time, distance_seconds, selection_method
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              target_time, decision_time, as_of_time, distance_seconds, selection_method,
+              eligibility_status, pregame_eligible, t60_qualified, post_tip_seconds
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(policy, sample_mode, game_id, player_id, prop_type, model_version)
             DO UPDATE SET
               prop_snapshot_id=excluded.prop_snapshot_id,
@@ -88,6 +132,10 @@ def record_evaluation_candidate(
               as_of_time=excluded.as_of_time,
               distance_seconds=excluded.distance_seconds,
               selection_method=excluded.selection_method,
+              eligibility_status=excluded.eligibility_status,
+              pregame_eligible=excluded.pregame_eligible,
+              t60_qualified=excluded.t60_qualified,
+              post_tip_seconds=excluded.post_tip_seconds,
               updated_at=CURRENT_TIMESTAMP
             """,
             values,
@@ -138,12 +186,12 @@ def evaluation_integrity_status() -> dict[str, Any]:
         samples = rows_to_dicts(
             conn.execute(
                 """
-                SELECT sample_mode, model_version, COUNT(*) AS count,
+                SELECT sample_mode, model_version, eligibility_status, COUNT(*) AS count,
                   COUNT(DISTINCT game_date) AS game_date_count,
                   AVG(distance_seconds) AS average_distance_seconds
                 FROM model_evaluation_samples
-                GROUP BY sample_mode, model_version
-                ORDER BY sample_mode, model_version
+                GROUP BY sample_mode, model_version, eligibility_status
+                ORDER BY sample_mode, model_version, eligibility_status
                 """
             ).fetchall()
         )
@@ -162,10 +210,30 @@ def evaluation_integrity_status() -> dict[str, Any]:
                 "SELECT model_version, COUNT(*) AS count FROM probability_calibration_profiles WHERE active=1 GROUP BY model_version"
             ).fetchall()
         )
-    prospective_dates = max((int(row.get("game_date_count") or 0) for row in samples if row.get("sample_mode") == "prospective"), default=0)
+        snapshot_rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT pps.ingested_at, pps.source_updated_at, g.commence_time
+                FROM player_prop_snapshots pps
+                JOIN games g ON g.id=pps.game_id
+                WHERE pps.source='the_odds_api'
+                """
+            ).fetchall()
+        )
+    eligibility_counts = {key: 0 for key in ("t60_qualified", "early_pregame", "post_tip_ineligible", "missing_time")}
+    for row in snapshot_rows:
+        classified = classify_evaluation_snapshot(row.get("ingested_at") or row.get("source_updated_at"), row.get("commence_time"))
+        eligibility_counts[classified["eligibility_status"]] += 1
+    prospective_dates = max((
+        int(row.get("game_date_count") or 0)
+        for row in samples
+        if row.get("sample_mode") == "prospective" and row.get("eligibility_status") == "t60_qualified"
+    ), default=0)
     return {
         "policy": EVALUATION_POLICY,
         "samples": samples,
+        "eligibility": eligibility_counts,
+        "excluded_from_t60": eligibility_counts["early_pregame"] + eligibility_counts["post_tip_ineligible"] + eligibility_counts["missing_time"],
         "projection_provenance": provenance,
         "active_calibration_profiles": profiles,
         "prospective_game_date_count": prospective_dates,

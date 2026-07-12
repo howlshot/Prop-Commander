@@ -201,13 +201,13 @@ function availabilityHelp(source: string | null | undefined, freshness: string |
 }
 
 function contextReviewStatus(review: { context_review_status?: string; status?: string; warning_count?: number } | null | undefined) {
-  return review?.context_review_status ?? review?.status ?? "clean";
+  return review?.context_review_status ?? review?.status ?? "missing";
 }
 
 function contextReviewTone(review: { context_review_status?: string; status?: string } | null | undefined) {
   const status = contextReviewStatus(review);
   if (status === "needs_review") return "danger";
-  if (status === "warning") return "warning";
+  if (["warning", "missing", "stale"].includes(status)) return "warning";
   return "info";
 }
 
@@ -216,12 +216,16 @@ function contextReviewLabel(review: { context_review_status?: string; status?: s
   const count = Number(review?.warning_count ?? 0);
   const hermes = Number(review?.hermes_warning_count ?? 0) + Number(review?.hermes_role_note_count ?? 0);
   if (status === "clean") return "context clean";
+  if (status === "missing") return "context missing";
+  if (status === "stale") return "context stale";
   return hermes ? `Hermes ${hermes}` : `context ${count || status}`;
 }
 
 function contextReviewHelp(review: { context_review_status?: string; status?: string; messages?: string[] } | null | undefined) {
   const status = contextReviewStatus(review);
   if (status === "clean") return "No latest prop-specific pre-game context warning is attached to this market.";
+  if (status === "missing") return "No completed pre-game context run covers this game. Refresh context before automatic evaluation or watch selection.";
+  if (status === "stale") return "The latest context run predates the board or is older than three hours. Refresh context before automatic evaluation or watch selection.";
   const message = review?.messages?.[0];
   return message ? `Latest pre-game context warning: ${message}` : "Latest pre-game context has advisory warnings for this market.";
 }
@@ -2509,7 +2513,7 @@ function PropPage() {
             <Stat label="AI status" value={String(evidence?.context_refresh?.latest_run?.ai_status ?? "not run")} compact />
             <Stat label="Impacts" value={String(evidence?.context_refresh?.prop_impacts?.length ?? 0)} compact />
             <Stat label="Run status" value={String(evidence?.context_refresh?.latest_run?.status ?? "-")} compact />
-            <Stat label="Context" value={String(evidence?.context_refresh?.context_review?.context_review_status ?? "clean")} compact />
+            <Stat label="Context" value={String(evidence?.context_refresh?.context_review?.context_review_status ?? "missing")} compact />
             <Stat label="Hermes notes" value={String((evidence?.context_refresh?.context_review?.hermes_warning_count ?? 0) + (evidence?.context_refresh?.context_review?.hermes_role_note_count ?? 0))} compact />
           </div>
           {evidence?.context_refresh?.context_review && contextReviewStatus(evidence.context_refresh.context_review) !== "clean" && (

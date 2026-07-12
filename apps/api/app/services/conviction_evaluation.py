@@ -59,7 +59,7 @@ def _sort_key(candidate: dict[str, Any]) -> tuple[float, float, float]:
     conviction = candidate.get("conviction") or {}
     market_vs_model = candidate.get("market_vs_model") or {}
     context_review = candidate.get("context_review") or {}
-    clean_bonus = 1.0 if context_review.get("context_review_status") in {None, "clean"} else 0.0
+    clean_bonus = 1.0 if context_review.get("context_review_status") == "clean" else 0.0
     return (
         clean_bonus,
         _num(conviction.get("score")),
@@ -94,7 +94,7 @@ def conviction_evaluation_run(
     clean_candidates = [
         candidate
         for candidate in candidates
-        if (candidate.get("context_review") or {}).get("context_review_status") in {None, "clean"}
+        if (candidate.get("context_review") or {}).get("context_review_status") == "clean"
     ]
     review_candidates = [candidate for candidate in candidates if candidate not in clean_candidates]
     if selected_ids:
@@ -105,7 +105,7 @@ def conviction_evaluation_run(
     if watch_ready_edges and not dry_run and not selected_ids:
         watch_selected = clean_candidates[: max(0, int(max_watch_count))]
     policy_default_count = sum(1 for candidate in selected if (candidate.get("availability") or {}).get("freshness_status") == "policy_default")
-    review_selected_count = sum(1 for candidate in selected if (candidate.get("context_review") or {}).get("context_review_status") not in {None, "clean"})
+    review_selected_count = sum(1 for candidate in selected if (candidate.get("context_review") or {}).get("context_review_status") != "clean")
 
     created = 0
     duplicates = 0

@@ -120,6 +120,15 @@ def _ready_fixture() -> None:
             "INSERT INTO recommendations(projection_id, label, side, quick_reason) VALUES (?, 'PLAY', 'MORE', 'test edge')",
             (projection_id,),
         )
+        conn.execute(
+            """
+            INSERT INTO context_refresh_runs(
+              status, finished_at, game_ids_json, include_ai, dry_run,
+              games_checked, players_checked, affected_props, ai_status, metadata_json
+            ) VALUES ('success', CURRENT_TIMESTAMP, ?, 0, 0, 1, 1, 0, 'skipped', '{}')
+            """,
+            (f"[{game_id}]",),
+        )
 
 
 def _latest_prop_id() -> int:
@@ -142,10 +151,11 @@ def _context_warning_fixture() -> int:
         run_id = int(
             conn.execute(
                 """
-                INSERT INTO context_refresh_runs(status, finished_at, include_ai, dry_run, games_checked, players_checked, affected_props, ai_status, metadata_json)
-                VALUES ('warning', CURRENT_TIMESTAMP, 0, 0, 1, 1, 1, 'skipped', ?)
+                INSERT INTO context_refresh_runs(status, finished_at, game_ids_json, include_ai, dry_run, games_checked, players_checked, affected_props, ai_status, metadata_json)
+                VALUES ('warning', CURRENT_TIMESTAMP, ?, 0, 0, 1, 1, 1, 'skipped', ?)
                 """,
                 (
+                    f"[{int(prop['game_id'])}]",
                     '{"hermes":{"status":"success","output":{"sources_checked":[{"label":"Test source","url":"https://example.com/injuries"}]}}}',
                 ),
             ).lastrowid

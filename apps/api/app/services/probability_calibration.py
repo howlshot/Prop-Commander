@@ -67,6 +67,7 @@ def _training_rows(model_version: str) -> list[dict[str, Any]]:
                 LEFT JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id AND gsl.deleted_at IS NULL
                 LEFT JOIN games eg ON eg.id = gsl.espn_game_id
                 WHERE gr.hit IN (0, 1)
+                  AND datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)
                 """,
                 (model_version,),
             ).fetchall()

@@ -105,7 +105,7 @@ def _board_summary(board: dict[str, Any]) -> dict[str, Any]:
     context_warning_edges = [
         market
         for market in ready_edges
-        if ((market.get("context_review") or {}).get("context_review_status") or "clean") != "clean"
+        if ((market.get("context_review") or {}).get("context_review_status") or "missing") != "clean"
     ]
     clean_edges = [market for market in ready_edges if market not in context_warning_edges]
     return {
@@ -141,6 +141,8 @@ def _next_action(board: dict[str, Any], watchlist: dict[str, Any], conviction: d
         return "estimate_refresh"
     latest_context = context.get("latestRun") or {}
     if not latest_context:
+        return "refresh_context"
+    if board_summary["context_warning_ready_edges"] and not board_summary["clean_ready_edges"]:
         return "refresh_context"
     if board_summary["clean_ready_edges"] and not _num((watchlist.get("summary") or {}).get("active")):
         return "dry_run_conviction_eval"

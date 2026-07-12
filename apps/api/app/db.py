@@ -828,6 +828,14 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
     ):
         _add_column(conn, "shadow_projection_snapshots", definition)
 
+    for definition in (
+        "eligibility_status TEXT NOT NULL DEFAULT 'early_pregame'",
+        "pregame_eligible INTEGER NOT NULL DEFAULT 1",
+        "t60_qualified INTEGER NOT NULL DEFAULT 0",
+        "post_tip_seconds INTEGER",
+    ):
+        _add_column(conn, "model_evaluation_samples", definition)
+
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS model_training_runs (

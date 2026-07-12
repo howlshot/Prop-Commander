@@ -38,6 +38,7 @@ def _latest_context_refresh_summary() -> dict[str, Any] | None:
                 """
                 SELECT *
                 FROM context_refresh_runs
+                WHERE dry_run=0 AND status IN ('success','warning')
                 ORDER BY datetime(started_at) DESC, id DESC
                 LIMIT 1
                 """
@@ -55,8 +56,20 @@ def _latest_context_refresh_summary() -> dict[str, Any] | None:
 
 def _context_impacts_for_prop(prop_snapshot_id: int, game_id: int, player_id: int) -> dict[str, Any]:
     latest = _latest_context_refresh_summary()
+    with connect() as conn:
+        snapshot = row_to_dict(
+            conn.execute(
+                "SELECT source_updated_at, ingested_at FROM player_prop_snapshots WHERE id=?",
+                (prop_snapshot_id,),
+            ).fetchone()
+        ) or {}
+    coverage = _context_coverage_status(
+        latest,
+        game_id,
+        snapshot.get("source_updated_at") or snapshot.get("ingested_at"),
+    )
     if not latest:
-        return {"latest_run": None, "prop_impacts": [], "context_review": _context_review_summary([])}
+        return {"latest_run": None, "prop_impacts": [], "context_review": _context_review_summary([], coverage=coverage)}
     with connect() as conn:
         impacts = rows_to_dicts(
             conn.execute(
@@ -72,7 +85,7 @@ def _context_impacts_for_prop(prop_snapshot_id: int, game_id: int, player_id: in
         )
     for impact in impacts:
         impact["metadata"] = _loads(impact.pop("metadata_json", None), {})
-    return {"latest_run": latest, "prop_impacts": impacts, "context_review": _context_review_summary(impacts, latest)}
+    return {"latest_run": latest, "prop_impacts": impacts, "context_review": _context_review_summary(impacts, latest, coverage)}
 
 
 def _context_source_label(url: str | None, latest: dict[str, Any] | None = None) -> str | None:
@@ -86,13 +99,48 @@ def _context_source_label(url: str | None, latest: dict[str, Any] | None = None)
     return url
 
 
-def _context_review_summary(impacts: list[dict[str, Any]], latest: dict[str, Any] | None = None) -> dict[str, Any]:
+def _context_coverage_status(
+    latest: dict[str, Any] | None,
+    game_id: int | None,
+    board_timestamp: str | None,
+) -> dict[str, Any]:
+    if not latest or game_id is None or int(game_id) not in {int(value) for value in (latest.get("game_ids") or [])}:
+        return {
+            "status": "missing",
+            "age_minutes": None,
+            "covered_game_id": None,
+            "latest_board_timestamp": board_timestamp,
+            "refresh_recommended": True,
+        }
+    run_time = _parse_datetime(latest.get("finished_at") or latest.get("started_at"))
+    board_time = _parse_datetime(board_timestamp)
+    now = datetime.now(timezone.utc)
+    age_minutes = int(max(0, (now - run_time).total_seconds()) // 60) if run_time else None
+    stale = (
+        run_time is None
+        or (board_time is not None and run_time < board_time)
+        or (age_minutes is not None and age_minutes > get_settings().context_freshness_minutes)
+    )
+    return {
+        "status": "stale" if stale else "clean",
+        "age_minutes": age_minutes,
+        "covered_game_id": int(game_id),
+        "latest_board_timestamp": board_timestamp,
+        "refresh_recommended": stale,
+    }
+
+
+def _context_review_summary(
+    impacts: list[dict[str, Any]],
+    latest: dict[str, Any] | None = None,
+    coverage: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     hermes_impacts = [impact for impact in impacts if str(impact.get("impact_type") or "").startswith("hermes_")]
     warning_impacts = [impact for impact in impacts if impact.get("severity") in {"warning", "danger"}]
-    status = "clean"
-    if any(impact.get("severity") == "danger" for impact in impacts):
+    status = str((coverage or {}).get("status") or ("clean" if latest else "missing"))
+    if status not in {"missing", "stale"} and any(impact.get("severity") == "danger" for impact in impacts):
         status = "needs_review"
-    elif warning_impacts:
+    elif status not in {"missing", "stale"} and warning_impacts:
         status = "warning"
     sources: dict[str, dict[str, str]] = {}
     for impact in impacts:
@@ -107,6 +155,10 @@ def _context_review_summary(impacts: list[dict[str, Any]], latest: dict[str, Any
         "warning_count": len(warning_impacts),
         "messages": [str(impact.get("message") or "") for impact in warning_impacts[:3] if impact.get("message")],
         "sources": list(sources.values()),
+        "age_minutes": (coverage or {}).get("age_minutes"),
+        "covered_game_id": (coverage or {}).get("covered_game_id"),
+        "latest_board_timestamp": (coverage or {}).get("latest_board_timestamp"),
+        "refresh_recommended": bool((coverage or {}).get("refresh_recommended")),
     }
 
 
@@ -144,6 +196,7 @@ def _context_review_for_offer(
     latest: dict[str, Any] | None,
     impacts_by_prop: dict[int, list[dict[str, Any]]],
     impacts_by_player: dict[tuple[int, int], list[dict[str, Any]]],
+    board_timestamp: str | None = None,
 ) -> dict[str, Any]:
     impacts: list[dict[str, Any]] = []
     if prop_snapshot_id is not None:
@@ -152,7 +205,7 @@ def _context_review_for_offer(
         for impact in impacts_by_player.get((int(game_id), int(player_id)), []):
             if impact not in impacts:
                 impacts.append(impact)
-    return _context_review_summary(impacts, latest)
+    return _context_review_summary(impacts, latest, _context_coverage_status(latest, game_id, board_timestamp))
 
 
 def latest_sync(source: str | None = None, status: str | None = None) -> dict[str, Any] | None:
@@ -782,6 +835,7 @@ def _market_from_group(
             latest_context,
             impacts_by_prop or {},
             impacts_by_player or {},
+            first.get("source_updated_at") or first.get("ingested_at"),
         )
         _apply_offer_calibration(
             offer=offer,

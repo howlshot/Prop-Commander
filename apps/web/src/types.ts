@@ -299,6 +299,10 @@ export type ContextReviewBlock = {
   warning_count?: number;
   messages?: string[];
   sources?: Array<{ label?: string; url?: string }>;
+  age_minutes?: number | null;
+  covered_game_id?: number | null;
+  latest_board_timestamp?: string | null;
+  refresh_recommended?: boolean;
 };
 
 export type GroupedOffer = {

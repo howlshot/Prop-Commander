@@ -145,6 +145,14 @@ def test_position_aware_role_keeps_center_in_frontcourt(temp_db: Path) -> None:
     assert role["position"]["abbreviation"] == "C"
 
 
+def test_dominant_scorer_is_not_secondary_handler(temp_db: Path) -> None:
+    player_id = ensure_player("test", "scorer-player", "Scorer Player")
+    _logs(player_id, [32] * 10, points=24, rebounds=4, assists=3, turnovers=3)
+    role = classify_player_role(player_id)
+    assert role["role"] == "wing_scorer"
+    assert role["role_scores"]["scorer"] > role["role_scores"]["handler"]
+
+
 def test_minutes_regime_adjustment_is_confirmed_and_bounded(temp_db: Path) -> None:
     player_id = ensure_player("test", "regime-player", "Regime Player")
     _logs(player_id, [24, 24, 24, 24, 24, 34, 35, 36], starts=[0, 0, 0, 0, 0, 1, 1, 1])

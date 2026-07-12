@@ -201,7 +201,10 @@ def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
 
 def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     filters = filters or {}
-    clauses = ["o.result IN ('hit', 'miss')"]
+    clauses = [
+        "o.result IN ('hit', 'miss')",
+        "datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)",
+    ]
     params: list[Any] = []
     if filters.get("market_type"):
         clauses.append("pps.prop_type = ?")
@@ -249,6 +252,7 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
                 FROM graded_results gr
                 JOIN outcomes o ON o.id = gr.outcome_id
                 JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
+                JOIN games g ON g.id = pps.game_id
                 LEFT JOIN players ON players.id = pps.player_id
                 LEFT JOIN recommendations r ON r.id = gr.recommendation_id
                 LEFT JOIN prop_projections pp ON pp.id = r.projection_id
@@ -470,7 +474,10 @@ def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, A
 
 def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
     filters = filters or {}
-    clauses = ["o.result IN ('hit', 'miss')"]
+    clauses = [
+        "o.result IN ('hit', 'miss')",
+        "datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)",
+    ]
     params: list[Any] = []
     if filters.get("market_type"):
         clauses.append("pps.prop_type = ?")

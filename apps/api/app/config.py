@@ -69,6 +69,7 @@ class Settings:
     hermes_review_before_tip_minutes: int
     injury_report_url: str
     availability_default_policy: str
+    context_freshness_minutes: int
 
     @property
     def has_odds_key(self) -> bool:
@@ -123,4 +124,5 @@ def get_settings() -> Settings:
         hermes_review_before_tip_minutes=int(os.getenv("HERMES_REVIEW_BEFORE_TIP_MINUTES", "90") or "90"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),
         availability_default_policy=os.getenv("AVAILABILITY_DEFAULT_POLICY", "assume_available_unless_listed"),
+        context_freshness_minutes=int(os.getenv("CONTEXT_FRESHNESS_MINUTES", "180") or "180"),
     )

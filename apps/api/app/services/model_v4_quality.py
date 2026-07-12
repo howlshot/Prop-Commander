@@ -151,7 +151,7 @@ def v4_validation() -> dict[str, Any]:
                 SELECT COUNT(*) AS count, COUNT(DISTINCT mes.game_date) AS game_date_count
                 FROM model_evaluation_samples mes
                 JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id
-                WHERE mes.sample_mode='prospective'
+                WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
                   AND mes.model_version=?
                   AND o.actual_value IS NOT NULL
                 """,

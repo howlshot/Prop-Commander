@@ -103,15 +103,31 @@ def _rate_summary(logs: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _player_position(player_id: int) -> dict[str, str | None]:
+def _player_position(player_id: int) -> dict[str, Any]:
     with connect() as conn:
         row = conn.execute(
-            "SELECT position_name, position_abbreviation FROM players WHERE id = ?",
+            "SELECT id, normalized_name, position_name, position_abbreviation FROM players WHERE id = ?",
             (player_id,),
         ).fetchone()
+        fallback = None
+        if row and not row["position_abbreviation"] and row["normalized_name"]:
+            fallback = conn.execute(
+                """
+                SELECT id, position_name, position_abbreviation
+                FROM players
+                WHERE normalized_name=?
+                  AND position_abbreviation IS NOT NULL
+                ORDER BY CASE WHEN source='espn' THEN 0 ELSE 1 END, id DESC
+                LIMIT 1
+                """,
+                (row["normalized_name"],),
+            ).fetchone()
+    selected = fallback or row
     return {
-        "name": row["position_name"] if row else None,
-        "abbreviation": row["position_abbreviation"] if row else None,
+        "name": selected["position_name"] if selected else None,
+        "abbreviation": selected["position_abbreviation"] if selected else None,
+        "source": "linked_espn_player" if fallback else "matched_player" if row and row["position_abbreviation"] else "missing",
+        "player_id": int(selected["id"]) if selected else player_id,
     }
 
 
@@ -143,6 +159,7 @@ def _classify_player_role_cached(db_key: str, player_id: int, as_of: str | None 
         "frontcourt": round(max(rebounds / 6.0, rebounds_per36 / 8.5), 3),
         "scorer": round(max(points / 10.0, fga / 8.5), 3),
     }
+    scorer_dominant = role_scores["scorer"] >= 1.0 and role_scores["scorer"] - role_scores["handler"] >= 0.35
     role = "low_usage_role_player"
     reasons: list[str] = []
     if position_abbreviation == "C" and not overwhelming_primary:
@@ -158,7 +175,10 @@ def _classify_player_role_cached(db_key: str, player_id: int, as_of: str | None 
         else:
             role = "frontcourt_rebounder"
             reasons.append("High rebound rate indicates frontcourt/rebounding role.")
-    elif secondary_evidence and position_abbreviation != "C":
+    elif scorer_dominant:
+        role = "wing_scorer"
+        reasons.append("Scoring role materially exceeds the secondary creation profile.")
+    elif secondary_evidence and position_abbreviation != "C" and role_scores["handler"] >= role_scores["scorer"] * 0.75:
         role = "secondary_handler"
         reasons.append("Assist creation profile indicates secondary handling.")
     elif points >= 10.0 or fga >= 8.5:

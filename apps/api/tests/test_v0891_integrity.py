@@ -6,7 +6,8 @@ import pytest
 
 from app.db import connect, init_db
 from app.services.entity_matching import ensure_player
-from app.services.evaluation_integrity import evaluation_integrity_status, record_evaluation_candidate
+from app.services.evaluation_integrity import classify_evaluation_snapshot, evaluation_integrity_status, record_evaluation_candidate
+from app.services.queries import _context_coverage_status
 from app.services.grading import grade_final_games
 from app.services.matchup_context import _rank_block
 from app.services.player_splits import player_logs
@@ -141,3 +142,21 @@ def test_t60_sample_keeps_closest_trusted_pregame_snapshot(temp_db: Path) -> Non
         selected = conn.execute("SELECT prop_snapshot_id,distance_seconds FROM model_evaluation_samples").fetchone()
     assert selected["prop_snapshot_id"] == second[0]
     assert selected["distance_seconds"] == 300
+
+
+def test_evaluation_classifies_t60_early_and_post_tip() -> None:
+    start = "2026-07-11T20:00:00Z"
+    assert classify_evaluation_snapshot("2026-07-11T19:05:00Z", start)["eligibility_status"] == "t60_qualified"
+    assert classify_evaluation_snapshot("2026-07-11T03:00:00Z", start)["eligibility_status"] == "early_pregame"
+    assert classify_evaluation_snapshot("2026-07-11T20:23:00Z", start)["eligibility_status"] == "post_tip_ineligible"
+
+
+def test_context_coverage_requires_same_game_and_current_board(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CONTEXT_FRESHNESS_MINUTES", "180")
+    latest = {
+        "game_ids": [10],
+        "started_at": "2026-07-11T18:00:00Z",
+        "finished_at": "2026-07-11T18:05:00Z",
+    }
+    assert _context_coverage_status(latest, 11, "2026-07-11T17:00:00Z")["status"] == "missing"
+    assert _context_coverage_status(latest, 10, "2026-07-11T19:00:00Z")["status"] == "stale"
