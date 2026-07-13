@@ -30,6 +30,8 @@ import type {
   ModelComparison,
   V4Comparison,
   V4Validation,
+  V32Validation,
+  SlateReview,
   OddsRefreshEstimate,
   OddsRefreshPayload,
   PreGameContextPayload,
@@ -136,6 +138,10 @@ export const api = {
     request<Record<string, unknown>>("/model-quality/probability-calibration/rebuild", { method: "POST", body: JSON.stringify(payload) }),
   modelQualityModelComparison: () => request<ModelComparison>("/model-quality/model-comparison"),
   modelQualityV4Validation: () => request<V4Validation>("/model-quality/v4-validation"),
+  modelQualityV32Validation: () => request<V32Validation>("/model-quality/v3-2-validation"),
+  modelQualitySlateReview: (gameDate: string) => request<SlateReview>(`/model-quality/slate-review?game_date=${encodeURIComponent(gameDate)}`),
+  rebuildV32: (dryRun = true) =>
+    request<Record<string, unknown>>("/model-training/v3-2/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   modelQualityV3V4Comparison: () => request<V4Comparison>("/model-quality/v3-v4-comparison"),
   rebuildV4: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),

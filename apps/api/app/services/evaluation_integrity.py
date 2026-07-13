@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import get_settings
@@ -10,6 +10,9 @@ from .temporal import iso_timestamp, parse_timestamp
 
 EVALUATION_POLICY = "t60"
 T60_WINDOW_SECONDS = 120 * 60
+T60_CORE_MARKETS = ("player_points", "player_rebounds", "player_assists", "player_threes")
+T60_RECOMMENDED_START_MINUTES = 75
+T60_RECOMMENDED_END_MINUTES = 45
 
 
 def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
@@ -40,6 +43,113 @@ def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
         "t60_qualified": qualified,
         "distance_seconds": distance,
         "post_tip_seconds": None,
+    }
+
+
+def t60_capture_plan(selected_game_ids: list[int] | None = None, now: Any | None = None) -> dict[str, Any]:
+    current = parse_timestamp(now) or datetime.now(timezone.utc)
+    selected = {int(game_id) for game_id in (selected_game_ids or [])}
+    with connect() as conn:
+        latest = row_to_dict(
+            conn.execute(
+                """
+                SELECT id FROM source_sync_runs
+                WHERE source='the_odds_api' AND status='success'
+                  AND EXISTS(SELECT 1 FROM player_prop_snapshots pps WHERE pps.sync_run_id=source_sync_runs.id)
+                ORDER BY id DESC LIMIT 1
+                """
+            ).fetchone()
+        ) or {}
+        games = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT DISTINCT g.id, g.source_event_id, g.home_team, g.away_team, g.commence_time,
+                  MAX(pps.ingested_at) AS latest_snapshot_at,
+                  MAX(CASE WHEN pps.prop_type IN ('player_points','player_rebounds','player_assists','player_threes')
+                           THEN pps.ingested_at END) AS latest_core_snapshot_at
+                FROM player_prop_snapshots pps
+                JOIN games g ON g.id=pps.game_id
+                WHERE pps.sync_run_id=? AND g.source='the_odds_api'
+                GROUP BY g.id
+                ORDER BY g.commence_time, g.id
+                """,
+                (latest.get("id"),),
+            ).fetchall()
+        ) if latest.get("id") else []
+        sample_rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT game_id, COUNT(*) AS sample_count, COUNT(DISTINCT prop_type) AS market_count,
+                  MIN(distance_seconds) AS closest_distance_seconds,
+                  MAX(decision_time) AS latest_decision_time
+                FROM model_evaluation_samples
+                WHERE sample_mode='prospective' AND t60_qualified=1
+                GROUP BY game_id
+                """
+            ).fetchall()
+        )
+    samples = {int(row["game_id"]): row for row in sample_rows}
+    rows: list[dict[str, Any]] = []
+    for game in games:
+        start = parse_timestamp(game.get("commence_time"))
+        if not start:
+            status = "missing_time"
+            window_start = window_end = recommended_start = recommended_end = None
+        else:
+            window_start = start - timedelta(seconds=T60_WINDOW_SECONDS + 60 * 60)
+            window_end = start
+            recommended_start = start - timedelta(minutes=T60_RECOMMENDED_START_MINUTES)
+            recommended_end = start - timedelta(minutes=T60_RECOMMENDED_END_MINUTES)
+            if int(game["id"]) in samples:
+                status = "captured"
+            elif current < window_start:
+                status = "upcoming"
+            elif current <= window_end:
+                status = "window_open"
+            else:
+                status = "missed"
+        latest_core = parse_timestamp(game.get("latest_core_snapshot_at"))
+        recent_age = int((current - latest_core).total_seconds() // 60) if latest_core else None
+        sample = samples.get(int(game["id"])) or {}
+        rows.append(
+            {
+                "game_id": int(game["id"]),
+                "source_event_id": game.get("source_event_id"),
+                "matchup": f"{game.get('away_team')} @ {game.get('home_team')}",
+                "commence_time": iso_timestamp(start) if start else None,
+                "status": status,
+                "selected": int(game["id"]) in selected if selected else status == "window_open",
+                "window_start": iso_timestamp(window_start) if window_start else None,
+                "window_end": iso_timestamp(window_end) if window_end else None,
+                "recommended_start": iso_timestamp(recommended_start) if recommended_start else None,
+                "recommended_end": iso_timestamp(recommended_end) if recommended_end else None,
+                "latest_core_snapshot_at": game.get("latest_core_snapshot_at"),
+                "latest_core_snapshot_age_minutes": recent_age,
+                "duplicate_cooldown_warning": bool(recent_age is not None and recent_age < 10),
+                "qualified_sample_count": int(sample.get("sample_count") or 0),
+                "qualified_market_count": int(sample.get("market_count") or 0),
+                "closest_distance_seconds": sample.get("closest_distance_seconds"),
+                "latest_decision_time": sample.get("latest_decision_time"),
+                "estimated_credits": len(T60_CORE_MARKETS),
+            }
+        )
+    eligible = [row for row in rows if row["status"] == "window_open" and (not selected or row["game_id"] in selected)]
+    return {
+        "generated_at": iso_timestamp(current),
+        "latest_board_sync_run_id": latest.get("id"),
+        "markets": list(T60_CORE_MARKETS),
+        "games": rows,
+        "eligible_game_ids": [row["game_id"] for row in eligible],
+        "estimated_credits": len(eligible) * len(T60_CORE_MARKETS),
+        "summary": {
+            "upcoming": sum(row["status"] == "upcoming" for row in rows),
+            "window_open": sum(row["status"] == "window_open" for row in rows),
+            "captured": sum(row["status"] == "captured" for row in rows),
+            "missed": sum(row["status"] == "missed" for row in rows),
+        },
+        "warnings": [
+            "Only games inside the T-60 qualification window can be captured by this step."
+        ] if selected and any(row["selected"] and row["status"] != "window_open" for row in rows) else [],
     }
 
 

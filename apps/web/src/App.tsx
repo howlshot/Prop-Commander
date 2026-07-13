@@ -59,6 +59,8 @@ import type {
   ProbabilityCalibrationStatus,
   ModelComparison,
   V4Validation,
+  V32Validation,
+  SlateReview,
   ProjectionDiagnostics,
   ReadinessRepairPlan,
   ProjectionAudit,
@@ -496,6 +498,7 @@ function OperatorPage() {
   const [slate, setSlate] = useState<OperatorSlate | null>(null);
   const [lastResult, setLastResult] = useState<OperatorStepResult | null>(null);
   const [selectedWarningIds, setSelectedWarningIds] = useState<Set<string>>(new Set());
+  const [selectedT60Ids, setSelectedT60Ids] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
   const [busyStep, setBusyStep] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -504,6 +507,7 @@ function OperatorPage() {
   const load = useCallback(async () => {
     const nextSlate = await api.operatorSlate();
     setSlate(nextSlate);
+    setSelectedT60Ids(new Set(nextSlate.evaluation_capture?.eligible_game_ids ?? []));
   }, []);
 
   useEffect(() => {
@@ -513,7 +517,7 @@ function OperatorPage() {
       .finally(() => setLoading(false));
   }, [load]);
 
-  async function runStep(step: string, options: { dryRun?: boolean; confirmSpendQuota?: boolean; selectedIds?: string[] } = {}) {
+  async function runStep(step: string, options: { dryRun?: boolean; confirmSpendQuota?: boolean; selectedIds?: string[]; selectedGameIds?: number[] } = {}) {
     setBusyStep(step);
     setMessage(null);
     setError(null);
@@ -526,11 +530,21 @@ function OperatorPage() {
           return;
         }
       }
+      if (step === "capture_t60_core" && !options.dryRun && !options.confirmSpendQuota) {
+        const approved = window.confirm("Capture core props for the selected T-60 games? This spends an estimated four Odds API credits per game.");
+        if (!approved) {
+          setMessage("T-60 capture canceled.");
+          setBusyStep(null);
+          return;
+        }
+        options.confirmSpendQuota = true;
+      }
       const result = await api.runOperatorStep({
         step,
         dry_run: options.dryRun ?? true,
         confirm_spend_quota: Boolean(options.confirmSpendQuota),
         selected_group_ids: options.selectedIds ?? [],
+        selected_game_ids: options.selectedGameIds ?? [],
         max_watch_count: 5
       });
       setLastResult(result);
@@ -578,6 +592,40 @@ function OperatorPage() {
       </section>
 
       <section className="operator-grid">
+        <Panel title="T-60 Core Capture" icon={History}>
+          <p className="panel-subtitle">Capture points, rebounds, assists, and threes near 60 minutes before tip. No game context or secondary markets are requested.</p>
+          <div className="operator-capture-list">
+            {(slate?.evaluation_capture?.games ?? []).map((game) => (
+              <label className="operator-capture-row" key={game.game_id}>
+                <input
+                  type="checkbox"
+                  checked={selectedT60Ids.has(game.game_id)}
+                  disabled={game.status !== "window_open"}
+                  onChange={() => setSelectedT60Ids((current) => {
+                    const next = new Set(current);
+                    if (next.has(game.game_id)) next.delete(game.game_id); else next.add(game.game_id);
+                    return next;
+                  })}
+                />
+                <span>
+                  <strong>{game.matchup}</strong>
+                  <small>{game.status.replace(/_/g, " ")} · {fmtTime(game.commence_time)}</small>
+                </span>
+                <span className={`status-pill ${game.status === "window_open" ? "status-live" : ""}`}>{game.qualified_sample_count} samples</span>
+              </label>
+            ))}
+          </div>
+          {!slate?.evaluation_capture?.games?.length && <div className="empty-state">No current-board games are available for T-60 capture.</div>}
+          <div className="button-row mt-3">
+            <button className="ghost-button" onClick={() => runStep("capture_t60_core", { dryRun: true, selectedGameIds: [...selectedT60Ids] })} disabled={busyStep === "capture_t60_core"}>Dry run</button>
+            <button className="primary-button" onClick={() => runStep("capture_t60_core", { dryRun: false, selectedGameIds: [...selectedT60Ids] })} disabled={!selectedT60Ids.size || busyStep === "capture_t60_core"}>
+              <RefreshCcw size={16} />
+              <span>Capture selected ({slate?.evaluation_capture?.estimated_credits ?? 0} est.)</span>
+            </button>
+          </div>
+          <FactList title="Capture warnings" items={slate?.evaluation_capture?.warnings ?? []} />
+        </Panel>
+
         <Panel title="Today Status" icon={Gauge}>
           <div className="stat-grid">
             <Stat label="Clean eval candidates" value={String(slate?.conviction_evaluation.clean_candidate_count ?? cleanCandidates.length)} compact />
@@ -600,6 +648,15 @@ function OperatorPage() {
               detail="Estimate major-market refresh cost without spending credits."
               busy={busyStep === "estimate_refresh"}
               onDryRun={() => runStep("estimate_refresh", { dryRun: true })}
+            />
+            <OperatorStepRow
+              title="Capture T-60 core props"
+              detail="Selected games only; four core player markets and no context calls."
+              busy={busyStep === "capture_t60_core"}
+              onDryRun={() => runStep("capture_t60_core", { dryRun: true, selectedGameIds: [...selectedT60Ids] })}
+              onRun={() => runStep("capture_t60_core", { dryRun: false, selectedGameIds: [...selectedT60Ids] })}
+              runLabel="Capture"
+              dangerous
             />
             <OperatorStepRow
               title="Refresh core board"
@@ -2304,6 +2361,11 @@ function PropPage() {
   const minutesScenarios = (evidence?.minutes_scenarios as Record<string, unknown> | undefined) ?? {};
   const normalScenario = (minutesScenarios.normal_rotation as Record<string, unknown> | undefined) ?? {};
   const blowoutScenario = (minutesScenarios.blowout_rotation as Record<string, unknown> | undefined) ?? {};
+  const shadowV32 = evidence?.shadow_projection_v3_2;
+  const shadowV32Opportunity = (shadowV32?.opportunity_projection ?? {}) as Record<string, unknown>;
+  const shadowV32Means = (shadowV32Opportunity.component_means ?? {}) as Record<string, unknown>;
+  const shadowV32Regimes = (shadowV32Opportunity.rate_regimes ?? {}) as Record<string, Record<string, unknown>>;
+  const shadowV32Probability = (shadowV32?.probability_model ?? {}) as Record<string, unknown>;
   const shadowV4 = evidence?.shadow_projection_v4;
 
   return (
@@ -2362,6 +2424,29 @@ function PropPage() {
             <Stat label="Profile sample" value={String(probabilityProfile.sample_count ?? 0)} compact />
           </div>
           {Boolean(probabilityProfile.warning) && <p className="note">{String(probabilityProfile.warning)}</p>}
+        </Panel>
+        <Panel title="v3.2 Opportunity Shadow" icon={Activity}>
+          {shadowV32 ? (
+            <>
+              <Alert tone="info" text="Shadow — not used for picks. This model simulates opportunity components and preserves push probability." />
+              <div className="stat-grid mt-3">
+                <Stat label="Mean" value={fmtNum(shadowV32.projected_mean)} compact />
+                <Stat label="Median" value={fmtNum(shadowV32.projected_median)} compact />
+                <Stat label="More" value={fmtPct(shadowV32.probability_more)} compact />
+                <Stat label="Less" value={fmtPct(shadowV32.probability_less)} compact />
+                <Stat label="Push" value={fmtPct(shadowV32.probability_push)} compact />
+                <Stat label="v3 empirical more" value={fmtPct(maybeNumber(shadowV32Probability.current_empirical_hybrid_more))} compact />
+                <Stat label="v3 empirical less" value={fmtPct(maybeNumber(shadowV32Probability.current_empirical_hybrid_less))} compact />
+                <Stat label="Points" value={fmtNum(maybeNumber(shadowV32Means.points))} compact />
+                <Stat label="Rebounds" value={fmtNum(maybeNumber(shadowV32Means.rebounds))} compact />
+                <Stat label="Assists" value={fmtNum(maybeNumber(shadowV32Means.assists))} compact />
+              </div>
+              <FactList
+                title="Opportunity regime"
+                items={Object.entries(shadowV32Regimes).map(([key, regime]) => `${key}: ${regime.confirmed ? `${fmtNum((asNumber(regime.adjustment_factor, 1) - 1) * 100, 1)}% confirmed` : regime.detected ? "unconfirmed change" : "stable"}`)}
+              />
+            </>
+          ) : <div className="empty-state">No v3.2 shadow exists for this prop. Production remains player_history_v3.</div>}
         </Panel>
         <Panel title="v4 Shadow Projection" icon={Gauge}>
           {shadowV4 ? (
@@ -3011,6 +3096,8 @@ function ModelQualityPage() {
   const [probabilityCalibration, setProbabilityCalibration] = useState<ProbabilityCalibrationStatus | null>(null);
   const [modelComparison, setModelComparison] = useState<ModelComparison | null>(null);
   const [v4Validation, setV4Validation] = useState<V4Validation | null>(null);
+  const [v32Validation, setV32Validation] = useState<V32Validation | null>(null);
+  const [slateReview, setSlateReview] = useState<SlateReview | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
   const [closing, setClosing] = useState<ClosingLinesData | null>(null);
@@ -3024,7 +3111,8 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
+    const reviewDate = new Date().toISOString().slice(0, 10);
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextV32Validation, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
@@ -3032,6 +3120,8 @@ function ModelQualityPage() {
       api.modelQualityProbabilityCalibration(),
       api.modelQualityModelComparison(),
       api.modelQualityV4Validation(),
+      api.modelQualityV32Validation(),
+      api.modelQualitySlateReview(reviewDate),
       api.modelQualityConviction(),
       api.resultsCoverage(),
       api.closingLines(),
@@ -3046,6 +3136,8 @@ function ModelQualityPage() {
     setProbabilityCalibration(nextProbabilityCalibration);
     setModelComparison(nextModelComparison);
     setV4Validation(nextV4Validation);
+    setV32Validation(nextV32Validation);
+    setSlateReview(nextSlateReview);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
     setClosing(nextClosing);
@@ -3098,6 +3190,20 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "v4 shadow validation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function dryRunV32() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildV32(true);
+      setMessage(`v3.2 dry run projected ${asNumber(result.projected_rows)} shadow rows with no provider calls or writes.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "v3.2 shadow validation failed");
     } finally {
       setBusy(false);
     }
@@ -3197,6 +3303,10 @@ function ModelQualityPage() {
   const v31Shadow = (v31Comparison.shadow ?? {}) as Record<string, unknown>;
   const v31Active = (v31Comparison.active_v3 ?? {}) as Record<string, unknown>;
   const v31Gates = (v31Comparison.activation_gates ?? {}) as Record<string, unknown>;
+  const v32Prospective = (v32Validation?.prospective ?? {}) as Record<string, unknown>;
+  const v32Active = (v32Prospective.active_v3 ?? {}) as Record<string, unknown>;
+  const v32Shadow = (v32Prospective.shadow_v3_2 ?? {}) as Record<string, unknown>;
+  const v32Gates = v32Validation?.activation_gates ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -3256,6 +3366,37 @@ function ModelQualityPage() {
             <Stat label="Activation" value={v31Comparison.activation_eligible ? "Eligible" : "Shadow only"} compact />
           </div>
           <FactList title="Activation blockers" items={Object.entries(v31Gates).filter(([, passed]) => !passed).map(([key]) => key.replace(/_/g, " "))} />
+        </Panel>
+        <Panel title="v3.2 Opportunity Reliability" icon={Activity}>
+          <Alert tone="info" text="Shadow-only opportunity model. Activation gates use prospective T-60 cluster-primary samples, not retrospective volume." />
+          <div className="stat-grid mt-3">
+            <Stat label="Paired offers" value={String(v32Validation?.paired_offer_count ?? 0)} compact />
+            <Stat label="T-60 rows" value={String(v32Validation?.prospective_t60_count ?? 0)} compact />
+            <Stat label="T-60 dates" value={String(v32Validation?.prospective_t60_game_date_count ?? 0)} compact />
+            <Stat label="v3 MAE" value={fmtNum(maybeNumber(v32Active.mae), 3)} compact />
+            <Stat label="v3.2 MAE" value={fmtNum(maybeNumber(v32Shadow.mae), 3)} compact />
+            <Stat label="v3 Brier" value={fmtNum(maybeNumber(v32Active.brier), 3)} compact />
+            <Stat label="v3.2 Brier" value={fmtNum(maybeNumber(v32Shadow.brier), 3)} compact />
+            <Stat label="Activation" value={v32Validation?.activation_eligible ? "Eligible" : "Shadow only"} compact />
+          </div>
+          <FactList title="Activation blockers" items={Object.entries(v32Gates).filter(([, passed]) => !passed).map(([key]) => key.replace(/_/g, " "))} />
+          <button className="ghost-button mt-3" onClick={dryRunV32} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>Dry run v3.2 shadows</span>
+          </button>
+        </Panel>
+        <Panel title={`Slate Review · ${slateReview?.game_date ?? "today"}`} icon={Trophy}>
+          <div className="stat-grid">
+            <Stat label="Selected offers" value={String(slateReview?.selected_offer_count ?? 0)} compact />
+            <Stat label="Cluster primary" value={String(slateReview?.cluster_primary_count ?? 0)} compact />
+            <Stat label="Correlated excluded" value={String(slateReview?.correlated_offers_excluded ?? 0)} compact />
+            <Stat label="v3 hit rate" value={fmtPct(maybeNumber(slateReview?.active_v3.hit_rate))} compact />
+            <Stat label="v3 ROI" value={fmtPct(maybeNumber(slateReview?.active_v3.listed_price_roi))} compact />
+            <Stat label="v3 MAE" value={fmtNum(maybeNumber(slateReview?.active_v3.mae), 3)} compact />
+            <Stat label="v3.2 MAE" value={fmtNum(maybeNumber(slateReview?.shadow_v3_2.mae), 3)} compact />
+            <Stat label="Minutes misses" value={String(slateReview?.miss_attribution.minutes_driven ?? 0)} compact />
+          </div>
+          <FactList title="Review notes" items={slateReview?.warnings ?? []} />
         </Panel>
         <Panel title="Projection Segments" icon={BarChart3}>
           <QualityTable rows={projectionDiagnostics?.by_model_version ?? []} labelKey="key" />

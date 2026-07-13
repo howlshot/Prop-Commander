@@ -695,6 +695,24 @@ curl -X POST http://127.0.0.1:8000/api/model-quality/context-adjustments/rebuild
 
 v3.1 cannot replace active v3 until its paired comparison has at least 20 game dates, improves minutes MAE by 3%, does not regress aggregate MAE or Brier, and keeps each major market family within the 5% regression guard.
 
+### v0.9.4 Opportunity Shadow + Manual T-60 Capture
+
+`player_history_v3_2` is a shadow-only opportunity model. It decomposes points into 2PA, 3PA, and FTA volume plus league-shrunk efficiency; projects offensive and defensive rebounds separately; shrinks assists by as-of role/position baselines; and derives combo props from 4,000 deterministic correlated component draws. It never changes the production v3 recommendation, board order, readiness, conviction, watchlist, or grading.
+
+The Operator page includes a manual T-60 capture step. It only targets selected games whose pregame qualification window is open and requests points, rebounds, assists, and threes with `core_props_only`. It does not request spreads, totals, H2H, secondary markets, Bovada, or Hermes. A live capture requires explicit quota confirmation; dry runs make no provider calls or writes.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-training/v3-2/rebuild \
+  -H 'Content-Type: application/json' -d '{"dry_run":true}'
+curl http://127.0.0.1:8000/api/model-quality/v3-2-validation
+curl 'http://127.0.0.1:8000/api/model-quality/slate-review?game_date=2026-07-13'
+curl -X POST http://127.0.0.1:8000/api/operator/run-step \
+  -H 'Content-Type: application/json' \
+  -d '{"step":"capture_t60_core","dry_run":true,"selected_game_ids":[]}'
+```
+
+Activation remains unavailable in v0.9.4. The validation endpoint requires at least 200 prospective cluster-primary samples across 20 T-60 dates plus MAE, Brier, log-loss, minutes, and market-family gates before promotion should be considered.
+
 ### v0.9 Learned Projection Engine (Shadow)
 
 `player_history_v4` is a time-safe scikit-learn research model. It trains deterministic minutes and component models from expanding as-of player-game features, then derives combo and fantasy distributions through correlated residual simulation. The learned output is shadow-only: v3 continues to control the dashboard, readiness, conviction, watchlist, and grading.

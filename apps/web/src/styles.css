@@ -204,6 +204,47 @@ input {
   @apply grid gap-3;
 }
 
+.operator-capture-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.operator-capture-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.operator-capture-row span,
+.operator-capture-row strong,
+.operator-capture-row small {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.operator-capture-row small {
+  display: block;
+  color: var(--muted);
+  margin-top: 2px;
+}
+
+@media (max-width: 520px) {
+  .operator-capture-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .operator-capture-row .status-pill {
+    grid-column: 2;
+    justify-self: start;
+  }
+}
+
 .operator-step-row {
   @apply flex min-w-0 flex-col gap-3 rounded-md border border-white/10 bg-black/20 p-3 sm:flex-row sm:items-center sm:justify-between;
 }

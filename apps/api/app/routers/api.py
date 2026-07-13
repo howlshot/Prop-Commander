@@ -49,6 +49,7 @@ from ..services.projections import distribution_stub, project_prop, project_prop
 from ..services.context_adjustment_profiles import context_adjustment_status, rebuild_context_adjustment_profiles
 from ..services.projection_v4 import project_v4_shadow, rebuild_v4, store_v4_shadow
 from ..services.projection_v3_1 import rebuild_v3_1_shadows
+from ..services.projection_v3_2 import rebuild_v3_2_shadows
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -63,6 +64,7 @@ from ..services.model_quality import (
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.model_v4_quality import activate_v4, v3_v4_comparison, v4_validation
+from ..services.model_v3_2_quality import slate_review, v3_2_validation
 from ..services.probability_calibration import (
     model_comparison,
     probability_calibration_status,
@@ -386,6 +388,7 @@ class OperatorRunStepIn(BaseModel):
     dry_run: bool = True
     confirm_spend_quota: bool = False
     selected_group_ids: list[str] | None = None
+    selected_game_ids: list[int] | None = None
     max_watch_count: int = 5
 
 
@@ -1344,6 +1347,24 @@ async def post_model_training_v4_rebuild(payload: ModelV4RebuildIn | None = None
 @router.post("/model-training/v3-1/rebuild")
 async def post_model_training_v3_1_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
     return rebuild_v3_1_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
+
+
+@router.post("/model-training/v3-2/rebuild")
+async def post_model_training_v3_2_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v3_2_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
+
+
+@router.get("/model-quality/v3-2-validation")
+async def get_model_quality_v3_2_validation() -> dict[str, Any]:
+    return v3_2_validation()
+
+
+@router.get("/model-quality/slate-review")
+async def get_model_quality_slate_review(game_date: str = Query(...)) -> dict[str, Any]:
+    try:
+        return slate_review(game_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/model-quality/v4-validation")

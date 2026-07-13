@@ -7,11 +7,12 @@ from typing import Any
 from ..db import connect, json_dumps, rows_to_dicts
 from .closing_lines import compute_closing_lines
 from .conviction_evaluation import conviction_evaluation_run
+from .evaluation_integrity import t60_capture_plan
 from .grading import grade_final_games
 from .hermes_agent import hermes_status
 from .model_quality import model_quality_status
 from .model_quality_activation import activate_model_quality
-from .odds_api import estimate_refresh
+from .odds_api import estimate_refresh, refresh_game
 from .ops import refresh_current_board
 from .pre_game_context import context_status, pre_game_context_refresh
 from .queries import dashboard_grouped
@@ -21,6 +22,7 @@ from .watchlist import list_watchlist_items, refresh_watchlist_items
 
 OPERATOR_STEPS = {
     "estimate_refresh",
+    "capture_t60_core",
     "refresh_major_board",
     "refresh_context",
     "hermes_review",
@@ -135,10 +137,18 @@ def _conviction_summary(result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _next_action(board: dict[str, Any], watchlist: dict[str, Any], conviction: dict[str, Any], context: dict[str, Any]) -> str:
+def _next_action(
+    board: dict[str, Any],
+    watchlist: dict[str, Any],
+    conviction: dict[str, Any],
+    context: dict[str, Any],
+    evaluation_capture: dict[str, Any] | None = None,
+) -> str:
     board_summary = _board_summary(board)
     if not board_summary["markets"]:
         return "estimate_refresh"
+    if int(((evaluation_capture or {}).get("summary") or {}).get("window_open") or 0) > 0:
+        return "capture_t60_core"
     latest_context = context.get("latestRun") or {}
     if not latest_context:
         return "refresh_context"
@@ -164,6 +174,7 @@ async def operator_slate() -> dict[str, Any]:
     model_quality = model_quality_status()
     scheduler = scheduler_status()
     quota = estimate_refresh({"market_mode": "core", "include_h2h": False})
+    evaluation_capture = t60_capture_plan()
     return {
         "generated_at": _now(),
         "board": _board_summary(board),
@@ -182,13 +193,14 @@ async def operator_slate() -> dict[str, Any]:
         "watchlist": watchlist.get("summary") or {},
         "model_quality": model_quality,
         "quota": quota,
+        "evaluation_capture": evaluation_capture,
         "scheduler": {
             "enabled": scheduler.get("enabled"),
             "freshness": scheduler.get("freshness") or {},
             "warnings": scheduler.get("warnings") or [],
         },
         "recent_runs": _latest_operator_runs(),
-        "recommended_next_action": _next_action(board, watchlist, conviction, context),
+        "recommended_next_action": _next_action(board, watchlist, conviction, context, evaluation_capture),
         "warnings": list(
             dict.fromkeys(
                 [
@@ -206,9 +218,47 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     dry_run = bool(payload.get("dry_run", True))
     max_watch_count = _num(payload.get("max_watch_count"), 5)
     selected_group_ids = [str(group_id) for group_id in (payload.get("selected_group_ids") or []) if group_id]
+    selected_game_ids = [int(game_id) for game_id in (payload.get("selected_game_ids") or [])]
 
     if step == "estimate_refresh":
         return estimate_refresh({"market_mode": "core", "include_h2h": False}), []
+
+    if step == "capture_t60_core":
+        plan = t60_capture_plan(selected_game_ids=selected_game_ids)
+        if dry_run:
+            return {"status": "planned", **plan}, list(plan.get("warnings") or [])
+        if not payload.get("confirm_spend_quota"):
+            return {
+                "status": "skipped",
+                "reason": "confirm_spend_quota=true is required for T-60 core capture.",
+                "planned": plan,
+            }, ["T-60 capture was skipped because quota-spend confirmation was missing."]
+        eligible = list(plan.get("eligible_game_ids") or [])
+        if not eligible:
+            return {"status": "skipped", "reason": "no_games_in_t60_window", "planned": plan}, [
+                "No selected current-board games are inside the T-60 qualification window."
+            ]
+        results = []
+        for game_id in eligible:
+            results.append(
+                await refresh_game(
+                    int(game_id),
+                    {
+                        "market_mode": "core_props_only",
+                        "include_h2h": False,
+                        "dry_run": False,
+                        "confirm_spend_quota": True,
+                    },
+                )
+            )
+        return {
+            "status": "success",
+            "captured_game_ids": eligible,
+            "estimated_credits": plan.get("estimated_credits"),
+            "actual_credits": sum(int(result.get("actual_credits") or 0) for result in results),
+            "results": results,
+            "after": t60_capture_plan(selected_game_ids=eligible),
+        }, []
 
     if step == "refresh_major_board":
         if dry_run:

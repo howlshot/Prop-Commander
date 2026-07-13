@@ -62,6 +62,7 @@ def grading_coverage() -> dict[str, Any]:
                   pps.game_id,
                   pps.player_id,
                   p.name AS player_name,
+                  p.normalized_name AS player_normalized_name,
                   g.status AS game_status,
                   eg.status AS linked_game_status,
                   g.home_team,
@@ -104,6 +105,52 @@ def grading_coverage() -> dict[str, Any]:
         if str(row.get("linked_game_status") or row.get("game_status") or "").lower() in {"final", "post", "completed"}
     ]
     graded = [row for row in rows if row.get("outcome_id")]
+    missing_log_groups: dict[tuple[str, str], dict[str, Any]] = {}
+    with connect() as conn:
+        for row in rows:
+            if _reason(row) != "missing_player_log" or not row.get("espn_game_id"):
+                continue
+            override_rows = conn.execute(
+                """
+                SELECT io.stats_player_id
+                FROM identity_overrides io
+                JOIN player_game_logs pgl ON pgl.player_id=io.stats_player_id
+                WHERE io.active=1 AND io.prop_player_id=? AND pgl.game_id=?
+                GROUP BY io.stats_player_id
+                """,
+                (row.get("player_id"), row.get("espn_game_id")),
+            ).fetchall()
+            normalized_candidates = conn.execute(
+                """
+                SELECT p.id,p.name
+                FROM player_game_logs pgl
+                JOIN players p ON p.id=pgl.player_id
+                WHERE pgl.game_id=? AND p.normalized_name=?
+                GROUP BY p.id,p.name
+                """,
+                (row.get("espn_game_id"), row.get("player_normalized_name")),
+            ).fetchall()
+            if len(override_rows) == 1 or len(normalized_candidates) == 1:
+                classification = "identity_mismatch"
+            elif len(override_rows) > 1 or len(normalized_candidates) > 1:
+                classification = "ambiguous_candidate"
+            else:
+                classification = "no_box_score_appearance"
+            key = (classification, str(row.get("player_name") or "unknown"))
+            group = missing_log_groups.setdefault(
+                key,
+                {
+                    "classification": classification,
+                    "player_name": row.get("player_name"),
+                    "prop_count": 0,
+                    "game_ids": set(),
+                    "example_prop_snapshot_ids": [],
+                },
+            )
+            group["prop_count"] += 1
+            group["game_ids"].add(row.get("game_id"))
+            if len(group["example_prop_snapshot_ids"]) < 5:
+                group["example_prop_snapshot_ids"].append(row.get("prop_snapshot_id"))
     reasons: dict[str, int] = {}
     examples: list[dict[str, Any]] = []
     for row in rows:
@@ -146,4 +193,8 @@ def grading_coverage() -> dict[str, Any]:
         "by_market": list(by_market.values()),
         "by_sync_run": list(by_sync.values()),
         "examples": examples,
+        "missing_player_log_groups": [
+            {**group, "game_ids": sorted(game_id for game_id in group["game_ids"] if game_id is not None)}
+            for group in sorted(missing_log_groups.values(), key=lambda item: item["prop_count"], reverse=True)
+        ],
     }

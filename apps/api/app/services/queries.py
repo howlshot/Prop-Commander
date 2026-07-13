@@ -1559,6 +1559,16 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         calibration=calibration,
     )
     with connect() as conn:
+        shadow_v3_2_row = row_to_dict(
+            conn.execute(
+                """
+                SELECT * FROM shadow_projection_snapshots
+                WHERE prop_snapshot_id=? AND model_version='player_history_v3_2'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (prop_snapshot_id,),
+            ).fetchone()
+        )
         shadow_v4_row = row_to_dict(
             conn.execute(
                 """
@@ -1570,6 +1580,24 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             ).fetchone()
         )
     shadow_v4 = None
+    shadow_v3_2 = None
+    if shadow_v3_2_row:
+        try:
+            shadow_v3_2 = json.loads(str(shadow_v3_2_row.get("evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            shadow_v3_2 = {"model_version": "player_history_v3_2", "warnings": ["Stored v3.2 evidence could not be parsed."]}
+        shadow_v3_2.update(
+            {
+                "projected_mean": shadow_v3_2_row.get("projected_mean"),
+                "projected_median": shadow_v3_2_row.get("projected_median"),
+                "lower_bound": shadow_v3_2_row.get("lower_bound"),
+                "upper_bound": shadow_v3_2_row.get("upper_bound"),
+                "probability_more": shadow_v3_2_row.get("probability_more"),
+                "probability_less": shadow_v3_2_row.get("probability_less"),
+                "probability_push": shadow_v3_2_row.get("probability_push"),
+                "shadow_only": True,
+            }
+        )
     if shadow_v4_row:
         try:
             shadow_v4 = json.loads(str(shadow_v4_row.get("evidence_json") or "{}"))
@@ -1629,6 +1657,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "calibrated_less": detail.get("calibrated_probability_less"),
             "calibration": {"profile_id": detail.get("probability_calibration_profile_id")},
         },
+        "shadow_projection_v3_2": shadow_v3_2,
         "shadow_projection_v4": shadow_v4,
         "recent_logs": logs,
         "match_provenance": provenance,

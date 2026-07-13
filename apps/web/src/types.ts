@@ -624,6 +624,7 @@ export type EvidencePacket = {
   uncertainty?: Record<string, unknown> | null;
   projection_diagnostics?: Record<string, unknown> | null;
   probability_model?: Record<string, unknown> | null;
+  shadow_projection_v3_2?: V32ShadowProjection | null;
   shadow_projection_v4?: V4ShadowProjection | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
@@ -865,6 +866,54 @@ export type ProjectionDiagnostics = {
   warnings?: string[];
 };
 
+export type V32ShadowProjection = {
+  model_version?: string;
+  shadow_only?: boolean;
+  projected_mean?: number | null;
+  projected_median?: number | null;
+  lower_bound?: number | null;
+  upper_bound?: number | null;
+  probability_more?: number | null;
+  probability_less?: number | null;
+  probability_push?: number | null;
+  minutes_projection?: Record<string, unknown>;
+  minutes_scenarios?: Record<string, unknown>;
+  opportunity_projection?: Record<string, unknown>;
+  component_projection?: Record<string, unknown>;
+  probability_model?: Record<string, unknown>;
+  projection_diagnostics?: Record<string, unknown>;
+};
+
+export type V32Validation = {
+  model_version: string;
+  status: string;
+  paired_offer_count: number;
+  cluster_primary_count: number;
+  prospective_t60_count: number;
+  prospective_t60_game_date_count: number;
+  prospective: Record<string, unknown>;
+  retrospective_observational: Record<string, unknown>;
+  by_market_family: Array<Record<string, unknown>>;
+  activation_gates: Record<string, boolean>;
+  activation_eligible: boolean;
+  warnings: string[];
+};
+
+export type SlateReview = {
+  game_date: string;
+  selected_offer_count: number;
+  cluster_primary_count: number;
+  correlated_offers_excluded: number;
+  active_v3: Record<string, number | null>;
+  shadow_v3_2: Record<string, number | null>;
+  by_market_family: Array<Record<string, unknown>>;
+  probability_buckets: Array<Record<string, unknown>>;
+  edge_buckets: Array<Record<string, unknown>>;
+  miss_attribution: Record<string, number>;
+  examples: Array<Record<string, unknown>>;
+  warnings: string[];
+};
+
 export type ProbabilityCalibrationStatus = {
   profiles: Array<{
     id: number;
@@ -1038,6 +1087,29 @@ export type OperatorSlate = {
   watchlist: Record<string, number | string | null>;
   model_quality: Record<string, unknown>;
   quota: OddsRefreshEstimate;
+  evaluation_capture?: {
+    generated_at: string;
+    latest_board_sync_run_id: number | null;
+    markets: string[];
+    games: Array<{
+      game_id: number;
+      matchup: string;
+      commence_time: string | null;
+      status: "upcoming" | "window_open" | "captured" | "missed" | "missing_time";
+      selected: boolean;
+      window_start: string | null;
+      window_end: string | null;
+      recommended_start: string | null;
+      recommended_end: string | null;
+      duplicate_cooldown_warning: boolean;
+      qualified_sample_count: number;
+      estimated_credits: number;
+    }>;
+    eligible_game_ids: number[];
+    estimated_credits: number;
+    summary: Record<string, number>;
+    warnings: string[];
+  };
   scheduler?: Record<string, unknown>;
   recent_runs: OperatorStepRun[];
   recommended_next_action: string;
@@ -1049,6 +1121,7 @@ export type OperatorStepRunPayload = {
   dry_run?: boolean;
   confirm_spend_quota?: boolean;
   selected_group_ids?: string[];
+  selected_game_ids?: number[];
   max_watch_count?: number;
 };
 
@@ -1083,6 +1156,7 @@ export type ResultsCoverage = {
   by_market: Array<Record<string, unknown>>;
   by_sync_run: Array<Record<string, unknown>>;
   examples: Array<Record<string, unknown>>;
+  missing_player_log_groups?: Array<Record<string, unknown>>;
 };
 
 export type ClosingLinesData = {
