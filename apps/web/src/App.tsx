@@ -291,6 +291,19 @@ function marketHelp(label: string | null | undefined, propType?: string | null) 
   return fullNames[key] || fullNames[text] || `${label || "Market"} prop market.`;
 }
 
+function refreshModeLabel(mode: string | null | undefined) {
+  const labels: Record<string, string> = {
+    core: "Core + context",
+    core_props_only: "Core props only",
+    major: "Major + context",
+    all: "All supported markets",
+    watchlist_only: "Watchlist markets",
+    game_context_only: "Game context only",
+    secondary_only: "Secondary markets"
+  };
+  return labels[String(mode || "")] || String(mode || "Current mode").replace(/_/g, " ");
+}
+
 function matchupTone(rating: string | null | undefined) {
   if (rating === "favorable") return "info";
   if (rating === "tough") return "warning";
@@ -872,7 +885,6 @@ function Dashboard() {
   const [watchedKeys, setWatchedKeys] = useState<Set<string>>(new Set());
   const [watchMessage, setWatchMessage] = useState<string | null>(null);
   const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
-  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [repairPlan, setRepairPlan] = useState<ReadinessRepairPlan | null>(null);
   const [contextResult, setContextResult] = useState<PreGameContextResult | null>(null);
 
@@ -880,15 +892,13 @@ function Dashboard() {
     setError(null);
     setFallbackMessage(null);
     try {
-      const [grouped, watchlist, schedulerStatus, nextRepairPlan] = await Promise.all([
+      const [grouped, watchlist, nextRepairPlan] = await Promise.all([
         api.dashboardGrouped(includeSecondary),
         api.watchlist().catch(() => null),
-        api.schedulerStatus().catch(() => null),
         api.readinessRepairPlan().catch(() => null)
       ]);
       setGroupedData(grouped);
       setRawData(null);
-      setScheduler(schedulerStatus);
       setRepairPlan(nextRepairPlan);
       if (watchlist) {
         setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
@@ -1145,24 +1155,26 @@ function Dashboard() {
 
   const alerts = groupedData?.alerts ?? rawData?.alerts ?? [];
   const summary = groupedData?.summary;
-  const boardFreshness = scheduler?.freshness?.trusted_board;
-  const schedulerWarning = scheduler?.notifications?.notifications?.find(
-    (item) => ["warning", "error"].includes(item.level) && !(readyEdges.length > 0 && item.title?.includes("No ready edges"))
-  );
+  const boardFreshness = groupedData?.board_freshness;
+  const boardWindow = groupedData?.board_window;
+  const currentMarkets = boardFreshness?.player_markets?.map((market) => marketHelp(null, market).split(":")[0]).join(", ");
+  const boardWindowDetail = boardWindow
+    ? `${boardWindow.today_games} today · ${boardWindow.tomorrow_games} tomorrow${boardWindow.later_games ? ` · ${boardWindow.later_games} later` : ""}`
+    : "Current board window";
   const nextReadyBlocker = asText(edgesNeedingReview[0]?.readiness?.reasons?.[0], "Clear identity, availability, and game-context blockers to create ready edges.");
 
   return (
     <div className="space-y-5">
       <section className="hero-band">
         <div>
-          <div className="eyebrow">Prop Commander Today</div>
+          <div className="eyebrow">Current Board</div>
           <h1>WNBA prop board</h1>
           <p className="max-w-2xl text-sm text-white/65">
-            Filtered first to the modelable markets: points, rebounds, assists, threes, combos, and fantasy.
+            {refreshModeLabel(boardFreshness?.market_mode)}: {currentMarkets || "stored player markets"}. Spreads and totals provide game context.
           </p>
         </div>
         <div className="button-row">
-          <select value={refreshMode} onChange={(event) => setRefreshMode(event.currentTarget.value as OddsRefreshPayload["market_mode"])} aria-label="Odds refresh mode">
+          <select className="refresh-mode-select" value={refreshMode} onChange={(event) => setRefreshMode(event.currentTarget.value as OddsRefreshPayload["market_mode"])} aria-label="Odds refresh mode">
             <option value="core">Core + context</option>
             <option value="core_props_only">Core props only</option>
             <option value="major">Major + context</option>
@@ -1179,17 +1191,16 @@ function Dashboard() {
       {error && <Alert tone="danger" text={error} />}
       {watchMessage && <Alert tone={watchMessage.includes("failed") || watchMessage.includes("not") ? "danger" : "warning"} text={watchMessage} />}
       {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
-      {boardFreshness && <Alert tone="info" text={`Latest recorded board refresh: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.started_at)}.`} />}
-      {schedulerWarning && <Alert tone={schedulerWarning.level === "error" ? "danger" : "warning"} text={`${schedulerWarning.title}: ${schedulerWarning.message}`} />}
+      {boardFreshness?.sync_run_id && <Alert tone="info" text={`Board source refresh #${boardFreshness.sync_run_id}: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.finished_at ?? boardFreshness.started_at)} · ${refreshModeLabel(boardFreshness.market_mode)} · ${boardFreshness.offer_count} offers.`} />}
       {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
       <section className="metric-grid">
-        <Metric title="Games" value={String(summary?.games ?? rawData?.games.length ?? 0)} detail="Current WNBA slate" icon={Trophy} />
+        <Metric title="Games" value={String(summary?.games ?? rawData?.games.length ?? 0)} detail={boardWindowDetail} icon={Trophy} />
         <Metric title="Markets" value={String(summary?.markets ?? rawData?.props.length ?? 0)} detail={`${summary?.offers ?? rawData?.props.length ?? 0} sportsbook offers`} icon={Database} />
         <Metric
           title="Ready edges"
           value={String(readyEdges.length || rawData?.topEdges.length || 0)}
-          detail={`${groupedData?.summary.cluster_secondary_ready_edges ?? 0} correlated hidden, ${edgesNeedingReview.length} need review`}
+          detail={`${groupedData?.summary.cluster_secondary_ready_edges ?? 0} correlated hidden, ${groupedData?.summary.nonpositive_market_edge_markets ?? edgesNeedingReview.length} lack positive market edge`}
           icon={Sparkles}
         />
         <Metric
@@ -1299,7 +1310,7 @@ function Dashboard() {
               <p className="panel-subtitle">Showing top 10 passes so the board leads with the clearest decisions.</p>
               <GroupedSpotlight markets={spotlightTopPasses} empty="Pass candidates appear after projections run." passMode onHermesComplete={() => void load()} />
             </Panel>
-            <Panel title={`Edges needing review (${edgesNeedingReview.length})`} icon={AlertTriangle}>
+            <Panel title={`Value review (${edgesNeedingReview.length})`} icon={AlertTriangle}>
               <button className="collapse-button" onClick={() => setReviewExpanded((value) => !value)}>
                 {reviewExpanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                 <span>{reviewExpanded ? "Hide review queue" : "Show review queue"}</span>
@@ -1307,7 +1318,7 @@ function Dashboard() {
               {reviewExpanded ? (
                 <GroupedSpotlight markets={spotlightReviewEdges} empty="No blocked edges right now." reviewMode onHermesComplete={() => void load()} />
               ) : (
-                <div className="empty-state compact">Collapsed by default. {edgesNeedingReview.length} markets can be reviewed when needed.</div>
+                <div className="empty-state compact">Collapsed by default. {edgesNeedingReview.length} ready-label markets lack a positive no-vig market edge or another value requirement.</div>
               )}
             </Panel>
           </section>
@@ -2737,16 +2748,13 @@ function PlayerPage() {
 function WatchlistPage() {
   const [data, setData] = useState<WatchlistData | null>(null);
   const [history, setHistory] = useState<WatchlistHistory | null>(null);
-  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [watchlist, schedulerStatus] = await Promise.all([api.watchlist(), api.schedulerStatus().catch(() => null)]);
-    setData(watchlist);
-    setScheduler(schedulerStatus);
+    setData(await api.watchlist());
   }, []);
 
   useEffect(() => {
@@ -2798,8 +2806,6 @@ function WatchlistPage() {
 
   if (loading) return <LoadingBlock label="Loading watchlist" />;
   const summary = data?.summary;
-  const watchlistFreshness = scheduler?.freshness?.watchlist;
-  const watchlistWarning = scheduler?.notifications?.notifications?.find((item) => ["watchlist", "quota", "scheduler"].includes(item.category) && ["warning", "error"].includes(item.level));
   return (
     <div className="space-y-5">
       <section className="hero-band">
@@ -2815,8 +2821,7 @@ function WatchlistPage() {
       </section>
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
-      {watchlistFreshness && <Alert tone="info" text={`Latest scheduled watchlist refresh: ${asText(watchlistFreshness.status)} at ${fmtDate(watchlistFreshness.started_at)}.`} />}
-      {watchlistWarning && <Alert tone={watchlistWarning.level === "error" ? "danger" : "warning"} text={`${watchlistWarning.title}: ${watchlistWarning.message}`} />}
+      {data?.latest_offer_updated_at && <Alert tone="info" text={`Latest stored watchlist offer: ${fmtDate(data.latest_offer_updated_at)}.`} />}
       <section className="metric-grid">
         <Metric title="Active" value={String(summary?.active ?? 0)} detail="Watched items" icon={Bookmark} />
         <Metric title="Actionable" value={String(summary?.actionable ?? 0)} detail="Ready right now" icon={Sparkles} />
@@ -3012,7 +3017,6 @@ function ModelQualityPage() {
   const [reconciliation, setReconciliation] = useState<ReconciliationAudit | null>(null);
   const [probabilityCoverage, setProbabilityCoverage] = useState<ProbabilityCoverage | null>(null);
   const [clvReadiness, setClvReadiness] = useState<ClvReadiness | null>(null);
-  const [scheduler, setScheduler] = useState<SchedulerStatus | null>(null);
   const [activation, setActivation] = useState<ModelQualityActivation | null>(null);
   const [evaluationRun, setEvaluationRun] = useState<ConvictionEvaluationRun | null>(null);
   const [loading, setLoading] = useState(true);
@@ -3020,7 +3024,7 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv, schedulerStatus] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
@@ -3033,8 +3037,7 @@ function ModelQualityPage() {
       api.closingLines(),
       api.reconciliationAudit(),
       api.modelQualityProbabilityCoverage(),
-      api.modelQualityClvReadiness(),
-      api.schedulerStatus().catch(() => null)
+      api.modelQualityClvReadiness()
     ]);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
@@ -3049,7 +3052,6 @@ function ModelQualityPage() {
     setReconciliation(nextReconciliation);
     setProbabilityCoverage(nextProbability);
     setClvReadiness(nextClv);
-    setScheduler(schedulerStatus);
   }, []);
   useEffect(() => {
     setLoading(true);
@@ -3195,19 +3197,11 @@ function ModelQualityPage() {
   const v31Shadow = (v31Comparison.shadow ?? {}) as Record<string, unknown>;
   const v31Active = (v31Comparison.active_v3 ?? {}) as Record<string, unknown>;
   const v31Gates = (v31Comparison.activation_gates ?? {}) as Record<string, unknown>;
-  const modelFreshness = scheduler?.freshness ?? {};
-  const modelWarning = scheduler?.notifications?.notifications?.find((item) => item.category === "model_quality" && ["warning", "error"].includes(item.level));
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
-      {modelWarning && <Alert tone={modelWarning.level === "error" ? "danger" : "warning"} text={`${modelWarning.title}: ${modelWarning.message}`} />}
-      {(modelFreshness.model_quality_activation || modelFreshness.closing_lines || modelFreshness.grading) && (
-        <Alert
-          tone="info"
-          text={`Latest automation: activation ${fmtDate(modelFreshness.model_quality_activation?.started_at)}, closing ${fmtDate(modelFreshness.closing_lines?.started_at)}, grading ${fmtDate(modelFreshness.grading?.started_at)}.`}
-        />
-      )}
+      {closingSummary.last_computed_at && <Alert tone="info" text={`Closing-line proxies last computed ${fmtDate(asText(closingSummary.last_computed_at))}. Metrics below use stored grades and closing snapshots.`} />}
       <section className="hero-band">
         <div>
           <div className="eyebrow">Model Quality</div>
@@ -4580,7 +4574,6 @@ function SchedulerAutomationSection({
 }) {
   const storageCounts = (scheduler.storage?.counts as Record<string, unknown> | undefined) ?? {};
   const sourceSummary = (scheduler.source_validation?.summary as Record<string, unknown> | undefined) ?? {};
-  const freshness = scheduler.freshness ?? {};
   const retentionRows = retention?.candidates ?? [];
   return (
     <section className="panel automation-panel">
@@ -4604,7 +4597,7 @@ function SchedulerAutomationSection({
       <div className="layout-grid">
         <div className="subpanel">
           <div className="panel-heading compact-heading">
-            <h3>Notification digest</h3>
+            <h3>Notification history</h3>
             <span className="status-chip">{notifications?.unread_count ?? 0} unread</span>
             <button className="ghost-button ml-auto" onClick={onReadAllNotifications} disabled={!notifications?.unread_count}>
               Mark all read
@@ -4624,7 +4617,7 @@ function SchedulerAutomationSection({
                 </div>
               </div>
             ))}
-            {!(notifications?.notifications ?? []).length && <div className="empty-state">No active notifications.</div>}
+            {!(notifications?.notifications ?? []).length && <div className="empty-state">No retained notifications.</div>}
           </div>
         </div>
         <div className="subpanel">
@@ -4653,14 +4646,14 @@ function SchedulerAutomationSection({
               </tbody>
             </table>
           </div>
-          <div className="note">Report only. v0.6.1 does not delete rows.</div>
+          <div className="note">Reporting only. No rows are deleted automatically.</div>
         </div>
       </div>
       <div className="mini-table-wrap">
         <table className="mini-table settings-table">
           <thead>
             <tr>
-              <th>Job</th>
+              <th>Operation</th>
               <th>Last</th>
               <th>Actions</th>
             </tr>
@@ -4696,22 +4689,6 @@ function SchedulerAutomationSection({
       </div>
       <div className="layout-grid">
         <div className="subpanel">
-          <h3>Freshness</h3>
-          <div className="stat-grid readiness-grid">
-            {[
-              ["Board", freshness.trusted_board],
-              ["Watchlist", freshness.watchlist],
-              ["Closing", freshness.closing_lines],
-              ["Grading", freshness.grading],
-              ["Model Quality", freshness.model_quality_activation],
-              ["Source capture", freshness.source_capture]
-            ].map(([label, run]) => {
-              const value = run as Record<string, unknown> | null;
-              return <Stat key={String(label)} label={String(label)} value={value ? `${asText(value.status)} ${fmtDate(value.started_at as string | undefined)}` : "-"} compact />;
-            })}
-          </div>
-        </div>
-        <div className="subpanel">
           <h3>Storage</h3>
           <div className="stat-grid readiness-grid">
             <Stat label="Props" value={asText(storageCounts.player_prop_snapshots, "0")} compact />
@@ -4721,17 +4698,17 @@ function SchedulerAutomationSection({
             <Stat label="Closing" value={asText(storageCounts.closing_line_snapshots, "0")} compact />
             <Stat label="Job runs" value={asText(storageCounts.scheduler_job_runs, "0")} compact />
           </div>
-          <div className="note">DB size: {fmtNum(Number(scheduler.storage?.db_size_bytes ?? 0) / 1024 / 1024, 2)} MB. v0.6 shows growth only; it does not delete data automatically.</div>
+          <div className="note">DB size: {fmtNum(Number(scheduler.storage?.db_size_bytes ?? 0) / 1024 / 1024, 2)} MB. Storage is reported here; cleanup is never automatic.</div>
         </div>
       </div>
       <details className="debug-details">
-        <summary>Recent scheduler runs</summary>
+        <summary>Legacy automation and manual operation history</summary>
         <div className="mini-table-wrap">
           <table className="mini-table settings-table">
             <thead>
               <tr>
                 <th>Time</th>
-                <th>Job</th>
+                  <th>Operation</th>
                 <th>Trigger</th>
                 <th>Status</th>
                 <th>Dry</th>
@@ -4759,7 +4736,7 @@ function SchedulerAutomationSection({
               ))}
               {!scheduler.recent_runs.length && (
                 <tr>
-                  <td colSpan={10}>No scheduler runs yet.</td>
+                  <td colSpan={10}>No operation runs recorded yet.</td>
                 </tr>
               )}
             </tbody>
@@ -5042,6 +5019,7 @@ function AvailabilitySection({
   const [message, setMessage] = useState<string | null>(null);
   const reviewRows = reviewQueue?.rows ?? [];
   const reportCoverage = ((injuries.latestReport?.coverage as Record<string, unknown> | undefined) ?? reviewQueue?.coverage ?? {}) as Record<string, unknown>;
+  const parserStatus = asText(injuries.latestReport?.parser_status, "missing");
   const reviewGroups = useMemo(() => {
     const groups = new Map<string, { matchup: string; team: string; rows: Array<Record<string, unknown>> }>();
     for (const row of reviewRows) {
@@ -5202,8 +5180,12 @@ function AvailabilitySection({
         <Stat label="Review queue" value={String(reviewQueue?.summary?.needs_review ?? 0)} compact />
         <Stat label="Fresh" value={String(injuries.freshnessSummary?.fresh ?? 0)} compact />
         <Stat label="Stale/missing" value={String(injuries.staleOrMissingCount ?? 0)} compact />
+        <Stat label="Parser" value={parserStatus.replace(/_/g, " ")} compact />
         <Stat label="Coverage conf" value={fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)} compact />
       </div>
+      {parserStatus === "unsafe_shape" && (
+        <Alert tone="warning" text="Official injury page was fetched, but no player statuses passed roster and report-shape validation. Policy-default or explicit manual statuses remain visible." />
+      )}
       <div className="note">
         Latest report coverage: {(reportCoverage.teams_covered as unknown[] | undefined)?.length ?? 0} teams, {(reportCoverage.games_covered as unknown[] | undefined)?.length ?? 0} games.
         Parser {fmtNum(Number(reportCoverage.parser_confidence ?? 0), 2)}, coverage {fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)}.
@@ -5593,7 +5575,8 @@ function Stat({ label, value, compact = false, help = "" }: { label: string; val
 }
 
 function Alert({ tone, text }: { tone: string; text: string }) {
-  return <div className={`alert ${tone === "danger" ? "alert-danger" : "alert-warning"}`}>{text}</div>;
+  const className = tone === "danger" ? "alert-danger" : tone === "info" || tone === "success" ? "alert-info" : "alert-warning";
+  return <div className={`alert ${className}`}>{text}</div>;
 }
 
 function LoadingBlock({ label }: { label: string }) {

@@ -6,7 +6,7 @@ import pytest
 
 from app.db import connect, init_db, json_dumps
 from app.services.entity_matching import create_identity_override, ensure_player, ensure_team, match_provenance, matching_status
-from app.services.injuries import latest_availability, manual_status, normalize_status, parse_official_report
+from app.services.injuries import injuries_status, latest_availability, manual_status, normalize_status, parse_official_report
 from app.services.projections import project_prop
 from app.services.queries import prop_evidence, settings_status
 from app.services.team_context import implied_totals, pace_proxy, team_context
@@ -96,6 +96,27 @@ def test_status_normalization_parser_manual_and_latest_availability(temp_db: Pat
     assert availability["injury_description"] == "ankle"
     assert availability["freshness_status"] == "fresh"
     assert availability["warnings"]
+
+
+def test_official_parser_rejects_navigation_account_text(temp_db: Path) -> None:
+    parsed, warnings = parse_official_report("User Logged Out")
+    assert parsed == []
+    assert warnings
+
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO injury_reports(source, source_report_id, raw_text, raw_payload_json)
+            VALUES ('wnba_official', 'unsafe', 'User Logged Out', ?)
+            """,
+            (json_dumps({"parsed_rows": 1, "teams_covered": ["New York Liberty"], "coverage_confidence": 0.8}),),
+        )
+    report = injuries_status()["latestReport"]
+    assert report["parser_status"] == "unsafe_shape"
+    assert report["parsed_status_count"] == 0
+    assert report["warning_count"] >= 1
+    assert report["coverage"]["teams_covered"] == []
+    assert report["coverage"]["coverage_confidence"] == 0.0
 
 
 def test_identity_matching_source_team_name_ambiguous_and_manual_override(temp_db: Path) -> None:

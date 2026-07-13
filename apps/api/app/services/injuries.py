@@ -35,6 +35,26 @@ WNBA_TEAM_NAMES = [
     "Toronto Tempo",
     "Portland Fire",
 ]
+INVALID_OFFICIAL_PLAYER_NAMES = {
+    "user logged",
+    "log in",
+    "sign in",
+    "sign up",
+    "account menu",
+    "privacy policy",
+    "terms conditions",
+}
+INVALID_OFFICIAL_PLAYER_TOKENS = {
+    "cookie",
+    "copyright",
+    "logged",
+    "navigation",
+    "newsletter",
+    "privacy",
+    "sign in",
+    "sign up",
+    "terms of use",
+}
 
 
 def normalize_status(value: str | None) -> str:
@@ -90,6 +110,41 @@ def _strip_html(text: str) -> str:
     return re.sub(r"\n{2,}", "\n", text)
 
 
+def _plausible_official_player_name(value: str | None) -> bool:
+    normalized = normalize_name(value)
+    if not normalized or normalized in INVALID_OFFICIAL_PLAYER_NAMES:
+        return False
+    if any(token in normalized for token in INVALID_OFFICIAL_PLAYER_TOKENS):
+        return False
+    words = normalized.split()
+    return 2 <= len(words) <= 6 and all(any(char.isalpha() for char in word) for word in words)
+
+
+def _known_player_names() -> set[str]:
+    with connect() as conn:
+        rows = conn.execute("SELECT name FROM players WHERE name IS NOT NULL").fetchall()
+    return {normalize_name(row["name"]) for row in rows if normalize_name(row["name"])}
+
+
+def _validate_official_rows(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+    known = _known_player_names()
+    valid: list[dict[str, Any]] = []
+    rejected: list[str] = []
+    for row in rows:
+        player_name = str(row.get("player_name") or "").strip()
+        normalized = normalize_name(player_name)
+        if not _plausible_official_player_name(player_name) or normalized not in known:
+            rejected.append(player_name or "missing player name")
+            continue
+        valid.append(row)
+    warnings: list[str] = []
+    if rejected:
+        warnings.append(f"Rejected {len(rejected)} unsafe or unmatched official injury row(s).")
+    if rows and not valid:
+        warnings.append("Official injury report shape was unsafe: no parsed player names matched the stored WNBA player index.")
+    return valid, warnings
+
+
 def parse_official_report(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     """Best-effort parser for public injury report text.
 
@@ -109,14 +164,18 @@ def parse_official_report(text: str) -> tuple[list[dict[str, Any]], list[str]]:
             continue
         before = line[: match.start()].strip(" -:|")
         after = line[match.end() :].strip(" -:|")
-        parts = [part.strip() for part in re.split(r"\s{2,}|\s+\|\s+| - ", before) if part.strip()]
-        if len(parts) >= 2:
-            team_name, player_name = parts[-2], parts[-1]
-        elif len(parts) == 1:
-            team_name, player_name = None, parts[0]
+        team_name = next((team for team in WNBA_TEAM_NAMES if normalize_name(before).startswith(normalize_name(team))), None)
+        if team_name:
+            player_name = before[len(team_name) :].strip(" -:|")
         else:
-            continue
-        if len(player_name.split()) < 2:
+            parts = [part.strip() for part in re.split(r"\s{2,}|\s+\|\s+| - ", before) if part.strip()]
+            if len(parts) >= 2:
+                team_name, player_name = parts[-2], parts[-1]
+            elif len(parts) == 1:
+                team_name, player_name = None, parts[0]
+            else:
+                continue
+        if not _plausible_official_player_name(player_name):
             continue
         rows.append(
             {
@@ -182,8 +241,11 @@ def parse_report_coverage(text: str, rows: list[dict[str, Any]] | None = None, w
             seen_games.add(key)
 
     explicit_coverage = bool(re.search(r"\b(teams covered|games covered|matchups|injury report)\b", plain, flags=re.IGNORECASE))
-    parser_confidence = 0.8 if rows else 0.35 if teams else 0.0
-    if unique_games:
+    parser_confidence = 0.8 if rows else 0.0
+    if not rows:
+        coverage_confidence = 0.0
+        warnings.append("Official report coverage is not trusted because no validated player status rows were found.")
+    elif unique_games:
         coverage_confidence = 0.9
     elif explicit_coverage and teams:
         coverage_confidence = 0.8
@@ -454,8 +516,10 @@ async def refresh_injuries() -> dict[str, Any]:
             "warnings": [f"Injury report fetch failed: {exc}"],
         }
 
-    rows, parse_warnings = parse_official_report(raw)
+    parsed_rows, parse_warnings = parse_official_report(raw)
+    rows, validation_warnings = _validate_official_rows(parsed_rows)
     warnings.extend(parse_warnings)
+    warnings.extend(validation_warnings)
     coverage = parse_report_coverage(raw, rows, warnings)
     warnings = coverage["warnings"]
     report_id = _insert_report(
@@ -465,6 +529,7 @@ async def refresh_injuries() -> dict[str, Any]:
             "url": url,
             "status_code": status_code,
             "parsed_rows": len(rows),
+            "raw_parsed_rows": len(parsed_rows),
             "warnings": warnings,
             **coverage,
         },
@@ -609,8 +674,20 @@ def _report_summary(report: dict[str, Any] | None) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         payload = {}
     parsed_count = payload.get("parsed_rows")
+    if report.get("source") == "wnba_official" and raw_text:
+        reparsed, reparse_warnings = parse_official_report(raw_text)
+        validated, validation_warnings = _validate_official_rows(reparsed)
+        validation_warnings = [*reparse_warnings, *validation_warnings]
+        if validation_warnings or len(validated) != int(parsed_count or 0):
+            parsed_count = len(validated)
+            payload["warnings"] = list(dict.fromkeys([*(payload.get("warnings") or []), *validation_warnings]))
+            if not validated:
+                payload["parser_confidence"] = 0.0
+                payload["coverage_confidence"] = 0.0
+                payload["teams_covered"] = []
+                payload["games_covered"] = []
     warning_count = len(payload.get("warnings") or []) if isinstance(payload.get("warnings"), list) else 0
-    parser_status = "parsed" if parsed_count else "warning" if payload.get("error") or raw_text else "missing"
+    parser_status = "parsed" if parsed_count else "unsafe_shape" if raw_text else "warning" if payload.get("error") else "missing"
     coverage = {
         "report_date": payload.get("report_date") or report.get("report_date"),
         "fetched_at": report.get("fetched_at"),
@@ -651,13 +728,26 @@ def injuries_status() -> dict[str, Any]:
                 """
                 SELECT status, freshness_status, COUNT(*) AS count
                 FROM player_status_snapshots
+                WHERE NOT (
+                  source = 'wnba_official'
+                  AND COALESCE(lower(trim(source_player_name)), '') IN ('user logged', 'log in', 'sign in', 'sign up', 'account menu')
+                )
                 GROUP BY status, freshness_status
                 ORDER BY count DESC
                 """
             ).fetchall()
         )
         covered = row_to_dict(
-            conn.execute("SELECT COUNT(DISTINCT player_id) AS players_covered FROM player_status_snapshots").fetchone()
+            conn.execute(
+                """
+                SELECT COUNT(DISTINCT player_id) AS players_covered
+                FROM player_status_snapshots
+                WHERE NOT (
+                  source = 'wnba_official'
+                  AND COALESCE(lower(trim(source_player_name)), '') IN ('user logged', 'log in', 'sign in', 'sign up', 'account menu')
+                )
+                """
+            ).fetchone()
         )
         manual = row_to_dict(
             conn.execute("SELECT COUNT(*) AS manual_statuses FROM player_status_snapshots WHERE source = 'manual'").fetchone()
@@ -668,6 +758,10 @@ def injuries_status() -> dict[str, Any]:
                 WITH latest AS (
                   SELECT MAX(id) AS id
                   FROM player_status_snapshots
+                  WHERE NOT (
+                    source = 'wnba_official'
+                    AND COALESCE(lower(trim(source_player_name)), '') IN ('user logged', 'log in', 'sign in', 'sign up', 'account menu')
+                  )
                   GROUP BY player_id
                 )
                 SELECT pss.*, p.name AS player_name, t.name AS normalized_team_name

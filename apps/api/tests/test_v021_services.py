@@ -154,9 +154,16 @@ def test_grouped_dashboard_preserves_offers_and_legacy_dashboard(temp_db: Path) 
 
     assert {prop["id"] for prop in raw["props"]} == {first, second}
     assert grouped["latest_odds_sync_run_id"] == sync_id
+    assert grouped["board_freshness"]["sync_run_id"] == sync_id
+    assert grouped["board_freshness"]["offer_count"] == 2
+    assert grouped["board_freshness"]["player_markets"] == ["player_points"]
+    assert grouped["board_window"]["start_date"] == "2026-06-01"
     assert grouped["summary"]["offers"] == 2
     assert grouped["summary"]["markets"] == 1
     assert grouped["summary"]["player_history_v1"] == 1
+    assert grouped["summary"]["policy_default_availability_players"] == 1
+    assert grouped["summary"]["policy_default_availability_markets"] == 1
+    assert any(alert["level"] == "info" and "1 player" in alert["message"] for alert in grouped["alerts"])
     assert len(grouped["markets"]) == 1
     market = grouped["markets"][0]
     assert market["group_id"] == f"{game_id}_{player_id}_player_points"

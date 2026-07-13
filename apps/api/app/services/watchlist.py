@@ -734,7 +734,20 @@ def list_watchlist_items(include_archived: bool = False) -> dict[str, Any]:
         "availability_changed": sum(1 for item in rows if (item.get("movement") or {}).get("availability_changed")),
         "graded": sum(1 for item in rows if item.get("result")),
     }
-    return {"summary": summary, "items": rows}
+    latest_offer_updated_at = max(
+        (
+            str((item.get("current_best_offer") or {}).get("source_updated_at"))
+            for item in rows
+            if (item.get("current_best_offer") or {}).get("source_updated_at")
+        ),
+        default=None,
+    )
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "latest_offer_updated_at": latest_offer_updated_at,
+        "summary": summary,
+        "items": rows,
+    }
 
 
 def watch_ready_edges(group_ids: list[str] | None = None, all_ready: bool = False) -> dict[str, Any]:

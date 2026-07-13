@@ -1109,13 +1109,16 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         for reason, count in sorted(downgrade_reasons.items(), key=lambda item: item[1], reverse=True)[:8]
     ]
     blockers = _blocker_summary(markets)
-    policy_default_markets = sum(1 for market in markets if (market.get("availability") or {}).get("freshness_status") == "policy_default")
+    policy_default_market_rows = [market for market in markets if (market.get("availability") or {}).get("freshness_status") == "policy_default"]
+    policy_default_markets = len(policy_default_market_rows)
+    policy_default_players = len({int(market["player_id"]) for market in policy_default_market_rows})
     alerts = list(board["alerts"])
-    if policy_default_markets:
+    if policy_default_players:
+        player_word = "player" if policy_default_players == 1 else "players"
         alerts.append(
             {
-                "level": "warning",
-                "message": f"{policy_default_markets} markets assume players are available because no explicit injury status is stored.",
+                "level": "info",
+                "message": f"{policy_default_players} {player_word} assumed available by policy because no explicit injury status is stored.",
             }
         )
     unmatched_players = {
@@ -1124,9 +1127,37 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         if not market["match"].get("matched")
     }
     low_confidence = sum(1 for market in markets if market["match"].get("is_low_confidence"))
+    sync = board.get("sync") or {}
+    sync_time = _parse_datetime(sync.get("finished_at") or sync.get("started_at"))
+    sync_age_minutes = int(max(0, (datetime.now(timezone.utc) - sync_time).total_seconds()) // 60) if sync_time else None
+    metadata = _metadata(sync)
+    local_dates = [matchup.get("game_date") for matchup in matchup_map.values() if matchup.get("game_date")]
+    board_window = {
+        "start_date": min(local_dates) if local_dates else None,
+        "end_date": max(local_dates) if local_dates else None,
+        "today_games": sum(1 for matchup in matchup_map.values() if matchup.get("is_today")),
+        "tomorrow_games": sum(1 for matchup in matchup_map.values() if matchup.get("is_tomorrow")),
+        "later_games": sum(1 for matchup in matchup_map.values() if not matchup.get("is_today") and not matchup.get("is_tomorrow")),
+    }
+    board_freshness = {
+        "sync_run_id": sync.get("id"),
+        "status": sync.get("status"),
+        "started_at": sync.get("started_at"),
+        "finished_at": sync.get("finished_at"),
+        "age_minutes": sync_age_minutes,
+        "market_mode": sync.get("market_mode") or metadata.get("market_mode") or sync.get("sync_type"),
+        "market_count": sync.get("market_count"),
+        "event_count": sync.get("event_count") or len(board["games"]),
+        "offer_count": len(props),
+        "requests_last": sync.get("requests_last"),
+        "requests_remaining": sync.get("requests_remaining"),
+        "player_markets": sorted({str(prop.get("prop_type")) for prop in props if prop.get("prop_type")}),
+    }
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "latest_odds_sync_run_id": board["sync"].get("id") if board.get("sync") else None,
+        "board_freshness": board_freshness,
+        "board_window": board_window,
         "games": board["games"],
         "matchups": list(matchup_map.values()),
         "markets": markets,
@@ -1149,6 +1180,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "low_confidence_matches": low_confidence,
             "manual_override_matches": sum(1 for market in markets if market["match"].get("match_method") == "manual_override"),
             "policy_default_availability_markets": policy_default_markets,
+            "policy_default_availability_players": policy_default_players,
             "ready_markets": sum(1 for market in markets if market.get("readiness", {}).get("status") == "ready"),
             "all_ready_edges": len(all_ready_edges),
             "cluster_primary_ready_edges": len(ready_edges),

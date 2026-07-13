@@ -241,6 +241,12 @@ def reconciliation_audit() -> dict[str, Any]:
             })
         failure_reasons = ["no_candidate_with_matching_teams_and_date"] if not enriched else []
         is_ambiguous = len(enriched) > 1 and (float(enriched[0]["confidence"]) - float(enriched[1]["confidence"])) < 0.05
+        start_time = _time(odds.get("commence_time"))
+        status = str(odds.get("status") or "").lower()
+        grade_eligible = bool(odds.get("prop_count")) and (
+            status in {"final", "completed", "post"}
+            or (start_time is not None and start_time <= datetime.now(timezone.utc) - timedelta(hours=4))
+        )
         row = {
             "game_id": odds["id"],
             "source_game_id": odds.get("source_event_id"),
@@ -254,6 +260,7 @@ def reconciliation_audit() -> dict[str, Any]:
             "failure_reasons": failure_reasons,
             "suggested_manual_link": len(enriched) == 1 and bool(enriched[0].get("suggested_manual_link")),
             "ambiguous": is_ambiguous,
+            "grade_eligible": grade_eligible,
             "candidates": enriched[:5],
         }
         unlinked_odds.append(row)
@@ -271,12 +278,15 @@ def reconciliation_audit() -> dict[str, Any]:
         for game in espn_games
         if int(game["id"]) not in linked_espn
     ]
+    grade_eligible_unlinked = [row for row in unlinked_odds if row.get("grade_eligible")]
     return {
         "summary": {
             "odds_games_total": len(odds_games),
             "espn_games_total": len(espn_games),
             "linked_games": len(linked),
             "unlinked_odds_games": len(unlinked_odds),
+            "grade_eligible_unlinked_odds_games": len(grade_eligible_unlinked),
+            "scheduled_unlinked_odds_games": len(unlinked_odds) - len(grade_eligible_unlinked),
             "unlinked_espn_games": len(unlinked_espn),
             "high_confidence_links": sum(1 for row in linked if float(row.get("confidence") or 0) >= 0.9),
             "medium_confidence_links": sum(1 for row in linked if 0.75 <= float(row.get("confidence") or 0) < 0.9),
@@ -287,7 +297,7 @@ def reconciliation_audit() -> dict[str, Any]:
         "unlinked_odds_games": unlinked_odds,
         "unlinked_espn_games": unlinked_espn[:250],
         "ambiguous": ambiguous,
-        "recommendations": _recommendations(unlinked_odds, ambiguous),
+        "recommendations": _recommendations(grade_eligible_unlinked, [row for row in ambiguous if row.get("grade_eligible")]),
     }
 
 

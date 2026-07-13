@@ -500,6 +500,27 @@ export type MatchupSummary = {
 export type GroupedDashboardData = {
   generated_at: string;
   latest_odds_sync_run_id: number | null;
+  board_freshness?: {
+    sync_run_id: number | null;
+    status: string | null;
+    started_at: string | null;
+    finished_at: string | null;
+    age_minutes: number | null;
+    market_mode: string | null;
+    market_count: number | null;
+    event_count: number;
+    offer_count: number;
+    requests_last: number | null;
+    requests_remaining: number | null;
+    player_markets: string[];
+  };
+  board_window?: {
+    start_date: string | null;
+    end_date: string | null;
+    today_games: number;
+    tomorrow_games: number;
+    later_games: number;
+  };
   games: Array<Record<string, unknown>>;
   matchups: MatchupSummary[];
   markets: GroupedMarket[];
@@ -522,6 +543,8 @@ export type GroupedDashboardData = {
     unmatched_players: number;
     low_confidence_matches: number;
     manual_override_matches?: number;
+    policy_default_availability_markets?: number;
+    policy_default_availability_players?: number;
     ready_markets?: number;
     all_ready_edges?: number;
     cluster_primary_ready_edges?: number;
@@ -1253,6 +1276,7 @@ export type SchedulerStatus = {
   freshness: Record<string, SchedulerRun | null>;
   storage: Record<string, unknown>;
   notifications?: NotificationsData;
+  active_notifications?: NotificationsData & { cutoff?: string; count?: number };
   warnings: string[];
 };
 
@@ -1449,6 +1473,8 @@ export type WatchlistItem = {
 };
 
 export type WatchlistData = {
+  generated_at?: string;
+  latest_offer_updated_at?: string | null;
   summary: {
     active: number;
     actionable: number;

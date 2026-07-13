@@ -16,7 +16,7 @@ from .grading_audit import grading_coverage
 from .injuries import injuries_status, refresh_injuries
 from .model_quality import model_quality_status
 from .model_quality_activation import activate_model_quality
-from .notifications import create_notification, list_notifications
+from .notifications import create_notification, list_active_notifications, list_notifications
 from .odds_api import estimate_refresh, refresh_today
 from .ops import refresh_current_board
 from .pre_game_context import build_context_packet, pre_game_context_refresh
@@ -387,6 +387,10 @@ def scheduler_status() -> dict[str, Any]:
             "next_suggested_capture": _next_capture_slot(validation),
         },
         "notifications": list_notifications(limit=10),
+        "active_notifications": list_active_notifications(
+            since=(latest_odds or {}).get("finished_at") or (latest_odds or {}).get("started_at"),
+            limit=10,
+        ),
         "freshness": freshness_indicators(),
         "storage": storage_usage(),
         "warnings": ["Background scheduling is removed. External and local jobs run only from explicit manual actions."],

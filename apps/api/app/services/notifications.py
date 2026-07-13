@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..db import connect, row_to_dict, rows_to_dicts
@@ -118,6 +119,34 @@ def list_notifications(
         "visible_count": total_visible,
         "notifications": [_row(row) for row in rows],
     }
+
+
+def list_active_notifications(*, since: str | None = None, max_age_hours: int = 24, limit: int = 20) -> dict[str, Any]:
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, int(max_age_hours)))
+    if since:
+        try:
+            parsed = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            cutoff = max(cutoff, parsed.astimezone(timezone.utc))
+        except ValueError:
+            pass
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT *
+                FROM notifications
+                WHERE dismissed_at IS NULL
+                  AND level IN ('warning', 'error')
+                  AND datetime(created_at) >= datetime(?)
+                ORDER BY datetime(created_at) DESC, id DESC
+                LIMIT ?
+                """,
+                (cutoff.isoformat(), max(1, min(int(limit), 100))),
+            ).fetchall()
+        )
+    return {"cutoff": cutoff.isoformat(), "count": len(rows), "notifications": [_row(row) for row in rows]}
 
 
 def mark_notification_read(notification_id: int) -> dict[str, Any] | None:

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.db import connect, init_db
 from app.main import app
-from app.services.notifications import create_notification, dismiss_all, dismiss_notification, list_notifications, mark_all_read, mark_notification_read
+from app.services.notifications import create_notification, dismiss_all, dismiss_notification, list_active_notifications, list_notifications, mark_all_read, mark_notification_read
 from app.services.scheduler import (
     _acquire_lock,
     _release_lock,
@@ -218,6 +218,19 @@ def test_notifications_crud_and_dedupe(temp_db: Path) -> None:
     assert mark_all_read()["updated"] == 0
     assert dismiss_notification(first["id"])["dismissed"] is True
     assert dismiss_all()["updated"] == 0
+
+
+def test_active_notifications_exclude_history_before_latest_board(temp_db: Path) -> None:
+    old = create_notification(level="warning", category="injury", title="Old warning", message="Superseded")
+    with connect() as conn:
+        conn.execute("UPDATE notifications SET created_at = '2026-01-01T00:00:00+00:00' WHERE id = ?", (old["id"],))
+        conn.execute(
+            "INSERT INTO source_sync_runs(source, sync_type, status, started_at, finished_at) VALUES ('the_odds_api', 'core', 'success', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+    current = create_notification(level="warning", category="readiness", title="Current warning", message="Review")
+    active = list_active_notifications(since="2026-07-01T00:00:00+00:00")
+    assert [row["id"] for row in active["notifications"]] == [current["id"]]
+    assert scheduler_status()["active_notifications"]["count"] == 1
 
 
 def test_retention_plan_is_report_only(temp_db: Path) -> None:

@@ -19,6 +19,7 @@ def _counts() -> dict[str, Any]:
     return {
         "linked_games": status["reconciliation"].get("linked_games", 0),
         "unlinked_odds_games": status["reconciliation"].get("unlinked_odds_games", 0),
+        "grade_eligible_unlinked_odds_games": status["reconciliation"].get("grade_eligible_unlinked_odds_games", 0),
         "closing_snapshots": closing_rows,
         "closing_available": status["closing_lines"].get("available") or 0,
         "graded_results": graded_rows,
@@ -81,7 +82,7 @@ async def activate_model_quality(
     clv = clv_readiness()
     perf = performance()
     next_actions: list[str] = []
-    if after["unlinked_odds_games"]:
+    if after["grade_eligible_unlinked_odds_games"]:
         next_actions.append("Review reconciliation candidates and manually link prop-bearing games.")
     if after["closing_available"] == 0:
         next_actions.append("Compute closing proxies after storing snapshots before game start.")

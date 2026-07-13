@@ -190,10 +190,36 @@ def test_clv_readiness_explains_missing_and_overlap(temp_db: Path) -> None:
     assert before["missing_reasons"][0]["reason"] == "closing_proxies_not_computed"
 
     compute_closing_lines()
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO closing_line_snapshots(
+              group_key, game_id, player_id, prop_type, bookmaker, closing_prop_snapshot_id,
+              closing_line_value, selection_method
+            ) VALUES (?, ?, ?, 'player_points', 'Book B', ?, 10.5, 'latest_before_start')
+            """,
+            (f"{game_id}:{player_id}:player_points:Book B", game_id, player_id, prop_id),
+        )
     after = clv_readiness()
-    assert after["summary"]["closing_snapshots"] == 1
+    assert after["summary"]["closing_snapshots"] == 2
     assert after["summary"]["graded_with_closing"] == 1
     assert after["summary"]["overlap_rate"] == pytest.approx(1.0)
+
+
+def test_future_unlinked_games_are_not_grade_eligible_reconciliation_work(temp_db: Path) -> None:
+    future_game = _game(
+        "the_odds_api",
+        "future-game",
+        start="2099-07-15T22:00:00Z",
+        game_date="2099-07-15",
+    )
+    player_id = ensure_player("the_odds_api", "future-player", "Future Player")
+    _prop(future_game, player_id)
+    audit = reconciliation_audit()
+    assert audit["summary"]["unlinked_odds_games"] == 1
+    assert audit["summary"]["grade_eligible_unlinked_odds_games"] == 0
+    assert audit["summary"]["scheduled_unlinked_odds_games"] == 1
+    assert audit["recommendations"] == []
 
 
 def test_model_quality_activation_runs_without_live_refresh(temp_db: Path) -> None:

@@ -1057,7 +1057,7 @@ def model_quality_status() -> dict[str, Any]:
     probability = probability_coverage()
     clv = clv_readiness()
     next_action = "Need more graded results before trusting calibration."
-    if reconcile["summary"]["unlinked_odds_games"]:
+    if reconcile["summary"].get("grade_eligible_unlinked_odds_games"):
         next_action = "Run game reconciliation or manually link prop-bearing games."
     elif closing["summary"]["available"] == 0:
         next_action = "Compute closing-line proxies."
@@ -1118,7 +1118,7 @@ def clv_readiness() -> dict[str, Any]:
             SELECT
               (SELECT COUNT(*) FROM closing_line_snapshots WHERE closing_prop_snapshot_id IS NOT NULL) AS closing_snapshots,
               (SELECT COUNT(*) FROM graded_results) AS graded_results,
-              (SELECT COUNT(*)
+              (SELECT COUNT(DISTINCT gr.id)
                  FROM graded_results gr
                  JOIN outcomes o ON o.id = gr.outcome_id
                  JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
@@ -1129,7 +1129,7 @@ def clv_readiness() -> dict[str, Any]:
                   AND cls.closing_prop_snapshot_id IS NOT NULL
               ) AS graded_with_closing,
               (SELECT COUNT(*) FROM watchlist_items WHERE status = 'active') AS watchlist_items,
-              (SELECT COUNT(*)
+              (SELECT COUNT(DISTINCT wi.id)
                  FROM watchlist_items wi
                  JOIN closing_line_snapshots cls
                    ON cls.game_id = wi.game_id

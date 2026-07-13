@@ -81,6 +81,15 @@ input {
   @apply flex flex-wrap items-center gap-2;
 }
 
+.refresh-mode-select {
+  @apply h-11 min-w-48 rounded-md border border-white/15 bg-[#0d1118] px-3 text-sm font-bold text-white outline-none transition focus:border-command-mint/70;
+  color-scheme: dark;
+}
+
+.refresh-mode-select option {
+  @apply bg-[#0d1118] text-white;
+}
+
 .table-actions .ghost-button {
   @apply h-9 px-3;
 }
@@ -487,6 +496,9 @@ input {
 }
 
 @media (max-width: 640px) {
+  .refresh-mode-select {
+    @apply w-full;
+  }
   .market-focus {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -675,6 +687,10 @@ tbody tr {
 
 .alert-warning {
   @apply border-command-amber/30 bg-command-amber/10 text-command-amber;
+}
+
+.alert-info {
+  @apply border-command-cyan/25 bg-command-cyan/[0.07] text-command-cyan;
 }
 
 .alert-danger {
