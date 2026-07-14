@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
 from statistics import mean
 from typing import Any
 
+from ..config import get_settings
 from ..db import connect, rows_to_dicts
 from .clv import clv_block
 from .closing_lines import closing_lines_summary
@@ -107,6 +109,39 @@ def _avg(values: list[float]) -> float | None:
     return round(mean(values), 4) if values else None
 
 
+def _closing_revision() -> tuple[str, int, int, str]:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id),0), COALESCE(MAX(updated_at),'') FROM closing_line_snapshots"
+        ).fetchone()
+    return str(get_settings().db_path), int(row[0]), int(row[1]), str(row[2])
+
+
+@lru_cache(maxsize=20_000)
+def _cached_clv_block(
+    revision: tuple[str, int, int, str],
+    game_id: int | None,
+    player_id: int | None,
+    prop_type: str | None,
+    side: str | None,
+    watched_line: float | None,
+    watched_bookmaker: str | None,
+    watched_over_price: int | None,
+    watched_under_price: int | None,
+) -> dict[str, Any]:
+    del revision
+    return clv_block(
+        game_id=game_id,
+        player_id=player_id,
+        prop_type=prop_type,
+        side=side,
+        watched_line=watched_line,
+        watched_bookmaker=watched_bookmaker,
+        watched_over_price=watched_over_price,
+        watched_under_price=watched_under_price,
+    )
+
+
 def _role_key(value: Any) -> str:
     if isinstance(value, dict):
         return str(value.get("role") or value.get("label") or "unknown")
@@ -116,16 +151,18 @@ def _role_key(value: Any) -> str:
 def _metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[str, Any]:
     probs = [float(v) for row in rows if (v := _probability(row)) is not None]
     hits = [float(row["hit"]) for row in rows if row.get("hit") is not None]
+    revision = _closing_revision()
     clvs = [
-        clv_block(
-            game_id=row.get("game_id"),
-            player_id=row.get("player_id"),
-            prop_type=row.get("prop_type"),
-            side=row.get("side"),
-            watched_line=row.get("line_value"),
-            watched_bookmaker=row.get("bookmaker"),
-            watched_over_price=row.get("over_price"),
-            watched_under_price=row.get("under_price"),
+        _cached_clv_block(
+            revision,
+            int(row["game_id"]) if row.get("game_id") is not None else None,
+            int(row["player_id"]) if row.get("player_id") is not None else None,
+            str(row["prop_type"]) if row.get("prop_type") is not None else None,
+            str(row["side"]) if row.get("side") is not None else None,
+            float(row["line_value"]) if row.get("line_value") is not None else None,
+            str(row["bookmaker"]) if row.get("bookmaker") is not None else None,
+            int(row["over_price"]) if row.get("over_price") is not None else None,
+            int(row["under_price"]) if row.get("under_price") is not None else None,
         )
         for row in rows
     ]
@@ -888,16 +925,18 @@ def _conviction_rows() -> list[dict[str, Any]]:
 def _conviction_metric(rows: list[dict[str, Any]], min_count: int = 10) -> dict[str, Any]:
     graded = [row for row in rows if row.get("hit") is not None]
     hits = [float(row["hit"]) for row in graded]
+    revision = _closing_revision()
     clvs = [
-        clv_block(
-            game_id=row.get("game_id"),
-            player_id=row.get("player_id"),
-            prop_type=row.get("prop_type"),
-            side=row.get("model_side"),
-            watched_line=row.get("line_value"),
-            watched_bookmaker=row.get("bookmaker"),
-            watched_over_price=row.get("over_price"),
-            watched_under_price=row.get("under_price"),
+        _cached_clv_block(
+            revision,
+            int(row["game_id"]) if row.get("game_id") is not None else None,
+            int(row["player_id"]) if row.get("player_id") is not None else None,
+            str(row["prop_type"]) if row.get("prop_type") is not None else None,
+            str(row["model_side"]) if row.get("model_side") is not None else None,
+            float(row["line_value"]) if row.get("line_value") is not None else None,
+            str(row["bookmaker"]) if row.get("bookmaker") is not None else None,
+            int(row["over_price"]) if row.get("over_price") is not None else None,
+            int(row["under_price"]) if row.get("under_price") is not None else None,
         )
         for row in rows
     ]

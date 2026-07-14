@@ -625,6 +625,7 @@ export type EvidencePacket = {
   projection_diagnostics?: Record<string, unknown> | null;
   probability_model?: Record<string, unknown> | null;
   shadow_projection_v3_2?: V32ShadowProjection | null;
+  shadow_projection_v3_3?: V33ShadowProjection | null;
   shadow_projection_v4?: V4ShadowProjection | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
@@ -899,6 +900,34 @@ export type V32Validation = {
   warnings: string[];
 };
 
+export type V33ShadowProjection = V32ShadowProjection & {
+  game_environment?: Record<string, unknown>;
+};
+
+export type V33Validation = {
+  model_version: string;
+  status: string;
+  paired_offer_count: number;
+  cluster_primary_count: number;
+  prospective_t60_count: number;
+  prospective_t60_game_date_count: number;
+  prospective: Record<string, unknown>;
+  retrospective_observational: Record<string, unknown>;
+  by_market_family: Array<Record<string, unknown>>;
+  probability_sources: Array<Record<string, unknown>>;
+  environment_segments: Array<Record<string, unknown>>;
+  activation_gates: Record<string, boolean>;
+  activation_eligible: boolean;
+  warnings: string[];
+};
+
+export type GameEnvironmentReliability = {
+  summary: Record<string, number>;
+  segments: Array<Record<string, unknown>>;
+  games: Array<Record<string, unknown>>;
+  warnings: string[];
+};
+
 export type SlateReview = {
   game_date: string;
   selected_offer_count: number;
@@ -906,7 +935,14 @@ export type SlateReview = {
   correlated_offers_excluded: number;
   active_v3: Record<string, number | null>;
   shadow_v3_2: Record<string, number | null>;
+  shadow_v3_3?: Record<string, number | null>;
   shadow_coverage?: {
+    eligible_count: number;
+    available_count: number;
+    missing_count: number;
+    rate: number;
+  };
+  shadow_v3_3_coverage?: {
     eligible_count: number;
     available_count: number;
     missing_count: number;

@@ -133,7 +133,10 @@ def test_side_aware_clv_more_and_less(temp_db: Path) -> None:
     assert less["beat_closing_line"] is True
 
 
-def test_grading_coverage_calibration_and_performance(temp_db: Path) -> None:
+def test_grading_coverage_calibration_and_performance(
+    temp_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     player_id = ensure_player("the_odds_api", "p1", "Graded Player")
     odds_game = _game("the_odds_api", "odds-1", status="final")
     espn_game = _game("espn", "espn-1", status="final")
@@ -163,7 +166,16 @@ def test_grading_coverage_calibration_and_performance(temp_db: Path) -> None:
     assert coverage["summary"]["graded"] == 1
     assert coverage["summary"]["coverage_rate"] == pytest.approx(1.0)
 
+    calls = 0
+
+    def counted_clv(**_kwargs):
+        nonlocal calls
+        calls += 1
+        return {"available": False, "missing_reason": "test"}
+
+    monkeypatch.setattr("app.services.model_quality.clv_block", counted_clv)
     calibration_data = calibration({"min_count": 1})
     performance_data = performance({"min_count": 1})
     assert calibration_data["summary"]["graded_count"] == 1
     assert performance_data["by_recommendation"][0]["hit_rate"] == pytest.approx(1.0)
+    assert calls == 1

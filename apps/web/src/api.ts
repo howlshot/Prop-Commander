@@ -31,6 +31,8 @@ import type {
   V4Comparison,
   V4Validation,
   V32Validation,
+  V33Validation,
+  GameEnvironmentReliability,
   SlateReview,
   OddsRefreshEstimate,
   OddsRefreshPayload,
@@ -139,9 +141,13 @@ export const api = {
   modelQualityModelComparison: () => request<ModelComparison>("/model-quality/model-comparison"),
   modelQualityV4Validation: () => request<V4Validation>("/model-quality/v4-validation"),
   modelQualityV32Validation: () => request<V32Validation>("/model-quality/v3-2-validation"),
+  modelQualityV33Validation: () => request<V33Validation>("/model-quality/v3-3-validation"),
+  modelQualityGameEnvironmentReliability: () => request<GameEnvironmentReliability>("/model-quality/game-environment-reliability"),
   modelQualitySlateReview: (gameDate: string) => request<SlateReview>(`/model-quality/slate-review?game_date=${encodeURIComponent(gameDate)}`),
   rebuildV32: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v3-2/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
+  rebuildV33: (dryRun = true) =>
+    request<Record<string, unknown>>("/model-training/v3-3/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   modelQualityV3V4Comparison: () => request<V4Comparison>("/model-quality/v3-v4-comparison"),
   rebuildV4: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),

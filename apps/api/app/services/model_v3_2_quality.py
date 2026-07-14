@@ -17,9 +17,9 @@ SHADOW_VERSION = "player_history_v3_2"
 ACTIVE_VERSION = "player_history_v3"
 
 
-def _evaluation_rows(game_date: str | None = None) -> list[dict[str, Any]]:
+def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_VERSION) -> list[dict[str, Any]]:
     date_clause = "AND COALESCE(eg.game_date,g.game_date,SUBSTR(g.commence_time,1,10))=?" if game_date else ""
-    params: list[Any] = [SHADOW_VERSION, ACTIVE_VERSION]
+    params: list[Any] = [shadow_version, ACTIVE_VERSION]
     if game_date:
         params.append(game_date)
     with connect() as conn:
@@ -44,8 +44,9 @@ def _evaluation_rows(game_date: str | None = None) -> list[dict[str, Any]]:
                     pps.bookmaker, pps.line_value, pps.over_price, pps.under_price,
                     p.name AS player_name, g.home_team, g.away_team, g.commence_time,
                     COALESCE(eg.game_date,g.game_date,SUBSTR(g.commence_time,1,10)) AS game_date,
-                    gsl.espn_game_id, o.actual_value, o.result,
+                    gsl.espn_game_id, eg.home_score, eg.away_score, o.actual_value, o.result,
                     ap.id AS active_projection_id, ap.projected_mean AS active_mean,
+                    ap.evidence_json AS active_evidence_json,
                     ap.projected_minutes AS active_minutes, ap.probability_more AS active_more,
                     ap.probability_less AS active_less, ar.label AS active_label,
                     ar.side AS active_side, ap.confidence AS active_confidence,
@@ -91,6 +92,10 @@ def _evaluation_rows(game_date: str | None = None) -> list[dict[str, Any]]:
             row["shadow_evidence"] = json.loads(str(row.get("shadow_evidence_json") or "{}"))
         except json.JSONDecodeError:
             row["shadow_evidence"] = {}
+        try:
+            row["active_evidence"] = json.loads(str(row.get("active_evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            row["active_evidence"] = {}
     return rows
 
 
@@ -98,8 +103,8 @@ def _has_projection(row: dict[str, Any], prefix: str) -> bool:
     return row.get(f"{prefix}_mean") is not None
 
 
-def _paired_rows(game_date: str | None = None) -> list[dict[str, Any]]:
-    return [row for row in _evaluation_rows(game_date) if _has_projection(row, "shadow")]
+def _paired_rows(game_date: str | None = None, shadow_version: str = SHADOW_VERSION) -> list[dict[str, Any]]:
+    return [row for row in _evaluation_rows(game_date, shadow_version) if _has_projection(row, "shadow")]
 
 
 def _selected_probability(row: dict[str, Any], prefix: str) -> tuple[str, float]:
@@ -285,6 +290,86 @@ def _bucket(value: float, bounds: list[tuple[str, float]]) -> str:
     return bounds[-1][0]
 
 
+def _environment_shock(row: dict[str, Any]) -> dict[str, Any]:
+    context = (row.get("active_evidence") or {}).get("game_context") or {}
+    home_score = row.get("home_score")
+    away_score = row.get("away_score")
+    market_total = context.get("total")
+    spread = context.get("spread")
+    if home_score is None or away_score is None:
+        return {
+            "classification": "unknown",
+            "shock_drivers": [],
+            "actual_total": None,
+            "total_error": None,
+            "margin_error": None,
+        }
+    actual_total = float(home_score) + float(away_score)
+    total_error = actual_total - float(market_total) if market_total is not None else None
+    actual_home_margin = float(home_score) - float(away_score)
+    expected_home_margin = -float(spread) if spread is not None else None
+    margin_error = actual_home_margin - expected_home_margin if expected_home_margin is not None else None
+    total_magnitude = abs(total_error) if total_error is not None else None
+    margin_magnitude = abs(margin_error) if margin_error is not None else None
+    if total_magnitude is None and margin_magnitude is None:
+        classification = "unknown"
+    elif (total_magnitude is not None and total_magnitude >= 24) or (margin_magnitude is not None and margin_magnitude >= 16):
+        classification = "extreme"
+    elif (total_magnitude is not None and total_magnitude >= 12) or (margin_magnitude is not None and margin_magnitude >= 8):
+        classification = "elevated"
+    else:
+        classification = "normal"
+    shock_drivers = []
+    if total_magnitude is not None and total_magnitude >= 12:
+        shock_drivers.append("total")
+    if margin_magnitude is not None and margin_magnitude >= 8:
+        shock_drivers.append("margin")
+    return {
+        "classification": classification,
+        "shock_drivers": shock_drivers,
+        "actual_total": actual_total,
+        "market_total": market_total,
+        "total_error": round(total_error, 3) if total_error is not None else None,
+        "actual_home_margin": actual_home_margin,
+        "expected_home_margin": expected_home_margin,
+        "margin_error": round(margin_error, 3) if margin_error is not None else None,
+    }
+
+
+def _game_review_rows(
+    rows: list[dict[str, Any]],
+    v3_3_map: dict[int, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        grouped[int(row["game_id"])].append(row)
+    games = []
+    for game_id, selected in sorted(grouped.items()):
+        first = selected[0]
+        v3_2_rows = [row for row in selected if _has_projection(row, "shadow")]
+        v3_3_rows = [
+            (v3_3_map or {})[int(row["prop_snapshot_id"])]
+            for row in selected
+            if int(row["prop_snapshot_id"]) in (v3_3_map or {})
+        ]
+        active_misses = sum(_row_metrics(row, "active")["hit"] == 0 for row in selected)
+        games.append(
+            {
+                "game_id": game_id,
+                "game_date": first.get("game_date"),
+                "matchup": f"{first.get('away_team')} @ {first.get('home_team')}",
+                **_environment_shock(first),
+                "cluster_primary_count": len(selected),
+                "correlated_miss_count": active_misses,
+                "correlated_miss_rate": round(active_misses / len(selected), 6) if selected else None,
+                "active_v3": _metric(selected, "active"),
+                "shadow_v3_2": _metric(v3_2_rows, "shadow"),
+                "shadow_v3_3": _metric(v3_3_rows, "shadow"),
+            }
+        )
+    return games
+
+
 def slate_review(game_date: str) -> dict[str, Any]:
     try:
         datetime.strptime(game_date, "%Y-%m-%d")
@@ -294,10 +379,18 @@ def slate_review(game_date: str) -> dict[str, Any]:
     rows = _cluster_primary(offer_rows)
     paired_offer_rows = [row for row in offer_rows if _has_projection(row, "shadow")]
     paired_rows = [row for row in rows if _has_projection(row, "shadow")]
+    v3_3_offer_map = {
+        int(row["prop_snapshot_id"]): row
+        for row in _evaluation_rows(game_date, "player_history_v3_3")
+        if _has_projection(row, "shadow")
+    }
+    v3_3_offer_rows = [v3_3_offer_map[int(row["prop_snapshot_id"])] for row in offer_rows if int(row["prop_snapshot_id"]) in v3_3_offer_map]
+    v3_3_rows = [v3_3_offer_map[int(row["prop_snapshot_id"])] for row in rows if int(row["prop_snapshot_id"]) in v3_3_offer_map]
     enriched = []
     for row in rows:
         active = _row_metrics(row, "active")
         shadow = _row_metrics(row, "shadow") if _has_projection(row, "shadow") else None
+        v3_3_row = v3_3_offer_map.get(int(row["prop_snapshot_id"]))
         miss_kind = None
         if active["hit"] == 0:
             miss_kind = "rate_driven"
@@ -327,6 +420,7 @@ def slate_review(game_date: str) -> dict[str, Any]:
             "actual": row["actual_value"],
             "active_v3": active,
             "shadow_v3_2": shadow,
+            "shadow_v3_3": _row_metrics(v3_3_row, "shadow") if v3_3_row else None,
             "model_market_edge": round(edge, 6) if edge is not None else None,
             "miss_attribution": miss_kind,
         })
@@ -341,18 +435,30 @@ def slate_review(game_date: str) -> dict[str, Any]:
         "selected_offer_count": len(offer_rows),
         "cluster_primary_count": len(rows),
         "correlated_offers_excluded": max(0, len(offer_rows) - len(rows)),
-        "selected_offers": {"active_v3": _metric(offer_rows, "active"), "shadow_v3_2": _metric(paired_offer_rows, "shadow")},
+        "selected_offers": {
+            "active_v3": _metric(offer_rows, "active"),
+            "shadow_v3_2": _metric(paired_offer_rows, "shadow"),
+            "shadow_v3_3": _metric(v3_3_offer_rows, "shadow"),
+        },
         "active_v3": _metric(rows, "active"),
         "shadow_v3_2": _metric(paired_rows, "shadow"),
+        "shadow_v3_3": _metric(v3_3_rows, "shadow"),
         "shadow_coverage": {
             "eligible_count": len(rows),
             "available_count": len(paired_rows),
             "missing_count": len(rows) - len(paired_rows),
             "rate": round(len(paired_rows) / len(rows), 6) if rows else 0.0,
         },
+        "shadow_v3_3_coverage": {
+            "eligible_count": len(rows),
+            "available_count": len(v3_3_rows),
+            "missing_count": len(rows) - len(v3_3_rows),
+            "rate": round(len(v3_3_rows) / len(rows), 6) if rows else 0.0,
+        },
         "by_market_family": [
             {"market_family": family, "active_v3": _metric([row for row in rows if row["market_family"] == family], "active"),
-             "shadow_v3_2": _metric([row for row in paired_rows if row["market_family"] == family], "shadow")}
+             "shadow_v3_2": _metric([row for row in paired_rows if row["market_family"] == family], "shadow"),
+             "shadow_v3_3": _metric([row for row in v3_3_rows if row["market_family"] == family], "shadow")}
             for family in sorted({str(row["market_family"]) for row in rows})
         ],
         "probability_buckets": [{"bucket": key, **_metric(value, "active")} for key, value in probability_buckets.items()],
@@ -361,9 +467,11 @@ def slate_review(game_date: str) -> dict[str, Any]:
             "minutes_driven": sum(item["miss_attribution"] == "minutes_driven" for item in enriched),
             "rate_driven": sum(item["miss_attribution"] == "rate_driven" for item in enriched),
         },
+        "games": _game_review_rows(rows, v3_3_offer_map),
         "examples": sorted(enriched, key=lambda item: abs(float(item["active_v3"]["error"])), reverse=True)[:20],
         "warnings": (
             ["One offer per game/player/market and one cluster-primary market are reported to limit sportsbook and correlation inflation."]
             + ([f"{len(rows) - len(paired_rows)} active v3 row(s) do not have a v3.2 shadow; active metrics remain available."] if len(paired_rows) < len(rows) else [])
+            + ([f"{len(rows) - len(v3_3_rows)} active v3 row(s) do not have a v3.3 shadow; active metrics remain available."] if len(v3_3_rows) < len(rows) else [])
         ) if offer_rows else ["No graded active v3 rows are available for this date."],
     }

@@ -319,4 +319,7 @@ def test_slate_review_reports_active_v3_without_shadow_rows(temp_db: Path) -> No
     assert review["active_v3"]["count"] == 1
     assert review["shadow_v3_2"]["count"] == 0
     assert review["shadow_coverage"] == {"eligible_count": 1, "available_count": 0, "missing_count": 1, "rate": 0.0}
+    assert review["shadow_v3_3_coverage"] == {"eligible_count": 1, "available_count": 0, "missing_count": 1, "rate": 0.0}
+    assert review["games"][0]["cluster_primary_count"] == 1
+    assert review["games"][0]["shadow_v3_3"]["count"] == 0
     assert review["examples"][0]["shadow_v3_2"] is None

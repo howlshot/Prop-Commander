@@ -50,6 +50,7 @@ from ..services.context_adjustment_profiles import context_adjustment_status, re
 from ..services.projection_v4 import project_v4_shadow, rebuild_v4, store_v4_shadow
 from ..services.projection_v3_1 import rebuild_v3_1_shadows
 from ..services.projection_v3_2 import rebuild_v3_2_shadows
+from ..services.projection_v3_3 import rebuild_v3_3_shadows
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -65,6 +66,7 @@ from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
 from ..services.model_v4_quality import activate_v4, v3_v4_comparison, v4_validation
 from ..services.model_v3_2_quality import slate_review, v3_2_validation
+from ..services.model_v3_3_quality import game_environment_reliability, v3_3_validation
 from ..services.probability_calibration import (
     model_comparison,
     probability_calibration_status,
@@ -1358,6 +1360,21 @@ async def post_model_training_v3_2_rebuild(payload: ModelV31RebuildIn | None = N
 @router.get("/model-quality/v3-2-validation")
 async def get_model_quality_v3_2_validation() -> dict[str, Any]:
     return v3_2_validation()
+
+
+@router.post("/model-training/v3-3/rebuild")
+async def post_model_training_v3_3_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v3_3_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
+
+
+@router.get("/model-quality/v3-3-validation")
+async def get_model_quality_v3_3_validation() -> dict[str, Any]:
+    return v3_3_validation()
+
+
+@router.get("/model-quality/game-environment-reliability")
+async def get_model_quality_game_environment_reliability() -> dict[str, Any]:
+    return game_environment_reliability()
 
 
 @router.get("/model-quality/slate-review")
