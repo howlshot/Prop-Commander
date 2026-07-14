@@ -173,7 +173,8 @@ def test_t60_plan_reports_open_window_without_writes(temp_db: Path) -> None:
         before = conn.execute("SELECT COUNT(*) FROM model_evaluation_samples").fetchone()[0]
     plan = t60_capture_plan(selected_game_ids=[game_id], now=now)
     assert plan["eligible_game_ids"] == [game_id]
-    assert plan["estimated_credits"] == 4
+    assert plan["estimated_credits"] == 6
+    assert plan["game_markets"] == ["spreads", "totals"]
     assert plan["games"][0]["status"] == "window_open"
     with connect() as conn:
         assert conn.execute("SELECT COUNT(*) FROM model_evaluation_samples").fetchone()[0] == before
@@ -190,8 +191,32 @@ def test_operator_t60_capture_requires_confirmation(temp_db: Path) -> None:
     assert "confirm_spend_quota" in response.json()["summary"]["reason"]
 
 
-def test_operator_live_t60_capture_uses_core_props_only(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_operator_live_t60_capture_uses_core_with_game_context(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     player_id = ensure_player("the_odds_api", "v094-live-player", "Live T60 Player")
+    game_id = _current_board_game(player_id, datetime.now(timezone.utc) + timedelta(minutes=60))
+    calls: list[tuple[int, dict]] = []
+
+    async def fake_refresh(selected_game_id: int, options: dict) -> dict:
+        calls.append((selected_game_id, options))
+        return {"status": "success", "actual_credits": 6}
+
+    monkeypatch.setattr("app.services.operator.refresh_game", fake_refresh)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/operator/run-step",
+            json={
+                "step": "capture_t60_core",
+                "dry_run": False,
+                "confirm_spend_quota": True,
+                "selected_game_ids": [game_id],
+            },
+        )
+    assert response.status_code == 200
+    assert calls == [(game_id, {"market_mode": "core", "include_h2h": False, "dry_run": False, "confirm_spend_quota": True})]
+
+
+def test_operator_t60_capture_can_preserve_props_only_mode(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    player_id = ensure_player("the_odds_api", "v095-props-only-player", "Props Only Player")
     game_id = _current_board_game(player_id, datetime.now(timezone.utc) + timedelta(minutes=60))
     calls: list[tuple[int, dict]] = []
 
@@ -207,6 +232,7 @@ def test_operator_live_t60_capture_uses_core_props_only(temp_db: Path, monkeypat
                 "step": "capture_t60_core",
                 "dry_run": False,
                 "confirm_spend_quota": True,
+                "include_game_context": False,
                 "selected_game_ids": [game_id],
             },
         )
@@ -253,3 +279,44 @@ def test_v3_2_quality_endpoints_are_safe_when_sample_is_empty(temp_db: Path) -> 
     with TestClient(app) as client:
         assert client.get("/api/model-quality/v3-2-validation").status_code == 200
         assert client.get("/api/model-quality/slate-review?game_date=bad").status_code == 422
+
+
+def test_slate_review_reports_active_v3_without_shadow_rows(temp_db: Path) -> None:
+    player_id = ensure_player("the_odds_api", "v095-active-only", "Active Only Player")
+    with connect() as conn:
+        game = conn.execute(
+            """
+            INSERT INTO games(source,source_event_id,sport,commence_time,home_team,away_team,status)
+            VALUES ('the_odds_api','v095-active-only-game','WNBA','2026-07-13T20:00:00Z','Home','Away','final')
+            """
+        )
+        prop = conn.execute(
+            """
+            INSERT INTO player_prop_snapshots(
+              source,bookmaker,game_id,player_id,prop_type,line_value,market_key,ingested_at,over_price,under_price
+            ) VALUES ('the_odds_api','Book',?,?,'player_points',15.5,'player_points','2026-07-13T18:00:00Z',-110,-110)
+            """,
+            (int(game.lastrowid), player_id),
+        )
+        projection = conn.execute(
+            """
+            INSERT INTO prop_projections(
+              prop_snapshot_id,model_version,projected_mean,prob_over,prob_under,
+              probability_more,probability_less,confidence,inputs_hash
+            ) VALUES (?,'player_history_v3',17,0.62,0.38,0.62,0.38,72,'v095-active-only')
+            """,
+            (int(prop.lastrowid),),
+        )
+        conn.execute(
+            "INSERT INTO recommendations(projection_id,label,side,quick_reason) VALUES (?,'PLAY','MORE','test')",
+            (int(projection.lastrowid),),
+        )
+        conn.execute(
+            "INSERT INTO outcomes(prop_snapshot_id,actual_value,result,graded_at) VALUES (?,18,'hit',CURRENT_TIMESTAMP)",
+            (int(prop.lastrowid),),
+        )
+    review = slate_review("2026-07-13")
+    assert review["active_v3"]["count"] == 1
+    assert review["shadow_v3_2"]["count"] == 0
+    assert review["shadow_coverage"] == {"eligible_count": 1, "available_count": 0, "missing_count": 1, "rate": 0.0}
+    assert review["examples"][0]["shadow_v3_2"] is None

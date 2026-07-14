@@ -906,6 +906,12 @@ export type SlateReview = {
   correlated_offers_excluded: number;
   active_v3: Record<string, number | null>;
   shadow_v3_2: Record<string, number | null>;
+  shadow_coverage?: {
+    eligible_count: number;
+    available_count: number;
+    missing_count: number;
+    rate: number;
+  };
   by_market_family: Array<Record<string, unknown>>;
   probability_buckets: Array<Record<string, unknown>>;
   edge_buckets: Array<Record<string, unknown>>;
@@ -1107,6 +1113,9 @@ export type OperatorSlate = {
     }>;
     eligible_game_ids: number[];
     estimated_credits: number;
+    player_markets?: string[];
+    game_markets?: string[];
+    include_game_context?: boolean;
     summary: Record<string, number>;
     warnings: string[];
   };
@@ -1122,6 +1131,7 @@ export type OperatorStepRunPayload = {
   confirm_spend_quota?: boolean;
   selected_group_ids?: string[];
   selected_game_ids?: number[];
+  include_game_context?: boolean;
   max_watch_count?: number;
 };
 

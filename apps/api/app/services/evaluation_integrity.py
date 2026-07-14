@@ -11,6 +11,7 @@ from .temporal import iso_timestamp, parse_timestamp
 EVALUATION_POLICY = "t60"
 T60_WINDOW_SECONDS = 120 * 60
 T60_CORE_MARKETS = ("player_points", "player_rebounds", "player_assists", "player_threes")
+T60_GAME_MARKETS = ("spreads", "totals")
 T60_RECOMMENDED_START_MINUTES = 75
 T60_RECOMMENDED_END_MINUTES = 45
 
@@ -46,7 +47,12 @@ def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
     }
 
 
-def t60_capture_plan(selected_game_ids: list[int] | None = None, now: Any | None = None) -> dict[str, Any]:
+def t60_capture_plan(
+    selected_game_ids: list[int] | None = None,
+    now: Any | None = None,
+    *,
+    include_game_context: bool = True,
+) -> dict[str, Any]:
     current = parse_timestamp(now) or datetime.now(timezone.utc)
     selected = {int(game_id) for game_id in (selected_game_ids or [])}
     with connect() as conn:
@@ -130,7 +136,7 @@ def t60_capture_plan(selected_game_ids: list[int] | None = None, now: Any | None
                 "qualified_market_count": int(sample.get("market_count") or 0),
                 "closest_distance_seconds": sample.get("closest_distance_seconds"),
                 "latest_decision_time": sample.get("latest_decision_time"),
-                "estimated_credits": len(T60_CORE_MARKETS),
+                "estimated_credits": len(T60_CORE_MARKETS) + (len(T60_GAME_MARKETS) if include_game_context else 0),
             }
         )
     eligible = [row for row in rows if row["status"] == "window_open" and (not selected or row["game_id"] in selected)]
@@ -138,9 +144,12 @@ def t60_capture_plan(selected_game_ids: list[int] | None = None, now: Any | None
         "generated_at": iso_timestamp(current),
         "latest_board_sync_run_id": latest.get("id"),
         "markets": list(T60_CORE_MARKETS),
+        "player_markets": list(T60_CORE_MARKETS),
+        "game_markets": list(T60_GAME_MARKETS) if include_game_context else [],
+        "include_game_context": include_game_context,
         "games": rows,
         "eligible_game_ids": [row["game_id"] for row in eligible],
-        "estimated_credits": len(eligible) * len(T60_CORE_MARKETS),
+        "estimated_credits": sum(int(row["estimated_credits"]) for row in eligible),
         "summary": {
             "upcoming": sum(row["status"] == "upcoming" for row in rows),
             "window_open": sum(row["status"] == "window_open" for row in rows),

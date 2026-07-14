@@ -219,12 +219,13 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     max_watch_count = _num(payload.get("max_watch_count"), 5)
     selected_group_ids = [str(group_id) for group_id in (payload.get("selected_group_ids") or []) if group_id]
     selected_game_ids = [int(game_id) for game_id in (payload.get("selected_game_ids") or [])]
+    include_game_context = bool(payload.get("include_game_context", True))
 
     if step == "estimate_refresh":
         return estimate_refresh({"market_mode": "core", "include_h2h": False}), []
 
     if step == "capture_t60_core":
-        plan = t60_capture_plan(selected_game_ids=selected_game_ids)
+        plan = t60_capture_plan(selected_game_ids=selected_game_ids, include_game_context=include_game_context)
         if dry_run:
             return {"status": "planned", **plan}, list(plan.get("warnings") or [])
         if not payload.get("confirm_spend_quota"):
@@ -244,7 +245,7 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
                 await refresh_game(
                     int(game_id),
                     {
-                        "market_mode": "core_props_only",
+                        "market_mode": "core" if include_game_context else "core_props_only",
                         "include_h2h": False,
                         "dry_run": False,
                         "confirm_spend_quota": True,
@@ -257,7 +258,7 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
             "estimated_credits": plan.get("estimated_credits"),
             "actual_credits": sum(int(result.get("actual_credits") or 0) for result in results),
             "results": results,
-            "after": t60_capture_plan(selected_game_ids=eligible),
+            "after": t60_capture_plan(selected_game_ids=eligible, include_game_context=include_game_context),
         }, []
 
     if step == "refresh_major_board":

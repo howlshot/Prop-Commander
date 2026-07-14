@@ -17,7 +17,7 @@ SHADOW_VERSION = "player_history_v3_2"
 ACTIVE_VERSION = "player_history_v3"
 
 
-def _paired_rows(game_date: str | None = None) -> list[dict[str, Any]]:
+def _evaluation_rows(game_date: str | None = None) -> list[dict[str, Any]]:
     date_clause = "AND COALESCE(eg.game_date,g.game_date,SUBSTR(g.commence_time,1,10))=?" if game_date else ""
     params: list[Any] = [SHADOW_VERSION, ACTIVE_VERSION]
     if game_date:
@@ -61,11 +61,11 @@ def _paired_rows(game_date: str | None = None) -> list[dict[str, Any]]:
                         CASE ar.label WHEN 'PLAY' THEN 1 WHEN 'LEAN' THEN 2 WHEN 'PASS' THEN 3 ELSE 4 END,
                         ap.confidence DESC, pps.id DESC
                     ) AS offer_rank
-                  FROM latest_shadow ls
-                  JOIN shadow_projection_snapshots sp ON sp.id=ls.id
-                  JOIN player_prop_snapshots pps ON pps.id=sp.prop_snapshot_id
-                  JOIN latest_active la ON la.prop_snapshot_id=pps.id
+                  FROM latest_active la
                   JOIN prop_projections ap ON ap.id=la.id
+                  JOIN player_prop_snapshots pps ON pps.id=ap.prop_snapshot_id
+                  LEFT JOIN latest_shadow ls ON ls.prop_snapshot_id=pps.id
+                  LEFT JOIN shadow_projection_snapshots sp ON sp.id=ls.id
                   LEFT JOIN recommendations ar ON ar.projection_id=ap.id
                   JOIN outcomes o ON o.prop_snapshot_id=pps.id AND o.result IN ('hit','miss')
                   JOIN players p ON p.id=pps.player_id
@@ -92,6 +92,14 @@ def _paired_rows(game_date: str | None = None) -> list[dict[str, Any]]:
         except json.JSONDecodeError:
             row["shadow_evidence"] = {}
     return rows
+
+
+def _has_projection(row: dict[str, Any], prefix: str) -> bool:
+    return row.get(f"{prefix}_mean") is not None
+
+
+def _paired_rows(game_date: str | None = None) -> list[dict[str, Any]]:
+    return [row for row in _evaluation_rows(game_date) if _has_projection(row, "shadow")]
 
 
 def _selected_probability(row: dict[str, Any], prefix: str) -> tuple[str, float]:
@@ -138,11 +146,12 @@ def _row_metrics(row: dict[str, Any], prefix: str) -> dict[str, Any]:
 
 
 def _metric(rows: list[dict[str, Any]], prefix: str) -> dict[str, Any]:
-    metrics = [_row_metrics(row, prefix) for row in rows]
+    available = [row for row in rows if _has_projection(row, prefix)]
+    metrics = [_row_metrics(row, prefix) for row in available]
     decided = [item for item in metrics if item["hit"] is not None]
     return {
-        "count": len(rows),
-        "game_date_count": len({str(row.get("game_date")) for row in rows if row.get("game_date")}),
+        "count": len(available),
+        "game_date_count": len({str(row.get("game_date")) for row in available if row.get("game_date")}),
         "mae": round(mean(abs(item["error"]) for item in metrics), 6) if metrics else None,
         "bias": round(mean(item["error"] for item in metrics), 6) if metrics else None,
         "hit_rate": round(mean(item["hit"] for item in decided), 6) if decided else None,
@@ -281,12 +290,14 @@ def slate_review(game_date: str) -> dict[str, Any]:
         datetime.strptime(game_date, "%Y-%m-%d")
     except ValueError as exc:
         raise ValueError("game_date must use YYYY-MM-DD") from exc
-    offer_rows = _paired_rows(game_date)
+    offer_rows = _evaluation_rows(game_date)
     rows = _cluster_primary(offer_rows)
+    paired_offer_rows = [row for row in offer_rows if _has_projection(row, "shadow")]
+    paired_rows = [row for row in rows if _has_projection(row, "shadow")]
     enriched = []
     for row in rows:
         active = _row_metrics(row, "active")
-        shadow = _row_metrics(row, "shadow")
+        shadow = _row_metrics(row, "shadow") if _has_projection(row, "shadow") else None
         miss_kind = None
         if active["hit"] == 0:
             miss_kind = "rate_driven"
@@ -330,12 +341,18 @@ def slate_review(game_date: str) -> dict[str, Any]:
         "selected_offer_count": len(offer_rows),
         "cluster_primary_count": len(rows),
         "correlated_offers_excluded": max(0, len(offer_rows) - len(rows)),
-        "selected_offers": {"active_v3": _metric(offer_rows, "active"), "shadow_v3_2": _metric(offer_rows, "shadow")},
+        "selected_offers": {"active_v3": _metric(offer_rows, "active"), "shadow_v3_2": _metric(paired_offer_rows, "shadow")},
         "active_v3": _metric(rows, "active"),
-        "shadow_v3_2": _metric(rows, "shadow"),
+        "shadow_v3_2": _metric(paired_rows, "shadow"),
+        "shadow_coverage": {
+            "eligible_count": len(rows),
+            "available_count": len(paired_rows),
+            "missing_count": len(rows) - len(paired_rows),
+            "rate": round(len(paired_rows) / len(rows), 6) if rows else 0.0,
+        },
         "by_market_family": [
             {"market_family": family, "active_v3": _metric([row for row in rows if row["market_family"] == family], "active"),
-             "shadow_v3_2": _metric([row for row in rows if row["market_family"] == family], "shadow")}
+             "shadow_v3_2": _metric([row for row in paired_rows if row["market_family"] == family], "shadow")}
             for family in sorted({str(row["market_family"]) for row in rows})
         ],
         "probability_buckets": [{"bucket": key, **_metric(value, "active")} for key, value in probability_buckets.items()],
@@ -345,7 +362,8 @@ def slate_review(game_date: str) -> dict[str, Any]:
             "rate_driven": sum(item["miss_attribution"] == "rate_driven" for item in enriched),
         },
         "examples": sorted(enriched, key=lambda item: abs(float(item["active_v3"]["error"])), reverse=True)[:20],
-        "warnings": [
-            "One offer per game/player/market and one cluster-primary market are reported to limit sportsbook and correlation inflation."
-        ] if offer_rows else ["No paired graded v3/v3.2 rows are available for this date."],
+        "warnings": (
+            ["One offer per game/player/market and one cluster-primary market are reported to limit sportsbook and correlation inflation."]
+            + ([f"{len(rows) - len(paired_rows)} active v3 row(s) do not have a v3.2 shadow; active metrics remain available."] if len(paired_rows) < len(rows) else [])
+        ) if offer_rows else ["No graded active v3 rows are available for this date."],
     }

@@ -531,7 +531,7 @@ function OperatorPage() {
         }
       }
       if (step === "capture_t60_core" && !options.dryRun && !options.confirmSpendQuota) {
-        const approved = window.confirm("Capture core props for the selected T-60 games? This spends an estimated four Odds API credits per game.");
+        const approved = window.confirm("Capture core props plus spread and total for the selected T-60 games? This spends an estimated six Odds API credits per game.");
         if (!approved) {
           setMessage("T-60 capture canceled.");
           setBusyStep(null);
@@ -545,6 +545,7 @@ function OperatorPage() {
         confirm_spend_quota: Boolean(options.confirmSpendQuota),
         selected_group_ids: options.selectedIds ?? [],
         selected_game_ids: options.selectedGameIds ?? [],
+        include_game_context: true,
         max_watch_count: 5
       });
       setLastResult(result);
@@ -592,8 +593,8 @@ function OperatorPage() {
       </section>
 
       <section className="operator-grid">
-        <Panel title="T-60 Core Capture" icon={History}>
-          <p className="panel-subtitle">Capture points, rebounds, assists, and threes near 60 minutes before tip. No game context or secondary markets are requested.</p>
+        <Panel title="T-60 Core + Context" icon={History}>
+          <p className="panel-subtitle">Capture points, rebounds, assists, threes, spread, and total near 60 minutes before tip. Secondary markets and H2H are excluded.</p>
           <div className="operator-capture-list">
             {(slate?.evaluation_capture?.games ?? []).map((game) => (
               <label className="operator-capture-row" key={game.game_id}>
@@ -650,8 +651,8 @@ function OperatorPage() {
               onDryRun={() => runStep("estimate_refresh", { dryRun: true })}
             />
             <OperatorStepRow
-              title="Capture T-60 core props"
-              detail="Selected games only; four core player markets and no context calls."
+              title="Capture T-60 core + context"
+              detail="Selected games only; four core player markets plus spread and total in one event refresh."
               busy={busyStep === "capture_t60_core"}
               onDryRun={() => runStep("capture_t60_core", { dryRun: true, selectedGameIds: [...selectedT60Ids] })}
               onRun={() => runStep("capture_t60_core", { dryRun: false, selectedGameIds: [...selectedT60Ids] })}

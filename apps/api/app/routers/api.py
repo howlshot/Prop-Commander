@@ -389,6 +389,7 @@ class OperatorRunStepIn(BaseModel):
     confirm_spend_quota: bool = False
     selected_group_ids: list[str] | None = None
     selected_game_ids: list[int] | None = None
+    include_game_context: bool = True
     max_watch_count: int = 5
 
 
