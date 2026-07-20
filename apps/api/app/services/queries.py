@@ -13,6 +13,7 @@ from .calibration import calibrate_recommendation, cluster_family, market_family
 from .conviction import conviction_for_evidence
 from .entity_matching import match_provenance
 from .injuries import injuries_status
+from .market_baseline import market_consensus_for_prop
 from .player_splits import player_logs
 from .prop_context import prop_context
 from .readiness import market_readiness
@@ -1724,6 +1725,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "source_updated_at": detail.get("source_updated_at"),
             "ingested_at": detail.get("ingested_at"),
         },
+        "market_consensus": market_consensus_for_prop(prop_snapshot_id),
         "projection": projection,
         "minutes": evidence.get("minutes")
         or {

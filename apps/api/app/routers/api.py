@@ -41,6 +41,7 @@ from ..services.injuries import (
     update_status_snapshot,
 )
 from ..services.matchup_context import matchup_context_for_prop
+from ..services.market_baseline import market_baseline_status, prospective_reliability, rebuild_market_baselines
 from ..services.odds_api import estimate_refresh, refresh_game, refresh_today
 from ..services.ops import daily_prep_status, refresh_current_board, run_daily_prep
 from ..services.player_splits import player_logs, player_splits
@@ -193,6 +194,10 @@ class ContextAdjustmentRebuildIn(BaseModel):
 class EvaluationSamplesRebuildIn(BaseModel):
     dry_run: bool = True
     sample_mode: str = "retrospective"
+
+
+class MarketBaselineRebuildIn(BaseModel):
+    dry_run: bool = True
 
 
 class ModelV4RebuildIn(BaseModel):
@@ -1344,6 +1349,23 @@ async def get_context_adjustments(model_version: str = Query("player_history_v3"
 @router.get("/model-quality/evaluation-integrity")
 async def get_model_quality_evaluation_integrity() -> dict[str, Any]:
     return evaluation_integrity_status()
+
+
+@router.get("/model-quality/market-baseline")
+async def get_model_quality_market_baseline() -> dict[str, Any]:
+    return market_baseline_status()
+
+
+@router.get("/model-quality/prospective-reliability")
+async def get_model_quality_prospective_reliability() -> dict[str, Any]:
+    return prospective_reliability()
+
+
+@router.post("/model-quality/market-baseline/rebuild")
+async def post_model_quality_market_baseline_rebuild(
+    payload: MarketBaselineRebuildIn | None = None,
+) -> dict[str, Any]:
+    return rebuild_market_baselines(dry_run=(payload or MarketBaselineRebuildIn()).dry_run)
 
 
 @router.post("/model-training/v4/rebuild")

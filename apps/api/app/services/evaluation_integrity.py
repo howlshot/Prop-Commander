@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..config import get_settings
-from ..db import connect, row_to_dict, rows_to_dicts
+from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
+from .queries import _latest_board_filter_state
 from .temporal import iso_timestamp, parse_timestamp
 
 
@@ -55,33 +57,37 @@ def t60_capture_plan(
 ) -> dict[str, Any]:
     current = parse_timestamp(now) or datetime.now(timezone.utc)
     selected = {int(game_id) for game_id in (selected_game_ids or [])}
+    filter_state = _latest_board_filter_state()
+    latest = filter_state.get("sync") or {}
+    board_clause = "1=0"
+    board_params: list[Any] = []
+    if filter_state.get("uses_sync_run"):
+        sync_run_ids = [int(value) for value in (filter_state.get("sync_run_ids") or [])]
+        board_clause = f"pps.sync_run_id IN ({','.join('?' for _ in sync_run_ids)})"
+        board_params.extend(sync_run_ids)
+    elif filter_state.get("filter_value"):
+        board_clause = "datetime(pps.ingested_at) >= datetime(?)"
+        board_params.append(filter_state["filter_value"])
     with connect() as conn:
-        latest = row_to_dict(
-            conn.execute(
-                """
-                SELECT id FROM source_sync_runs
-                WHERE source='the_odds_api' AND status='success'
-                  AND EXISTS(SELECT 1 FROM player_prop_snapshots pps WHERE pps.sync_run_id=source_sync_runs.id)
-                ORDER BY id DESC LIMIT 1
-                """
-            ).fetchone()
-        ) or {}
         games = rows_to_dicts(
             conn.execute(
-                """
+                f"""
                 SELECT DISTINCT g.id, g.source_event_id, g.home_team, g.away_team, g.commence_time,
+                  g.status AS odds_game_status, eg.status AS linked_game_status,
                   MAX(pps.ingested_at) AS latest_snapshot_at,
                   MAX(CASE WHEN pps.prop_type IN ('player_points','player_rebounds','player_assists','player_threes')
                            THEN pps.ingested_at END) AS latest_core_snapshot_at
                 FROM player_prop_snapshots pps
                 JOIN games g ON g.id=pps.game_id
-                WHERE pps.sync_run_id=? AND g.source='the_odds_api'
+                LEFT JOIN game_source_links gsl ON gsl.odds_game_id=g.id AND gsl.deleted_at IS NULL
+                LEFT JOIN games eg ON eg.id=gsl.espn_game_id
+                WHERE {board_clause} AND g.source='the_odds_api'
                 GROUP BY g.id
                 ORDER BY g.commence_time, g.id
                 """,
-                (latest.get("id"),),
+                board_params,
             ).fetchall()
-        ) if latest.get("id") else []
+        ) if latest else []
         sample_rows = rows_to_dicts(
             conn.execute(
                 """
@@ -98,7 +104,14 @@ def t60_capture_plan(
     rows: list[dict[str, Any]] = []
     for game in games:
         start = parse_timestamp(game.get("commence_time"))
-        if not start:
+        game_status = str(game.get("linked_game_status") or game.get("odds_game_status") or "scheduled").lower()
+        if game_status in {"postponed", "postponed_game"}:
+            status = "postponed"
+            window_start = window_end = recommended_start = recommended_end = None
+        elif game_status in {"cancelled", "canceled", "cancelled_game", "canceled_game"}:
+            status = "cancelled"
+            window_start = window_end = recommended_start = recommended_end = None
+        elif not start:
             status = "missing_time"
             window_start = window_end = recommended_start = recommended_end = None
         else:
@@ -109,7 +122,7 @@ def t60_capture_plan(
             if int(game["id"]) in samples:
                 status = "captured"
             elif current < window_start:
-                status = "upcoming"
+                status = "too_early"
             elif current <= window_end:
                 status = "window_open"
             else:
@@ -143,6 +156,7 @@ def t60_capture_plan(
     return {
         "generated_at": iso_timestamp(current),
         "latest_board_sync_run_id": latest.get("id"),
+        "latest_board_sync_run_ids": filter_state.get("sync_run_ids") or [],
         "markets": list(T60_CORE_MARKETS),
         "player_markets": list(T60_CORE_MARKETS),
         "game_markets": list(T60_GAME_MARKETS) if include_game_context else [],
@@ -151,14 +165,132 @@ def t60_capture_plan(
         "eligible_game_ids": [row["game_id"] for row in eligible],
         "estimated_credits": sum(int(row["estimated_credits"]) for row in eligible),
         "summary": {
-            "upcoming": sum(row["status"] == "upcoming" for row in rows),
+            "too_early": sum(row["status"] == "too_early" for row in rows),
             "window_open": sum(row["status"] == "window_open" for row in rows),
             "captured": sum(row["status"] == "captured" for row in rows),
             "missed": sum(row["status"] == "missed" for row in rows),
+            "postponed": sum(row["status"] == "postponed" for row in rows),
+            "cancelled": sum(row["status"] == "cancelled" for row in rows),
         },
         "warnings": [
             "Only games inside the T-60 qualification window can be captured by this step."
         ] if selected and any(row["selected"] and row["status"] != "window_open" for row in rows) else [],
+    }
+
+
+def _json(value: Any, default: Any) -> Any:
+    if value is None:
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    try:
+        return json.loads(str(value))
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
+
+
+def _capture_provenance(row: dict[str, Any], decision: datetime, start: datetime) -> dict[str, Any]:
+    context_snapshot = _json(row.get("context_snapshot_json"), {})
+    availability = context_snapshot.get("availability") or {}
+    game_context = context_snapshot.get("game_context") or {}
+    excluded = {book.lower() for book in get_settings().odds_excluded_bookmakers}
+    with connect() as conn:
+        offer_row = row_to_dict(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS offer_count,COUNT(DISTINCT bookmaker) AS bookmaker_count
+                FROM player_prop_snapshots
+                WHERE source='the_odds_api' AND sync_run_id=? AND game_id=? AND player_id=? AND prop_type=?
+                  AND LOWER(bookmaker) NOT IN ({})
+                """.format(",".join("?" for _ in excluded) or "''"),
+                (row.get("sync_run_id"), row["game_id"], row["player_id"], row["prop_type"], *sorted(excluded)),
+            ).fetchone()
+        ) or {}
+        context_runs = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT * FROM context_refresh_runs
+                WHERE dry_run=0 AND status IN ('success','warning')
+                  AND datetime(started_at) <= datetime(?)
+                ORDER BY datetime(started_at) DESC,id DESC
+                """,
+                (iso_timestamp(start),),
+            ).fetchall()
+        )
+    context_run = next(
+        (
+            candidate
+            for candidate in context_runs
+            if int(row["game_id"]) in {int(value) for value in _json(candidate.get("game_ids_json"), [])}
+        ),
+        None,
+    )
+    context_status = "missing"
+    hermes_reviewed = False
+    if context_run:
+        run_time = parse_timestamp(context_run.get("finished_at") or context_run.get("started_at"))
+        age_minutes = (decision - run_time).total_seconds() / 60 if run_time else None
+        context_status = "stale" if run_time and (run_time < decision or (age_minutes is not None and age_minutes > 180)) else "clean"
+        metadata = _json(context_run.get("metadata_json"), {})
+        hermes = metadata.get("hermes") or {}
+        hermes_reviewed = str(hermes.get("status") or hermes.get("result_status") or "").lower() in {"success", "warning"}
+        with connect() as conn:
+            severities = [
+                str(item["severity"] or "info").lower()
+                for item in conn.execute(
+                    """
+                    SELECT severity FROM context_prop_impacts
+                    WHERE context_run_id=? AND (prop_snapshot_id=? OR (game_id=? AND player_id=?))
+                    """,
+                    (context_run["id"], row["id"], row["game_id"], row["player_id"]),
+                ).fetchall()
+            ]
+        if any(severity == "danger" for severity in severities):
+            context_status = "needs_review"
+        elif severities and context_status != "stale":
+            context_status = "warning"
+        with connect() as conn:
+            update = row_to_dict(
+                conn.execute(
+                """
+                SELECT * FROM context_player_updates
+                WHERE context_run_id=? AND game_id=? AND player_id=?
+                ORDER BY id DESC LIMIT 1
+                """,
+                (context_run["id"], row["game_id"], row["player_id"]),
+                ).fetchone()
+            )
+        if update:
+            availability = {
+                **availability,
+                "player_status": update.get("status"),
+                "source": update.get("source"),
+                "freshness_status": update.get("freshness_status"),
+                "policy_default": bool(update.get("policy_default")),
+            }
+    sync_meta = _json(row.get("sync_metadata_json"), {})
+    return {
+        "minutes_to_tip": round((start - decision).total_seconds() / 60, 3),
+        "source_sync_run_id": row.get("sync_run_id"),
+        "context_run_id": context_run.get("id") if context_run else None,
+        "context_review_status": context_status,
+        "availability_status": availability.get("player_status"),
+        "availability_source": availability.get("source"),
+        "availability_freshness": availability.get("freshness_status"),
+        "availability_policy_default": 1 if availability.get("policy_default") or availability.get("freshness_status") == "policy_default" else 0,
+        "hermes_reviewed": 1 if hermes_reviewed else 0,
+        "bookmaker_count": int(offer_row.get("bookmaker_count") or 0),
+        "offer_count": int(offer_row.get("offer_count") or 0),
+        "game_context_snapshot_json": json_dumps(game_context),
+        "capture_metadata_json": json_dumps(
+            {
+                "sync_type": row.get("sync_type"),
+                "market_mode": row.get("market_mode"),
+                "source_sync_run_id": row.get("sync_run_id"),
+                "sync_metadata": sync_meta,
+                "excluded_bookmakers": sorted(excluded),
+            }
+        ),
     }
 
 
@@ -173,10 +305,13 @@ def record_evaluation_candidate(
         row = row_to_dict(
             conn.execute(
                 """
-                SELECT pps.*, pp.model_version, g.commence_time, g.game_date
+                SELECT pps.*, pp.model_version, pp.as_of_time AS projection_as_of_time,
+                  pp.context_snapshot_json, g.commence_time, g.game_date,
+                  ssr.sync_type, ssr.market_mode, ssr.metadata_json AS sync_metadata_json
                 FROM player_prop_snapshots pps
                 JOIN prop_projections pp ON pp.id = ?
                 JOIN games g ON g.id = pps.game_id
+                LEFT JOIN source_sync_runs ssr ON ssr.id=pps.sync_run_id
                 WHERE pps.id = ?
                 """,
                 (projection_id, prop_snapshot_id),
@@ -193,6 +328,7 @@ def record_evaluation_candidate(
         return None
     target = start - timedelta(minutes=60)
     distance = int(classification["distance_seconds"] or 0)
+    provenance = _capture_provenance(row, decision, start)
     values = (
         EVALUATION_POLICY,
         sample_mode,
@@ -206,13 +342,26 @@ def record_evaluation_candidate(
         row.get("game_date") or start.date().isoformat(),
         iso_timestamp(target),
         iso_timestamp(decision),
-        row.get("as_of_time") or iso_timestamp(decision),
+        row.get("projection_as_of_time") or iso_timestamp(decision),
         distance,
         "closest_trusted_snapshot_to_t60",
         classification["eligibility_status"],
         1,
         1 if classification["t60_qualified"] else 0,
         classification["post_tip_seconds"],
+        provenance["minutes_to_tip"],
+        provenance["source_sync_run_id"],
+        provenance["context_run_id"],
+        provenance["context_review_status"],
+        provenance["availability_status"],
+        provenance["availability_source"],
+        provenance["availability_freshness"],
+        provenance["availability_policy_default"],
+        provenance["hermes_reviewed"],
+        provenance["bookmaker_count"],
+        provenance["offer_count"],
+        provenance["game_context_snapshot_json"],
+        provenance["capture_metadata_json"],
     )
     with connect() as conn:
         existing = row_to_dict(
@@ -238,8 +387,12 @@ def record_evaluation_candidate(
               policy, sample_mode, game_id, player_id, prop_type, model_version,
               prop_snapshot_id, projection_id, recommendation_id, game_date,
               target_time, decision_time, as_of_time, distance_seconds, selection_method,
-              eligibility_status, pregame_eligible, t60_qualified, post_tip_seconds
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              eligibility_status, pregame_eligible, t60_qualified, post_tip_seconds,
+              minutes_to_tip, source_sync_run_id, context_run_id, context_review_status,
+              availability_status, availability_source, availability_freshness,
+              availability_policy_default, hermes_reviewed, bookmaker_count, offer_count,
+              game_context_snapshot_json, capture_metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(policy, sample_mode, game_id, player_id, prop_type, model_version)
             DO UPDATE SET
               prop_snapshot_id=excluded.prop_snapshot_id,
@@ -255,6 +408,19 @@ def record_evaluation_candidate(
               pregame_eligible=excluded.pregame_eligible,
               t60_qualified=excluded.t60_qualified,
               post_tip_seconds=excluded.post_tip_seconds,
+              minutes_to_tip=excluded.minutes_to_tip,
+              source_sync_run_id=excluded.source_sync_run_id,
+              context_run_id=excluded.context_run_id,
+              context_review_status=excluded.context_review_status,
+              availability_status=excluded.availability_status,
+              availability_source=excluded.availability_source,
+              availability_freshness=excluded.availability_freshness,
+              availability_policy_default=excluded.availability_policy_default,
+              hermes_reviewed=excluded.hermes_reviewed,
+              bookmaker_count=excluded.bookmaker_count,
+              offer_count=excluded.offer_count,
+              game_context_snapshot_json=excluded.game_context_snapshot_json,
+              capture_metadata_json=excluded.capture_metadata_json,
               updated_at=CURRENT_TIMESTAMP
             """,
             values,
@@ -268,6 +434,94 @@ def record_evaluation_candidate(
                 values[:6],
             ).fetchone()
         )
+
+
+def refresh_evaluation_provenance_for_sync(
+    sync_run_id: int,
+    *,
+    game_id: int | None = None,
+    capture_source: str | None = None,
+) -> dict[str, Any]:
+    params: list[Any] = [sync_run_id]
+    game_filter = ""
+    if game_id is not None:
+        game_filter = " AND pps.game_id=?"
+        params.append(game_id)
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT pps.*,pp.context_snapshot_json,g.commence_time,
+                  ssr.sync_type,ssr.market_mode,ssr.metadata_json AS sync_metadata_json,
+                  mes.id AS evaluation_sample_id,mes.decision_time
+                FROM model_evaluation_samples mes
+                JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
+                JOIN prop_projections pp ON pp.id=mes.projection_id
+                JOIN games g ON g.id=pps.game_id
+                LEFT JOIN source_sync_runs ssr ON ssr.id=pps.sync_run_id
+                WHERE pps.sync_run_id=?{game_filter}
+                """,
+                params,
+            ).fetchall()
+        )
+    updated = 0
+    for row in rows:
+        decision = parse_timestamp(row.get("decision_time"))
+        start = parse_timestamp(row.get("commence_time"))
+        if not decision or not start:
+            continue
+        provenance = _capture_provenance(row, decision, start)
+        metadata = _json(provenance["capture_metadata_json"], {})
+        if capture_source:
+            metadata["capture_source"] = capture_source
+        with connect() as conn:
+            conn.execute(
+                """
+                UPDATE model_evaluation_samples SET
+                  minutes_to_tip=?,source_sync_run_id=?,context_run_id=?,context_review_status=?,
+                  availability_status=?,availability_source=?,availability_freshness=?,
+                  availability_policy_default=?,hermes_reviewed=?,bookmaker_count=?,offer_count=?,
+                  game_context_snapshot_json=?,capture_metadata_json=?,updated_at=CURRENT_TIMESTAMP
+                WHERE id=?
+                """,
+                (
+                    provenance["minutes_to_tip"], provenance["source_sync_run_id"], provenance["context_run_id"],
+                    provenance["context_review_status"], provenance["availability_status"],
+                    provenance["availability_source"], provenance["availability_freshness"],
+                    provenance["availability_policy_default"], provenance["hermes_reviewed"],
+                    provenance["bookmaker_count"], provenance["offer_count"],
+                    provenance["game_context_snapshot_json"], json_dumps(metadata), row["evaluation_sample_id"],
+                ),
+            )
+        updated += 1
+    return {"sync_run_id": sync_run_id, "game_id": game_id, "updated": updated}
+
+
+def refresh_evaluation_context_provenance(game_ids: list[int] | None = None) -> dict[str, Any]:
+    params: list[Any] = []
+    game_filter = ""
+    if game_ids:
+        placeholders = ",".join("?" for _ in game_ids)
+        game_filter = f" AND mes.game_id IN ({placeholders})"
+        params.extend(int(game_id) for game_id in game_ids)
+    with connect() as conn:
+        sync_rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT DISTINCT mes.source_sync_run_id,mes.game_id
+                FROM model_evaluation_samples mes
+                WHERE mes.sample_mode='prospective' AND mes.source_sync_run_id IS NOT NULL{game_filter}
+                """,
+                params,
+            ).fetchall()
+        )
+    updated = 0
+    for row in sync_rows:
+        result = refresh_evaluation_provenance_for_sync(
+            int(row["source_sync_run_id"]), game_id=int(row["game_id"])
+        )
+        updated += int(result.get("updated") or 0)
+    return {"updated": updated, "games": len(sync_rows)}
 
 
 def rebuild_evaluation_samples(*, dry_run: bool = True, sample_mode: str = "retrospective") -> dict[str, Any]:

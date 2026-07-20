@@ -7,11 +7,12 @@ from typing import Any
 from ..db import connect, json_dumps, rows_to_dicts
 from .closing_lines import compute_closing_lines
 from .conviction_evaluation import conviction_evaluation_run
-from .evaluation_integrity import t60_capture_plan
+from .evaluation_integrity import refresh_evaluation_provenance_for_sync, t60_capture_plan
 from .grading import grade_final_games
 from .hermes_agent import hermes_status
 from .model_quality import model_quality_status
 from .model_quality_activation import activate_model_quality
+from .market_baseline import market_baseline_status, prospective_reliability
 from .odds_api import estimate_refresh, refresh_game
 from .ops import refresh_current_board
 from .pre_game_context import context_status, pre_game_context_refresh
@@ -175,6 +176,8 @@ async def operator_slate() -> dict[str, Any]:
     scheduler = scheduler_status()
     quota = estimate_refresh({"market_mode": "core", "include_h2h": False})
     evaluation_capture = t60_capture_plan()
+    prospective = prospective_reliability()
+    baseline = market_baseline_status()
     return {
         "generated_at": _now(),
         "board": _board_summary(board),
@@ -194,6 +197,12 @@ async def operator_slate() -> dict[str, Any]:
         "model_quality": model_quality,
         "quota": quota,
         "evaluation_capture": evaluation_capture,
+        "evaluation_quality": {
+            "prospective": prospective.get("summary") or {},
+            "capture_quality": prospective.get("capture_quality") or {},
+            "market_baseline": baseline.get("summary") or {},
+            "activation_blockers": prospective.get("activation_blockers") or [],
+        },
         "scheduler": {
             "enabled": scheduler.get("enabled"),
             "freshness": scheduler.get("freshness") or {},
@@ -242,17 +251,22 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
             ]
         results = []
         for game_id in eligible:
-            results.append(
-                await refresh_game(
-                    int(game_id),
-                    {
-                        "market_mode": "core" if include_game_context else "core_props_only",
-                        "include_h2h": False,
-                        "dry_run": False,
-                        "confirm_spend_quota": True,
-                    },
-                )
+            result = await refresh_game(
+                int(game_id),
+                {
+                    "market_mode": "core" if include_game_context else "core_props_only",
+                    "include_h2h": False,
+                    "dry_run": False,
+                    "confirm_spend_quota": True,
+                },
             )
+            if result.get("sync_run_id"):
+                result["evaluation_provenance"] = refresh_evaluation_provenance_for_sync(
+                    int(result["sync_run_id"]),
+                    game_id=int(game_id),
+                    capture_source="operator_t60_core_context" if include_game_context else "operator_t60_core_props_only",
+                )
+            results.append(result)
         return {
             "status": "success",
             "captured_game_ids": eligible,

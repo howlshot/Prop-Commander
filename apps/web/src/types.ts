@@ -600,6 +600,35 @@ export type EvidenceLog = {
   stocks?: number | null;
 };
 
+export type MarketConsensusBlock = {
+  available: boolean;
+  reason?: string;
+  prop_snapshot_id?: number;
+  source_sync_run_id?: number | null;
+  as_of_time?: string | null;
+  main_offer?: {
+    prop_snapshot_id?: number | null;
+    bookmaker?: string | null;
+    line?: number | null;
+    over_price?: number | null;
+    under_price?: number | null;
+  } | null;
+  median_line?: number | null;
+  min_line?: number | null;
+  max_line?: number | null;
+  line_dispersion?: number | null;
+  distinct_line_count?: number;
+  bookmaker_count?: number;
+  offer_count?: number;
+  same_line_book_count?: number;
+  consensus_probability_more?: number | null;
+  consensus_probability_less?: number | null;
+  best_more?: Record<string, unknown> | null;
+  best_less?: Record<string, unknown> | null;
+  excluded_bookmakers?: string[];
+  warnings?: string[];
+};
+
 export type EvidencePacket = {
   player: { id: number; name: string };
   game: { id: number; home_team: string; away_team: string; commence_time: string | null };
@@ -613,6 +642,7 @@ export type EvidencePacket = {
     source_updated_at: string | null;
     ingested_at: string | null;
   };
+  market_consensus?: MarketConsensusBlock | null;
   projection: Record<string, unknown>;
   minutes: Record<string, number | null>;
   minutes_projection?: Record<string, unknown> | null;
@@ -976,6 +1006,24 @@ export type SlateReview = {
   warnings: string[];
 };
 
+export type MarketBaselineStatus = {
+  summary: Record<string, number | string | null>;
+  by_market: Array<Record<string, unknown>>;
+  examples: Array<Record<string, unknown>>;
+  excluded_bookmakers: string[];
+  warnings: string[];
+};
+
+export type ProspectiveReliability = {
+  summary: Record<string, number | null>;
+  models: Record<string, Record<string, number | null>>;
+  by_market_family: Array<Record<string, unknown>>;
+  by_context_status: Array<Record<string, unknown>>;
+  capture_quality: Record<string, number | null>;
+  activation_blockers: string[];
+  warnings: string[];
+};
+
 export type ProbabilityCalibrationStatus = {
   profiles: Array<{
     id: number;
@@ -1162,7 +1210,7 @@ export type OperatorSlate = {
       game_id: number;
       matchup: string;
       commence_time: string | null;
-      status: "upcoming" | "window_open" | "captured" | "missed" | "missing_time";
+      status: "too_early" | "window_open" | "captured" | "missed" | "postponed" | "cancelled" | "missing_time";
       selected: boolean;
       window_start: string | null;
       window_end: string | null;
@@ -1179,6 +1227,12 @@ export type OperatorSlate = {
     include_game_context?: boolean;
     summary: Record<string, number>;
     warnings: string[];
+  };
+  evaluation_quality?: {
+    prospective: Record<string, number | null>;
+    capture_quality: Record<string, number | null>;
+    market_baseline: Record<string, number | string | null>;
+    activation_blockers: string[];
   };
   scheduler?: Record<string, unknown>;
   recent_runs: OperatorStepRun[];

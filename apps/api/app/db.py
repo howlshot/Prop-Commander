@@ -853,8 +853,73 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "pregame_eligible INTEGER NOT NULL DEFAULT 1",
         "t60_qualified INTEGER NOT NULL DEFAULT 0",
         "post_tip_seconds INTEGER",
+        "minutes_to_tip REAL",
+        "source_sync_run_id INTEGER",
+        "context_run_id INTEGER",
+        "context_review_status TEXT",
+        "availability_status TEXT",
+        "availability_source TEXT",
+        "availability_freshness TEXT",
+        "availability_policy_default INTEGER NOT NULL DEFAULT 0",
+        "hermes_reviewed INTEGER NOT NULL DEFAULT 0",
+        "bookmaker_count INTEGER NOT NULL DEFAULT 0",
+        "offer_count INTEGER NOT NULL DEFAULT 0",
+        "game_context_snapshot_json TEXT NOT NULL DEFAULT '{}'",
+        "capture_metadata_json TEXT NOT NULL DEFAULT '{}'",
     ):
         _add_column(conn, "model_evaluation_samples", definition)
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS market_consensus_snapshots (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL UNIQUE,
+          game_id INTEGER NOT NULL,
+          player_id INTEGER NOT NULL,
+          prop_type TEXT NOT NULL,
+          source_sync_run_id INTEGER,
+          as_of_time TEXT,
+          main_prop_snapshot_id INTEGER,
+          main_bookmaker TEXT,
+          main_line REAL,
+          main_over_price INTEGER,
+          main_under_price INTEGER,
+          median_line REAL,
+          min_line REAL,
+          max_line REAL,
+          line_dispersion REAL,
+          distinct_line_count INTEGER NOT NULL DEFAULT 0,
+          bookmaker_count INTEGER NOT NULL DEFAULT 0,
+          offer_count INTEGER NOT NULL DEFAULT 0,
+          same_line_book_count INTEGER NOT NULL DEFAULT 0,
+          consensus_probability_more REAL,
+          consensus_probability_less REAL,
+          best_more_prop_snapshot_id INTEGER,
+          best_more_bookmaker TEXT,
+          best_more_line REAL,
+          best_more_price INTEGER,
+          best_less_prop_snapshot_id INTEGER,
+          best_less_bookmaker TEXT,
+          best_less_line REAL,
+          best_less_price INTEGER,
+          excluded_bookmakers_json TEXT NOT NULL DEFAULT '[]',
+          evidence_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(game_id) REFERENCES games(id),
+          FOREIGN KEY(player_id) REFERENCES players(id),
+          FOREIGN KEY(source_sync_run_id) REFERENCES source_sync_runs(id),
+          FOREIGN KEY(main_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(best_more_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(best_less_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_market_consensus_group
+          ON market_consensus_snapshots(game_id, player_id, prop_type, source_sync_run_id);
+        CREATE INDEX IF NOT EXISTS idx_market_consensus_as_of
+          ON market_consensus_snapshots(as_of_time);
+        """
+    )
 
     conn.executescript(
         """
@@ -968,6 +1033,8 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_context_prop_impacts_run ON context_prop_impacts(context_run_id, game_id, player_id);
         CREATE INDEX IF NOT EXISTS idx_operator_step_runs_step_time ON operator_step_runs(step, started_at);
         CREATE INDEX IF NOT EXISTS idx_operator_step_runs_status_time ON operator_step_runs(status, started_at);
+        CREATE INDEX IF NOT EXISTS idx_model_evaluation_samples_sync
+          ON model_evaluation_samples(source_sync_run_id, game_id, t60_qualified, sample_mode);
         """
     )
     conn.execute(
@@ -1721,6 +1788,23 @@ CREATE TABLE IF NOT EXISTS model_evaluation_samples (
   as_of_time TEXT NOT NULL,
   distance_seconds INTEGER NOT NULL,
   selection_method TEXT NOT NULL,
+  eligibility_status TEXT NOT NULL DEFAULT 'early_pregame',
+  pregame_eligible INTEGER NOT NULL DEFAULT 1,
+  t60_qualified INTEGER NOT NULL DEFAULT 0,
+  post_tip_seconds INTEGER,
+  minutes_to_tip REAL,
+  source_sync_run_id INTEGER,
+  context_run_id INTEGER,
+  context_review_status TEXT,
+  availability_status TEXT,
+  availability_source TEXT,
+  availability_freshness TEXT,
+  availability_policy_default INTEGER NOT NULL DEFAULT 0,
+  hermes_reviewed INTEGER NOT NULL DEFAULT 0,
+  bookmaker_count INTEGER NOT NULL DEFAULT 0,
+  offer_count INTEGER NOT NULL DEFAULT 0,
+  game_context_snapshot_json TEXT NOT NULL DEFAULT '{}',
+  capture_metadata_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(policy, sample_mode, game_id, player_id, prop_type, model_version),
@@ -1730,6 +1814,55 @@ CREATE TABLE IF NOT EXISTS model_evaluation_samples (
   FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
   FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
 );
+
+CREATE TABLE IF NOT EXISTS market_consensus_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  prop_snapshot_id INTEGER NOT NULL UNIQUE,
+  game_id INTEGER NOT NULL,
+  player_id INTEGER NOT NULL,
+  prop_type TEXT NOT NULL,
+  source_sync_run_id INTEGER,
+  as_of_time TEXT,
+  main_prop_snapshot_id INTEGER,
+  main_bookmaker TEXT,
+  main_line REAL,
+  main_over_price INTEGER,
+  main_under_price INTEGER,
+  median_line REAL,
+  min_line REAL,
+  max_line REAL,
+  line_dispersion REAL,
+  distinct_line_count INTEGER NOT NULL DEFAULT 0,
+  bookmaker_count INTEGER NOT NULL DEFAULT 0,
+  offer_count INTEGER NOT NULL DEFAULT 0,
+  same_line_book_count INTEGER NOT NULL DEFAULT 0,
+  consensus_probability_more REAL,
+  consensus_probability_less REAL,
+  best_more_prop_snapshot_id INTEGER,
+  best_more_bookmaker TEXT,
+  best_more_line REAL,
+  best_more_price INTEGER,
+  best_less_prop_snapshot_id INTEGER,
+  best_less_bookmaker TEXT,
+  best_less_line REAL,
+  best_less_price INTEGER,
+  excluded_bookmakers_json TEXT NOT NULL DEFAULT '[]',
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(game_id) REFERENCES games(id),
+  FOREIGN KEY(player_id) REFERENCES players(id),
+  FOREIGN KEY(source_sync_run_id) REFERENCES source_sync_runs(id),
+  FOREIGN KEY(main_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(best_more_prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+  FOREIGN KEY(best_less_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_consensus_group
+  ON market_consensus_snapshots(game_id, player_id, prop_type, source_sync_run_id);
+CREATE INDEX IF NOT EXISTS idx_market_consensus_as_of
+  ON market_consensus_snapshots(as_of_time);
 
 CREATE TABLE IF NOT EXISTS model_training_runs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

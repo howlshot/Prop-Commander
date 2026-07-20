@@ -7,6 +7,11 @@ from .stat_math import prop_type_to_stat_key, stat_value
 from .grading_audit import SUPPORTED_MARKETS
 
 
+FINAL_STATUSES = {"final", "post", "completed"}
+POSTPONED_STATUSES = {"postponed", "postponed_game"}
+CANCELLED_STATUSES = {"cancelled", "canceled", "cancelled_game", "canceled_game"}
+
+
 def _find_player_log(odds_player_id: int, espn_game_id: int) -> dict[str, Any] | None:
     with connect() as conn:
         row = conn.execute(
@@ -47,6 +52,34 @@ def _record_skip(
             """,
             (prop_snapshot_id, odds_game_id, espn_game_id, reason),
         )
+
+
+def _missing_player_log_disposition(odds_player_id: int, espn_game_id: int) -> str:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT EXISTS (
+              SELECT 1
+              FROM players prop_player
+              JOIN games eg ON eg.id=?
+              JOIN players stats_player
+                ON stats_player.normalized_name=prop_player.normalized_name
+               AND stats_player.sport=prop_player.sport
+               AND stats_player.source='espn'
+               AND stats_player.team_id IN (eg.home_team_id,eg.away_team_id)
+              WHERE prop_player.id=?
+            ) OR EXISTS (
+              SELECT 1
+              FROM identity_overrides io
+              JOIN games eg ON eg.id=?
+              JOIN players stats_player ON stats_player.id=io.stats_player_id
+              WHERE io.active=1 AND io.prop_player_id=?
+                AND stats_player.team_id IN (eg.home_team_id,eg.away_team_id)
+            ) AS roster_identity
+            """,
+            (espn_game_id, odds_player_id, espn_game_id, odds_player_id),
+        ).fetchone()
+    return "player_dnp_void" if row and bool(row["roster_identity"]) else "missing_player_log"
 
 
 def grade_final_games() -> dict[str, Any]:
@@ -90,14 +123,25 @@ def grade_final_games() -> dict[str, Any]:
         )
 
     for row in rows:
-        if str(row.get("linked_game_status") or "").lower() not in {"final", "post", "completed"}:
+        linked_status = str(row.get("linked_game_status") or "").lower()
+        if linked_status in POSTPONED_STATUSES:
+            reason = "game_postponed_void"
+            _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
+            skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
+            continue
+        if linked_status in CANCELLED_STATUSES:
+            reason = "game_cancelled_void"
+            _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
+            skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
+            continue
+        if linked_status not in FINAL_STATUSES:
             reason = "game_not_final"
             _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
             skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
             continue
         log = _find_player_log(int(row["player_id"]), int(row["espn_game_id"]))
         if log is None:
-            reason = "missing_player_log"
+            reason = _missing_player_log_disposition(int(row["player_id"]), int(row["espn_game_id"]))
             _record_skip(row["prop_snapshot_id"], row["odds_game_id"], row["espn_game_id"], reason)
             skipped.append({"prop_snapshot_id": row["prop_snapshot_id"], "reason": reason})
             continue

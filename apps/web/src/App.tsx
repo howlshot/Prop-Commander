@@ -64,6 +64,8 @@ import type {
   V34Validation,
   GameEnvironmentReliability,
   GameShockReliability,
+  MarketBaselineStatus,
+  ProspectiveReliability,
   SlateReview,
   ProjectionDiagnostics,
   ReadinessRepairPlan,
@@ -649,6 +651,9 @@ function OperatorPage() {
             <Stat label="Review candidates" value={String(slate?.conviction_evaluation.context_review_candidate_count ?? warningCandidates.length)} compact />
             <Stat label="Hermes" value={asText(slate?.hermes.status, "unknown")} compact />
             <Stat label="Latest context" value={asText(slate?.context.latest_run?.status, "not run")} compact />
+            <Stat label="T-60 samples" value={String(asNumber(slate?.evaluation_quality?.prospective.prospective_t60_count))} compact />
+            <Stat label="T-60 dates" value={String(asNumber(slate?.evaluation_quality?.prospective.game_date_count))} compact />
+            <Stat label="Market cover" value={fmtPct(maybeNumber(slate?.evaluation_quality?.prospective.market_consensus_coverage_rate))} compact />
             <Stat label="Quota estimate" value={String(slate?.quota.estimated_total_credits ?? "-")} compact />
             <Stat label="Quota left" value={asText(slate?.quota.latest_requests_remaining, "unknown")} compact />
           </div>
@@ -2613,6 +2618,26 @@ function PropPage() {
           </div>
           <FactList title="Market warnings" items={evidence?.market_vs_model?.warnings ?? []} />
         </Panel>
+        <Panel title="Market Benchmark" icon={Database}>
+          {evidence?.market_consensus?.available ? (
+            <>
+              <Alert tone="info" text="Stored same-sync sportsbook consensus for evaluation only. It does not change this projection or recommendation." />
+              <div className="stat-grid mt-3">
+                <Stat label="Main line" value={fmtNum(evidence.market_consensus.median_line)} compact />
+                <Stat label="Books" value={String(evidence.market_consensus.bookmaker_count ?? 0)} compact />
+                <Stat label="Line spread" value={fmtNum(evidence.market_consensus.line_dispersion, 2)} compact />
+                <Stat label="Same-line books" value={String(evidence.market_consensus.same_line_book_count ?? 0)} compact />
+                <Stat label="Consensus More" value={fmtPct(evidence.market_consensus.consensus_probability_more)} compact />
+                <Stat label="Consensus Less" value={fmtPct(evidence.market_consensus.consensus_probability_less)} compact />
+                <Stat label="Best More" value={`${asText(evidence.market_consensus.best_more?.bookmaker, "-")} ${fmtNum(maybeNumber(evidence.market_consensus.best_more?.line))}`} compact />
+                <Stat label="Best Less" value={`${asText(evidence.market_consensus.best_less?.bookmaker, "-")} ${fmtNum(maybeNumber(evidence.market_consensus.best_less?.line))}`} compact />
+              </div>
+              <FactList title="Benchmark notes" items={evidence.market_consensus.warnings ?? []} />
+            </>
+          ) : (
+            <div className="empty-state">No trusted same-sync market benchmark is available for this offer.</div>
+          )}
+        </Panel>
         <Panel title="Conviction breakdown" icon={Sparkles}>
           {evidence?.conviction ? (
             <>
@@ -3170,6 +3195,8 @@ function ModelQualityPage() {
   const [v34Validation, setV34Validation] = useState<V34Validation | null>(null);
   const [gameEnvironmentReliability, setGameEnvironmentReliability] = useState<GameEnvironmentReliability | null>(null);
   const [gameShockReliability, setGameShockReliability] = useState<GameShockReliability | null>(null);
+  const [marketBaseline, setMarketBaseline] = useState<MarketBaselineStatus | null>(null);
+  const [prospectiveReliability, setProspectiveReliability] = useState<ProspectiveReliability | null>(null);
   const [slateReview, setSlateReview] = useState<SlateReview | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
@@ -3206,6 +3233,10 @@ function ModelQualityPage() {
       api.modelQualityProbabilityCoverage(),
       api.modelQualityClvReadiness()
     ]);
+    const [nextMarketBaseline, nextProspectiveReliability] = await Promise.all([
+      api.modelQualityMarketBaseline(),
+      api.modelQualityProspectiveReliability()
+    ]);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
     setGroupedPerformance(nextGroupedPerformance);
@@ -3218,6 +3249,8 @@ function ModelQualityPage() {
     setV34Validation(nextV34Validation);
     setGameEnvironmentReliability(nextGameEnvironment);
     setGameShockReliability(nextGameShock);
+    setMarketBaseline(nextMarketBaseline);
+    setProspectiveReliability(nextProspectiveReliability);
     setSlateReview(nextSlateReview);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
@@ -3313,6 +3346,22 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "v3.4 shadow validation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function rebuildMarketBaseline(dryRun: boolean) {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildMarketBaseline(dryRun);
+      setMessage(
+        `${dryRun ? "Market baseline dry run" : "Market baseline rebuilt"}: ${asNumber(result.candidate_rows)} candidates, ${asNumber(result.written)} written, no provider calls.`
+      );
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Market baseline rebuild failed");
     } finally {
       setBusy(false);
     }
@@ -3426,6 +3475,11 @@ function ModelQualityPage() {
   const v34Gates = v34Validation?.activation_gates ?? {};
   const environmentSummary = gameEnvironmentReliability?.summary ?? {};
   const gameShockSummary = gameShockReliability?.summary ?? {};
+  const baselineSummary = marketBaseline?.summary ?? {};
+  const prospectiveSummary = prospectiveReliability?.summary ?? {};
+  const prospectiveModels = prospectiveReliability?.models ?? {};
+  const prospectiveActive = prospectiveModels.active_v3 ?? {};
+  const prospectiveMarket = prospectiveModels.market_consensus ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -3460,6 +3514,36 @@ function ModelQualityPage() {
         <Metric title="CLV cover" value={String(asNumber(summary.clv_available_count))} detail={`${fmtPct(summary.beat_closing_line_rate as number | null | undefined)} beat close`} icon={Activity} />
       </section>
       <section className="detail-grid">
+        <Panel title="Prospective T-60 Reliability" icon={History}>
+          <Alert tone="info" text="Only prospective, pre-tip, T-60-qualified, cluster-primary rows are compared. Market consensus is a benchmark and never changes picks." />
+          <div className="stat-grid mt-3">
+            <Stat label="Samples" value={String(asNumber(prospectiveSummary.prospective_t60_count))} compact />
+            <Stat label="Game dates" value={String(asNumber(prospectiveSummary.game_date_count))} compact />
+            <Stat label="Avg min to tip" value={fmtNum(maybeNumber(prospectiveSummary.average_minutes_to_tip), 1)} compact />
+            <Stat label="Consensus cover" value={fmtPct(maybeNumber(prospectiveSummary.market_consensus_coverage_rate))} compact />
+            <Stat label="v3 MAE" value={fmtNum(maybeNumber(prospectiveActive.mae), 3)} compact />
+            <Stat label="v3 Brier" value={fmtNum(maybeNumber(prospectiveActive.brier), 3)} compact />
+            <Stat label="Market MAE" value={fmtNum(maybeNumber(prospectiveMarket.mae), 3)} compact />
+            <Stat label="Market Brier" value={fmtNum(maybeNumber(prospectiveMarket.brier), 3)} compact />
+          </div>
+          <FactList title="Activation blockers" items={prospectiveReliability?.activation_blockers ?? []} />
+          <FactList title="Capture notes" items={prospectiveReliability?.warnings ?? []} />
+        </Panel>
+        <Panel title="Market Baseline Coverage" icon={Database}>
+          <div className="stat-grid">
+            <Stat label="Snapshots" value={String(asNumber(baselineSummary.snapshot_count))} compact />
+            <Stat label="Sync runs" value={String(asNumber(baselineSummary.sync_run_count))} compact />
+            <Stat label="Games" value={String(asNumber(baselineSummary.game_count))} compact />
+            <Stat label="Avg books" value={fmtNum(maybeNumber(baselineSummary.average_bookmakers), 1)} compact />
+            <Stat label="Same-line prices" value={String(asNumber(baselineSummary.probability_count))} compact />
+            <Stat label="T-60 coverage" value={fmtPct(maybeNumber(baselineSummary.prospective_coverage_rate))} compact />
+          </div>
+          <div className="button-row mt-3">
+            <button className="ghost-button" onClick={() => rebuildMarketBaseline(true)} disabled={busy}>Dry run baseline</button>
+            <button className="ghost-button" onClick={() => rebuildMarketBaseline(false)} disabled={busy}>Rebuild from stored offers</button>
+          </div>
+          <FactList title="Baseline notes" items={marketBaseline?.warnings ?? []} />
+        </Panel>
         <Panel title="Projection Accuracy" icon={Gauge}>
           <div className="stat-grid">
             <Stat label="Rows" value={String(asNumber(projectionDiagnostics?.summary.graded_count))} compact />
@@ -3692,7 +3776,9 @@ function ModelQualityPage() {
             <Stat label="Eligible" value={String(asNumber(coverageSummary.eligible_for_grading))} compact />
             <Stat label="Graded" value={String(asNumber(coverageSummary.graded))} compact />
             <Stat label="Coverage" value={fmtPct(coverageSummary.coverage_rate as number | null | undefined)} compact />
-            <Stat label="Skipped" value={String(asNumber(coverageSummary.skipped))} compact />
+            <Stat label="Voided" value={String(asNumber(coverageSummary.voided))} compact />
+            <Stat label="Settled" value={String(asNumber(coverageSummary.settled))} compact />
+            <Stat label="Unreconciled" value={String(asNumber(coverageSummary.unreconciled))} compact />
           </div>
           <MiniRows rows={coverage?.by_reason ?? []} labelKey="reason" valueKey="count" />
         </Panel>

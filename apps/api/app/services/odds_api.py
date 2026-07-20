@@ -14,8 +14,9 @@ from ..config import get_settings, redact_url
 from ..db import connect, json_dumps
 from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS, SECONDARY_MARKETS
 from .entity_matching import normalize_name
-from .evaluation_integrity import record_evaluation_candidate
+from .evaluation_integrity import record_evaluation_candidate, refresh_evaluation_provenance_for_sync
 from .game_reconciliation import reconcile_games
+from .market_baseline import compute_market_consensus_for_sync
 from .prop_context import prop_context
 from .projections import distribution_stub, project_prop, project_prop_v2, project_prop_v3_1
 from .projection_v3_2 import project_prop_v3_2, store_v3_2_shadow
@@ -775,6 +776,9 @@ def _normalize_event_odds(payload: dict[str, Any], raw_response_id: int, sync_ru
                     prop_snapshot_id = int(cur.lastrowid)
                 _insert_projection(prop_snapshot_id)
                 inserted += 1
+    if sync_run_id is not None:
+        compute_market_consensus_for_sync(sync_run_id, game_id=game_id)
+        refresh_evaluation_provenance_for_sync(sync_run_id, game_id=game_id)
     return inserted
 
 

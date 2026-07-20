@@ -699,7 +699,7 @@ v3.1 cannot replace active v3 until its paired comparison has at least 20 game d
 
 `player_history_v3_2` is a shadow-only opportunity model. It decomposes points into 2PA, 3PA, and FTA volume plus league-shrunk efficiency; projects offensive and defensive rebounds separately; shrinks assists by as-of role/position baselines; and derives combo props from 4,000 deterministic correlated component draws. It never changes the production v3 recommendation, board order, readiness, conviction, watchlist, or grading.
 
-The Operator page includes a manual T-60 capture step. It only targets selected games whose pregame qualification window is open and requests points, rebounds, assists, and threes with `core_props_only`. It does not request spreads, totals, H2H, secondary markets, Bovada, or Hermes. A live capture requires explicit quota confirmation; dry runs make no provider calls or writes.
+The Operator page includes a manual T-60 capture step. It only targets selected games whose pregame qualification window is open. The default `core` capture requests points, rebounds, assists, threes, spread, and total in one per-game call; `include_game_context=false` retains the four-credit `core_props_only` path. It never requests H2H, secondary markets, Bovada, or Hermes. A live capture requires explicit quota confirmation; dry runs make no provider calls or writes.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/model-training/v3-2/rebuild \
@@ -712,6 +712,23 @@ curl -X POST http://127.0.0.1:8000/api/operator/run-step \
 ```
 
 Activation remains unavailable in v0.9.4. The validation endpoint requires at least 200 prospective cluster-primary samples across 20 T-60 dates plus MAE, Brier, log-loss, minutes, and market-family gates before promotion should be considered.
+
+### v0.9.7 Prospective Capture + Market Baseline
+
+Prospective T-60 samples now preserve their capture conditions: minutes to tip, source sync run, context run/status, availability source/freshness, Hermes-review state, sportsbook/offer coverage, and frozen game context. A context review completed after the odds capture but before tip can annotate that same prospective sample; post-tip context is never attached.
+
+The Operator distinguishes `too_early`, `window_open`, `captured`, `missed`, `postponed`, `cancelled`, and `missing_time` games. ESPN postponed/cancelled events are retained even when no box score exists. Grading diagnostics distinguish settled outcomes from `player_dnp_void`, `game_postponed_void`, `game_cancelled_void`, `missing_player_log`, and `unreconciled` rows.
+
+The market baseline is built from stored trusted offers in the same sync run. It records one main line per book, median/dispersion, best executable MORE/LESS offers, and no-vig probabilities only among books posting the same modal line. BetRivers and other configured exclusions remain out of the benchmark. This is evaluation data only and never changes projected means, probabilities, readiness, conviction, recommendations, or board ordering.
+
+```bash
+curl http://127.0.0.1:8000/api/model-quality/market-baseline
+curl http://127.0.0.1:8000/api/model-quality/prospective-reliability
+curl -X POST http://127.0.0.1:8000/api/model-quality/market-baseline/rebuild \
+  -H 'Content-Type: application/json' -d '{"dry_run":true}'
+```
+
+The baseline rebuild uses stored SQLite rows only and makes zero provider calls. Model Quality compares active v3, shadow v3.2/v3.4, and sportsbook consensus only on prospective, pre-tip, T-60-qualified, cluster-primary outcomes.
 
 ### v0.9 Learned Projection Engine (Shadow)
 

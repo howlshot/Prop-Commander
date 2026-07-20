@@ -35,6 +35,8 @@ import type {
   V34Validation,
   GameEnvironmentReliability,
   GameShockReliability,
+  MarketBaselineStatus,
+  ProspectiveReliability,
   SlateReview,
   OddsRefreshEstimate,
   OddsRefreshPayload,
@@ -147,6 +149,10 @@ export const api = {
   modelQualityV34Validation: () => request<V34Validation>("/model-quality/v3-4-validation"),
   modelQualityGameEnvironmentReliability: () => request<GameEnvironmentReliability>("/model-quality/game-environment-reliability"),
   modelQualityGameShockReliability: () => request<GameShockReliability>("/model-quality/game-shock-reliability"),
+  modelQualityMarketBaseline: () => request<MarketBaselineStatus>("/model-quality/market-baseline"),
+  modelQualityProspectiveReliability: () => request<ProspectiveReliability>("/model-quality/prospective-reliability"),
+  rebuildMarketBaseline: (dryRun = true) =>
+    request<Record<string, unknown>>("/model-quality/market-baseline/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   modelQualitySlateReview: (gameDate: string) => request<SlateReview>(`/model-quality/slate-review?game_date=${encodeURIComponent(gameDate)}`),
   rebuildV32: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v3-2/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),

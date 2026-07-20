@@ -27,21 +27,30 @@ SUPPORTED_MARKETS = {
     "triple_double",
 }
 
+FINAL_STATUSES = {"final", "post", "completed"}
+POSTPONED_STATUSES = {"postponed", "postponed_game"}
+CANCELLED_STATUSES = {"cancelled", "canceled", "cancelled_game", "canceled_game"}
+VOID_REASONS = {"player_dnp_void", "game_postponed_void", "game_cancelled_void"}
+
 
 def _reason(row: dict[str, Any]) -> str | None:
     if row.get("outcome_id"):
         return None
     status = str(row.get("linked_game_status") or row.get("game_status") or "").lower()
-    if status not in {"final", "post", "completed"}:
-        return "game_not_final"
+    if status in POSTPONED_STATUSES:
+        return "game_postponed_void"
+    if status in CANCELLED_STATUSES:
+        return "game_cancelled_void"
     if not row.get("espn_game_id"):
-        return "missing_game_link"
+        return "unreconciled"
+    if status not in FINAL_STATUSES:
+        return "game_not_final"
     if prop_type_to_stat_key(str(row.get("prop_type"))) not in SUPPORTED_MARKETS:
         return "unsupported_market"
     if not row.get("projection_id") or not row.get("recommendation_id"):
         return "missing_projection_or_recommendation"
     if not row.get("has_player_log"):
-        return "missing_player_log"
+        return "player_dnp_void" if row.get("has_roster_identity") else "missing_player_log"
     return "missing_actual_stat"
 
 
@@ -77,7 +86,21 @@ def grading_coverage() -> dict[str, Any]:
                     JOIN players ps ON ps.id = pgl.player_id
                     WHERE pgl.game_id = gsl.espn_game_id
                       AND ps.normalized_name = p.normalized_name
-                  ) THEN 1 ELSE 0 END AS has_player_log
+                  ) THEN 1 ELSE 0 END AS has_player_log,
+                  CASE WHEN EXISTS (
+                    SELECT 1
+                    FROM players ps
+                    WHERE ps.source='espn'
+                      AND ps.sport=p.sport
+                      AND ps.normalized_name=p.normalized_name
+                      AND ps.team_id IN (eg.home_team_id,eg.away_team_id)
+                  ) OR EXISTS (
+                    SELECT 1
+                    FROM identity_overrides io
+                    JOIN players ps ON ps.id=io.stats_player_id
+                    WHERE io.active=1 AND io.prop_player_id=pps.player_id
+                      AND ps.team_id IN (eg.home_team_id,eg.away_team_id)
+                  ) THEN 1 ELSE 0 END AS has_roster_identity
                 FROM player_prop_snapshots pps
                 JOIN players p ON p.id = pps.player_id
                 JOIN games g ON g.id = pps.game_id
@@ -99,16 +122,14 @@ def grading_coverage() -> dict[str, Any]:
                 """
             ).fetchall()
         )
-    eligible = [
-        row
-        for row in rows
-        if str(row.get("linked_game_status") or row.get("game_status") or "").lower() in {"final", "post", "completed"}
-    ]
+    row_reasons = {int(row["prop_snapshot_id"]): _reason(row) for row in rows}
+    eligible = [row for row in rows if row.get("outcome_id") or row_reasons[int(row["prop_snapshot_id"])] == "missing_actual_stat"]
     graded = [row for row in rows if row.get("outcome_id")]
+    voided = [row for row in rows if row_reasons[int(row["prop_snapshot_id"])] in VOID_REASONS]
     missing_log_groups: dict[tuple[str, str], dict[str, Any]] = {}
     with connect() as conn:
         for row in rows:
-            if _reason(row) != "missing_player_log" or not row.get("espn_game_id"):
+            if row_reasons[int(row["prop_snapshot_id"])] != "missing_player_log" or not row.get("espn_game_id"):
                 continue
             override_rows = conn.execute(
                 """
@@ -154,7 +175,7 @@ def grading_coverage() -> dict[str, Any]:
     reasons: dict[str, int] = {}
     examples: list[dict[str, Any]] = []
     for row in rows:
-        reason = _reason(row)
+        reason = row_reasons[int(row["prop_snapshot_id"])]
         if not reason:
             continue
         reasons[reason] = reasons.get(reason, 0) + 1
@@ -187,6 +208,9 @@ def grading_coverage() -> dict[str, Any]:
             "graded": graded_count,
             "ungraded": max(0, eligible_count - graded_count),
             "coverage_rate": (graded_count / eligible_count) if eligible_count else 0.0,
+            "voided": len(voided),
+            "settled": graded_count + len(voided),
+            "unreconciled": sum(reason == "unreconciled" for reason in row_reasons.values()),
             "skipped": sum(reasons.values()),
         },
         "by_reason": [{"reason": key, "count": value} for key, value in sorted(reasons.items(), key=lambda item: item[1], reverse=True)],

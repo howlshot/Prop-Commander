@@ -75,6 +75,26 @@ def _completed(event: dict[str, Any]) -> bool:
     return bool(event.get("status", {}).get("type", {}).get("completed"))
 
 
+def normalize_espn_game_status(status_type: dict[str, Any] | None) -> str:
+    status_type = status_type or {}
+    nested_type = status_type.get("type")
+    if isinstance(nested_type, dict):
+        status_type = nested_type
+    if status_type.get("completed"):
+        return "final"
+    text = " ".join(
+        str(status_type.get(key) or "").lower()
+        for key in ("name", "description", "detail", "shortDetail", "state")
+    )
+    if "postpon" in text:
+        return "postponed"
+    if "cancel" in text:
+        return "cancelled"
+    if status_type.get("state") == "in" or "in progress" in text:
+        return "in_progress"
+    return "scheduled"
+
+
 def _competition(event: dict[str, Any]) -> dict[str, Any]:
     competitions = event.get("competitions") or []
     return competitions[0] if competitions else {}
@@ -94,6 +114,65 @@ def _competitor_context_from_summary(summary: dict[str, Any]) -> dict[str, dict[
             "winner": competitor.get("winner"),
         }
     return context
+
+
+def _upsert_scoreboard_event(event: dict[str, Any]) -> int | None:
+    competition = _competition(event)
+    status = normalize_espn_game_status(competition.get("status", {}).get("type") or event.get("status", {}).get("type"))
+    if status == "final":
+        return None
+    home_team_id = away_team_id = None
+    home_team_name = away_team_name = None
+    for competitor in competition.get("competitors") or []:
+        team = competitor.get("team") or {}
+        team_id = ensure_team(
+            SOURCE,
+            str(team.get("id") or ""),
+            team.get("displayName") or team.get("name") or "Unknown",
+            team.get("abbreviation"),
+        )
+        if competitor.get("homeAway") == "home":
+            home_team_id = team_id
+            home_team_name = team.get("displayName") or team.get("name")
+        else:
+            away_team_id = team_id
+            away_team_name = team.get("displayName") or team.get("name")
+    event_id = str(event.get("id") or "")
+    if not event_id:
+        return None
+    commence_time = competition.get("date") or event.get("date")
+    game_date = str(commence_time or "")[:10] or None
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO games(
+              source, source_event_id, sport, commence_time, game_date, home_team, away_team,
+              home_team_id, away_team_id, status, updated_at
+            )
+            VALUES (?, ?, 'WNBA', ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(source, source_event_id) DO UPDATE SET
+              commence_time=excluded.commence_time, game_date=excluded.game_date,
+              home_team=excluded.home_team, away_team=excluded.away_team,
+              home_team_id=excluded.home_team_id, away_team_id=excluded.away_team_id,
+              status=excluded.status, updated_at=CURRENT_TIMESTAMP
+            """,
+            (
+                SOURCE,
+                event_id,
+                commence_time,
+                game_date,
+                home_team_name,
+                away_team_name,
+                home_team_id,
+                away_team_id,
+                status,
+            ),
+        )
+        row = conn.execute(
+            "SELECT id FROM games WHERE source=? AND source_event_id=?",
+            (SOURCE, event_id),
+        ).fetchone()
+    return int(row["id"]) if row else None
 
 
 def _upsert_game_from_summary(event_id: str, summary: dict[str, Any]) -> tuple[int, dict[str, int]]:
@@ -121,7 +200,7 @@ def _upsert_game_from_summary(event_id: str, summary: dict[str, Any]) -> tuple[i
             away_score = int(safe_float(competitor.get("score")))
     game_date = (competition.get("date") or header.get("competitions", [{}])[0].get("date") or header.get("season", {}).get("year") or "")[:10]
     status_type = competition.get("status", {}).get("type", {})
-    status = "final" if status_type.get("completed") else status_type.get("state") or "scheduled"
+    status = normalize_espn_game_status(status_type)
     with connect() as conn:
         conn.execute(
             """
@@ -325,6 +404,8 @@ async def refresh_recent(days: int = 45) -> dict[str, Any]:
                     result.games_seen += 1
                     if _completed(event):
                         event_ids.add(str(event.get("id")))
+                    elif _upsert_scoreboard_event(event) is not None:
+                        result.games_upserted += 1
 
             for event_id in sorted(event_ids):
                 response = await client.get(f"{BASE_URL}/summary", params={"event": event_id})

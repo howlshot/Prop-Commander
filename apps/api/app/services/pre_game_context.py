@@ -14,6 +14,7 @@ from .injuries import UNAVAILABLE_STATUSES, UNRESOLVED_STATUSES, latest_availabi
 from .notifications import create_notification
 from .prop_context import teammate_context_for_prop
 from .queries import dashboard_grouped, prop_evidence
+from .evaluation_integrity import refresh_evaluation_context_provenance
 
 
 CONTEXT_PROMPT_VERSION = "pre_game_context_v0"
@@ -654,6 +655,7 @@ async def pre_game_context_refresh(
         "hermes_summary": hermes_result_summary(hermes_result),
     }
     run_id: int | None = None
+    evaluation_provenance = {"updated": 0, "games": 0}
     if not dry_run:
         run_id = _insert_run(
             status="warning" if warnings else "success",
@@ -668,6 +670,7 @@ async def pre_game_context_refresh(
             metadata=metadata,
         )
         _store_rows(run_id, status_rows, impacts)
+        evaluation_provenance = refresh_evaluation_context_provenance(selected_game_ids)
         if unavailable:
             create_notification(
                 level="warning",
@@ -718,6 +721,7 @@ async def pre_game_context_refresh(
             "summary": metadata["hermes_summary"],
         },
         "warnings": warnings,
+        "evaluation_provenance": evaluation_provenance,
         "next_action": _next_action(unavailable, impacts, policy_default, ai_result),
     }
 
