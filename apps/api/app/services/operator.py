@@ -217,6 +217,7 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
     step = str(payload.get("step") or "")
     dry_run = bool(payload.get("dry_run", True))
     max_watch_count = _num(payload.get("max_watch_count"), 5)
+    max_candidates_per_game = _num(payload.get("max_candidates_per_game"), 3)
     selected_group_ids = [str(group_id) for group_id in (payload.get("selected_group_ids") or []) if group_id]
     selected_game_ids = [int(game_id) for game_id in (payload.get("selected_game_ids") or [])]
     include_game_context = bool(payload.get("include_game_context", True))
@@ -286,13 +287,19 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
         return await pre_game_context_refresh(include_ai=False, include_hermes=True, dry_run=dry_run), []
 
     if step == "dry_run_conviction_eval":
-        return conviction_evaluation_run(dry_run=True, watch_ready_edges=False, max_watch_count=max_watch_count), []
+        return conviction_evaluation_run(
+            dry_run=True,
+            watch_ready_edges=False,
+            max_watch_count=max_watch_count,
+            max_candidates_per_game=max_candidates_per_game,
+        ), []
 
     if step == "watch_clean_eval_candidates":
         return conviction_evaluation_run(
             dry_run=dry_run,
             watch_ready_edges=not dry_run,
             max_watch_count=max_watch_count,
+            max_candidates_per_game=max_candidates_per_game,
         ), []
 
     if step == "watch_selected_candidates":
@@ -305,6 +312,7 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
             watch_ready_edges=not dry_run,
             selected_group_ids=selected_group_ids,
             max_watch_count=max_watch_count,
+            max_candidates_per_game=max_candidates_per_game,
         ), []
 
     if step == "refresh_watchlist":

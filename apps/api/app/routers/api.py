@@ -51,6 +51,7 @@ from ..services.projection_v4 import project_v4_shadow, rebuild_v4, store_v4_sha
 from ..services.projection_v3_1 import rebuild_v3_1_shadows
 from ..services.projection_v3_2 import rebuild_v3_2_shadows
 from ..services.projection_v3_3 import rebuild_v3_3_shadows
+from ..services.projection_v3_4 import rebuild_v3_4_shadows
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -67,6 +68,7 @@ from ..services.model_quality_activation import activate_model_quality
 from ..services.model_v4_quality import activate_v4, v3_v4_comparison, v4_validation
 from ..services.model_v3_2_quality import slate_review, v3_2_validation
 from ..services.model_v3_3_quality import game_environment_reliability, v3_3_validation
+from ..services.model_v3_4_quality import game_shock_reliability, v3_4_validation
 from ..services.probability_calibration import (
     model_comparison,
     probability_calibration_status,
@@ -208,6 +210,7 @@ class ConvictionEvaluationRunIn(BaseModel):
     labels: list[str] = Field(default_factory=lambda: ["lean", "play", "strong_play"])
     dry_run: bool = True
     selected_group_ids: list[str] | None = None
+    max_candidates_per_game: int = 3
 
 
 class PreGameContextRefreshIn(BaseModel):
@@ -393,6 +396,7 @@ class OperatorRunStepIn(BaseModel):
     selected_game_ids: list[int] | None = None
     include_game_context: bool = True
     max_watch_count: int = 5
+    max_candidates_per_game: int = 3
 
 
 @router.get("/health")
@@ -1372,6 +1376,21 @@ async def get_model_quality_v3_3_validation() -> dict[str, Any]:
     return v3_3_validation()
 
 
+@router.post("/model-training/v3-4/rebuild")
+async def post_model_training_v3_4_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v3_4_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
+
+
+@router.get("/model-quality/v3-4-validation")
+async def get_model_quality_v3_4_validation() -> dict[str, Any]:
+    return v3_4_validation()
+
+
+@router.get("/model-quality/game-shock-reliability")
+async def get_model_quality_game_shock_reliability() -> dict[str, Any]:
+    return game_shock_reliability()
+
+
 @router.get("/model-quality/game-environment-reliability")
 async def get_model_quality_game_environment_reliability() -> dict[str, Any]:
     return game_environment_reliability()
@@ -1474,6 +1493,7 @@ async def post_model_quality_conviction_evaluation_run(payload: ConvictionEvalua
         labels=payload.labels,
         dry_run=payload.dry_run,
         selected_group_ids=payload.selected_group_ids,
+        max_candidates_per_game=payload.max_candidates_per_game,
     )
 
 

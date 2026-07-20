@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import random
 from functools import lru_cache
@@ -13,7 +14,9 @@ from .entity_matching import normalize_name
 
 
 GAME_ENVIRONMENT_VERSION = "game_environment_v1"
+GAME_ENVIRONMENT_V2_VERSION = "game_environment_v2"
 MIN_TEAM_GAMES = 3
+MIN_MARKET_RESIDUAL_GAMES = 5
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -293,6 +296,224 @@ def game_environment_distribution(
     return _cached_game_environment(
         os.getenv("PROP_COMMANDER_DB", "data/app.db"),
         (int(revision[0]), int(revision[1])),
+        game_id,
+        cutoff,
+        json.dumps(cache_context, sort_keys=True, default=str),
+        draw_count,
+    )
+
+
+def _historical_market_residuals(cutoff: str | None) -> list[dict[str, Any]]:
+    if not cutoff:
+        return []
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                """
+                WITH prior_games AS (
+                  SELECT
+                    g.id AS game_id,
+                    g.commence_time,
+                    eg.home_score,
+                    eg.away_score,
+                    pp.evidence_json,
+                    ROW_NUMBER() OVER (PARTITION BY g.id ORDER BY pp.id DESC) AS row_rank
+                  FROM games g
+                  JOIN game_source_links gsl
+                    ON gsl.odds_game_id=g.id AND gsl.deleted_at IS NULL
+                  JOIN games eg ON eg.id=gsl.espn_game_id
+                  JOIN player_prop_snapshots pps ON pps.game_id=g.id
+                  JOIN prop_projections pp
+                    ON pp.prop_snapshot_id=pps.id AND pp.model_version='player_history_v3'
+                  WHERE LOWER(COALESCE(eg.status,''))='final'
+                    AND eg.home_score IS NOT NULL
+                    AND eg.away_score IS NOT NULL
+                    AND datetime(g.commence_time) < datetime(?)
+                    AND datetime(COALESCE(pps.ingested_at,pps.source_updated_at)) <= datetime(g.commence_time)
+                )
+                SELECT * FROM prior_games
+                WHERE row_rank=1
+                ORDER BY datetime(commence_time) DESC, game_id DESC
+                LIMIT 80
+                """,
+                (cutoff,),
+            ).fetchall()
+        )
+    residuals: list[dict[str, Any]] = []
+    for row in rows:
+        try:
+            evidence = json.loads(str(row.get("evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            continue
+        context = evidence.get("game_context") or {}
+        total = context.get("total")
+        if total is None or float(total) <= 0:
+            continue
+        actual_total = float(row["home_score"]) + float(row["away_score"])
+        spread = context.get("spread")
+        actual_margin = float(row["home_score"]) - float(row["away_score"])
+        expected_margin = -float(spread) if spread is not None else None
+        residuals.append(
+            {
+                "game_id": int(row["game_id"]),
+                "commence_time": row.get("commence_time"),
+                "total_ratio": round(actual_total / float(total), 6),
+                "total_error": round(actual_total - float(total), 3),
+                "margin_error": round(actual_margin - expected_margin, 3) if expected_margin is not None else None,
+            }
+        )
+    return residuals
+
+
+def _build_game_environment_distribution_v2(
+    game_id: int,
+    *,
+    cutoff: str | None,
+    game_context: dict[str, Any] | None,
+    draw_count: int,
+) -> dict[str, Any]:
+    base = game_environment_distribution(
+        game_id,
+        cutoff=cutoff,
+        game_context=game_context,
+        draw_count=draw_count,
+    )
+    residuals = _historical_market_residuals(cutoff)
+    payload = {
+        "version": GAME_ENVIRONMENT_V2_VERSION,
+        "base_input_hash": base["summary"].get("input_hash"),
+        "residuals": residuals,
+    }
+    input_hash = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
+    seed = int(input_hash[:16], 16)
+    rng = random.Random(seed)
+    warnings = list(base["summary"].get("warnings") or [])
+    if len(residuals) < MIN_MARKET_RESIDUAL_GAMES:
+        warnings.append(
+            f"Only {len(residuals)} prior game(s) have frozen pregame totals; empirical game shocks remain neutral."
+        )
+
+    draws: list[dict[str, float]] = []
+    for base_draw in base["draws"]:
+        residual = residuals[rng.randrange(len(residuals))] if len(residuals) >= MIN_MARKET_RESIDUAL_GAMES else None
+        raw_ratio = float(residual.get("total_ratio") or 1.0) if residual else 1.0
+        shock = _clamp(1.0 + 0.75 * (raw_ratio - 1.0), 0.78, 1.22)
+        split_shock = math.sqrt(shock)
+        surprise_blowout = bool(
+            residual
+            and residual.get("margin_error") is not None
+            and abs(float(residual["margin_error"])) >= 16.0
+        )
+        draw = dict(base_draw)
+        draw.update(
+            {
+                "pace_multiplier": _clamp(float(base_draw["pace_multiplier"]) * split_shock, 0.80, 1.20),
+                "home_opportunity_multiplier": _clamp(
+                    float(base_draw["home_opportunity_multiplier"]) * split_shock, 0.80, 1.20
+                ),
+                "away_opportunity_multiplier": _clamp(
+                    float(base_draw["away_opportunity_multiplier"]) * split_shock, 0.80, 1.20
+                ),
+                "home_conversion_multiplier": _clamp(
+                    float(base_draw["home_conversion_multiplier"]) * split_shock, 0.82, 1.18
+                ),
+                "away_conversion_multiplier": _clamp(
+                    float(base_draw["away_conversion_multiplier"]) * split_shock, 0.82, 1.18
+                ),
+                "game_shock_multiplier": shock,
+                "surprise_blowout_state": 1.0 if surprise_blowout else 0.0,
+                "blowout_state": 1.0 if bool(base_draw.get("blowout_state")) or surprise_blowout else 0.0,
+            }
+        )
+        draws.append(draw)
+
+    def factor_summary(key: str) -> dict[str, float]:
+        values = [float(row[key]) for row in draws]
+        return {
+            "mean": round(mean(values), 6),
+            "p10": round(_percentile(values, 0.10), 6),
+            "p90": round(_percentile(values, 0.90), 6),
+        }
+
+    summary = {
+        **base["summary"],
+        "version": GAME_ENVIRONMENT_V2_VERSION,
+        "status": (
+            "active"
+            if base["summary"].get("status") == "active" and len(residuals) >= MIN_MARKET_RESIDUAL_GAMES
+            else "limited"
+            if base["summary"].get("status") == "active"
+            else "neutral"
+        ),
+        "input_hash": input_hash,
+        "seed": seed,
+        "base_input_hash": base["summary"].get("input_hash"),
+        "market_residual_sample_size": len(residuals),
+        "market_residuals": residuals,
+        "factors": {
+            key: factor_summary(key)
+            for key in (
+                "pace_multiplier",
+                "home_opportunity_multiplier",
+                "away_opportunity_multiplier",
+                "home_conversion_multiplier",
+                "away_conversion_multiplier",
+                "game_shock_multiplier",
+                "blowout_state",
+                "surprise_blowout_state",
+            )
+        },
+        "warnings": warnings,
+    }
+    return {"draws": draws, "summary": summary}
+
+
+@lru_cache(maxsize=256)
+def _cached_game_environment_v2(
+    db_key: str,
+    log_revision: tuple[int, int],
+    projection_revision: tuple[int, int],
+    game_id: int,
+    cutoff: str | None,
+    context_json: str,
+    draw_count: int,
+) -> dict[str, Any]:
+    del db_key, log_revision, projection_revision
+    return _build_game_environment_distribution_v2(
+        game_id,
+        cutoff=cutoff,
+        game_context=json.loads(context_json),
+        draw_count=draw_count,
+    )
+
+
+def game_environment_distribution_v2(
+    game_id: int,
+    *,
+    cutoff: str | None,
+    game_context: dict[str, Any] | None,
+    draw_count: int,
+) -> dict[str, Any]:
+    context = game_context or {}
+    cache_context = {
+        key: context.get(key)
+        for key in (
+            "spread",
+            "total",
+            "home_implied_total",
+            "away_implied_total",
+            "source_updated_at",
+        )
+    }
+    with connect() as conn:
+        log_revision = conn.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM player_game_logs").fetchone()
+        projection_revision = conn.execute(
+            "SELECT COUNT(*), COALESCE(MAX(id),0) FROM prop_projections WHERE model_version='player_history_v3'"
+        ).fetchone()
+    return _cached_game_environment_v2(
+        os.getenv("PROP_COMMANDER_DB", "data/app.db"),
+        (int(log_revision[0]), int(log_revision[1])),
+        (int(projection_revision[0]), int(projection_revision[1])),
         game_id,
         cutoff,
         json.dumps(cache_context, sort_keys=True, default=str),

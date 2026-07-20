@@ -97,6 +97,8 @@ def _simulate_distribution(
     line: float,
     seed: int,
     league_three_pct: float,
+    scoring_coherence_multiplier: float = 1.0,
+    distribution_kind: str = "deterministic_shared_game_environment_bootstrap",
 ) -> dict[str, Any]:
     rng = random.Random(seed)
     recent_minutes = [safe_float(log.get("minutes")) for log in logs if safe_float(log.get("minutes")) > 0]
@@ -135,9 +137,10 @@ def _simulate_distribution(
             blended_rate = 0.60 * historical_rate + 0.40 * target_rate
             return _stochastic_count(rng, sampled_minutes * blended_rate * multiplier)
 
-        two_attempts = sampled_count("two_point_attempts", opportunity_multiplier)
-        three_attempts = sampled_count("three_point_attempts", opportunity_multiplier)
-        ft_attempts = sampled_count("free_throw_attempts", opportunity_multiplier)
+        scoring_multiplier = opportunity_multiplier * scoring_coherence_multiplier
+        two_attempts = sampled_count("two_point_attempts", scoring_multiplier)
+        three_attempts = sampled_count("three_point_attempts", scoring_multiplier)
+        ft_attempts = sampled_count("free_throw_attempts", scoring_multiplier)
         two_pct = _clamp(float(shooting["two_point_pct"]) * conversion_multiplier, 0.15, 0.80)
         three_pct = _clamp(rng.betavariate(three_alpha, three_beta) * conversion_multiplier, 0.02, 0.75)
         ft_pct = _clamp(float(shooting["free_throw_pct"]) * conversion_multiplier, 0.30, 0.98)
@@ -165,7 +168,7 @@ def _simulate_distribution(
     point_mean = mean(row["points"] for row in component_rows)
     rebound_mean = mean(row["rebounds"] for row in component_rows)
     return {
-        "kind": "deterministic_shared_game_environment_bootstrap",
+        "kind": distribution_kind,
         "draws": len(values),
         "seed": seed,
         "mean": mean(values),
@@ -183,7 +186,84 @@ def _simulate_distribution(
     }
 
 
-def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None = None) -> ProjectionResult | None:
+def _team_scoring_coherence(
+    logs: list[dict[str, Any]],
+    opportunity: dict[str, Any],
+    *,
+    enabled: bool,
+) -> dict[str, Any]:
+    neutral = {
+        "status": "inactive",
+        "sample_size": 0,
+        "historical_player_share": None,
+        "historical_team_points": None,
+        "target_player_points": None,
+        "raw_component_points": opportunity.get("component_means", {}).get("points"),
+        "multiplier": 1.0,
+        "warnings": [],
+    }
+    if not enabled:
+        return neutral
+    game_team_pairs = {
+        (int(log["game_id"]), int(log["team_id"]))
+        for log in logs
+        if log.get("game_id") and log.get("team_id")
+    }
+    if not game_team_pairs:
+        return {**neutral, "warnings": ["Team scoring history is unavailable; coherence remains neutral."]}
+    clauses = " OR ".join("(game_id=? AND team_id=?)" for _ in game_team_pairs)
+    params = [value for pair in sorted(game_team_pairs) for value in pair]
+    with connect() as conn:
+        team_rows = rows_to_dicts(
+            conn.execute(
+                f"SELECT game_id,team_id,SUM(points) AS team_points FROM player_game_logs WHERE {clauses} GROUP BY game_id,team_id",
+                params,
+            ).fetchall()
+        )
+    totals = {(int(row["game_id"]), int(row["team_id"])): float(row.get("team_points") or 0.0) for row in team_rows}
+    shares: list[float] = []
+    team_points: list[float] = []
+    for log in logs:
+        if not log.get("game_id") or not log.get("team_id"):
+            continue
+        total = totals.get((int(log["game_id"]), int(log["team_id"])), 0.0)
+        if total <= 0:
+            continue
+        shares.append(float(log.get("points") or 0.0) / total)
+        team_points.append(total)
+    if len(shares) < 5:
+        return {
+            **neutral,
+            "sample_size": len(shares),
+            "warnings": ["Fewer than five prior team scoring shares are available; coherence remains neutral."],
+        }
+    share = mean(shares)
+    team_mean = mean(team_points)
+    target = share * team_mean
+    raw_points = float(opportunity.get("component_means", {}).get("points") or 0.0)
+    ratio = target / raw_points if raw_points > 0 else 1.0
+    multiplier = _clamp(1.0 + 0.25 * (ratio - 1.0), 0.92, 1.08)
+    return {
+        "status": "active",
+        "sample_size": len(shares),
+        "historical_player_share": round(share, 6),
+        "historical_team_points": round(team_mean, 4),
+        "target_player_points": round(target, 4),
+        "raw_component_points": round(raw_points, 4),
+        "multiplier": round(multiplier, 6),
+        "warnings": [],
+    }
+
+
+def project_prop_v3_3(
+    snapshot: dict[str, Any],
+    context: dict[str, Any] | None = None,
+    *,
+    model_version: str = PLAYER_MODEL_V3_3_VERSION,
+    feature_set_version: str = FEATURE_SET_VERSION,
+    environment_builder=game_environment_distribution,
+    scoring_coherence: bool = False,
+) -> ProjectionResult | None:
     if not snapshot.get("player_id") or not snapshot.get("game_id"):
         return None
     player_id = int(snapshot["player_id"])
@@ -204,16 +284,17 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
     role = ((context.get("role_matchup_context") or {}).get("player_role") or {}).get("role")
     league = _league_baseline(cutoff, position)
     opportunity = _build_opportunity_projection(logs, projected_minutes, league)
+    team_coherence = _team_scoring_coherence(logs, opportunity, enabled=scoring_coherence)
     stat_key = prop_type_to_stat_key(str(snapshot["prop_type"]))
     line = float(snapshot["line_value"])
-    game_environment = game_environment_distribution(
+    game_environment = environment_builder(
         game_id,
         cutoff=cutoff,
         game_context=context.get("game_context") or {},
         draw_count=SIMULATION_DRAWS,
     )
     input_payload = {
-        "version": PLAYER_MODEL_V3_3_VERSION,
+        "version": model_version,
         "snapshot": snapshot.get("id"),
         "player": player_id,
         "game": game_id,
@@ -224,6 +305,7 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         "opportunity": opportunity,
         "minutes": minutes_scenarios,
         "game_environment": game_environment["summary"]["input_hash"],
+        "team_scoring_coherence": team_coherence,
     }
     inputs_hash = hashlib.sha256(json.dumps(input_payload, sort_keys=True, default=str).encode()).hexdigest()
     seed = int(inputs_hash[:16], 16)
@@ -238,6 +320,12 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         line=line,
         seed=seed,
         league_three_pct=float(league["three_point_pct"]),
+        scoring_coherence_multiplier=float(team_coherence["multiplier"]),
+        distribution_kind=(
+            "deterministic_heavy_tail_game_environment_bootstrap"
+            if model_version != PLAYER_MODEL_V3_3_VERSION
+            else "deterministic_shared_game_environment_bootstrap"
+        ),
     )
     projected_mean = float(distribution["mean"])
     analytical_more = _prob_more(
@@ -277,12 +365,13 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         market_less,
     )
     drivers = [
-        "Shadow v3.3 samples shared game pace and team efficiency before player outcomes.",
+        f"Shadow {model_version.replace('player_history_', '')} samples shared game pace and team efficiency before player outcomes.",
         f"Projected minutes: {projected_minutes:.1f}.",
         f"Simulated environment-adjusted mean: {projected_mean:.2f}.",
     ]
     risks = ["Shadow projection is not used for live picks."]
     missing_data = list(environment_warnings)
+    missing_data.extend(team_coherence.get("warnings") or [])
     if len(logs) < 8:
         missing_data.append("Fewer than eight prior logs; rate-regime detection is inactive.")
     probability_model = {
@@ -306,8 +395,8 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         ) if market_more is not None or market_less is not None else None,
     }
     evidence = {
-        "model_version": PLAYER_MODEL_V3_3_VERSION,
-        "feature_set_version": FEATURE_SET_VERSION,
+        "model_version": model_version,
+        "feature_set_version": feature_set_version,
         "projection_provenance": provenance,
         "minutes_projection": minutes_projection,
         "minutes_scenarios": minutes_scenarios,
@@ -319,11 +408,13 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         },
         "role_usage_context": {"player_role": role, "position": position},
         "game_environment": game_environment["summary"],
+        "team_scoring_coherence": team_coherence,
         "probability_model": probability_model,
         "distribution": distribution,
         "projection_diagnostics": {
             "opportunity_model_active": True,
             "shared_game_environment_active": game_environment["summary"]["status"] == "active",
+            "team_scoring_coherence_active": team_coherence["status"] == "active",
             "sample_size": len(logs),
             "rate_regime_confirmed": any(regime.get("confirmed") for regime in opportunity["rate_regimes"].values()),
         },
@@ -344,7 +435,7 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         risks=risks,
         missing_data=missing_data,
         evidence=evidence,
-        model_version=PLAYER_MODEL_V3_3_VERSION,
+        model_version=model_version,
     )
     return ProjectionResult(
         projected_mean=round(projected_mean, 3),
@@ -359,7 +450,7 @@ def project_prop_v3_3(snapshot: dict[str, Any], context: dict[str, Any] | None =
         drivers=drivers,
         risks=risks,
         inputs_hash=inputs_hash,
-        model_version=PLAYER_MODEL_V3_3_VERSION,
+        model_version=model_version,
         projected_minutes=round(projected_minutes, 3),
         probability_more=round(probability_more, 4),
         probability_less=round(probability_less, 4),

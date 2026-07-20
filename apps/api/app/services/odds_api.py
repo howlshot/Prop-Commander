@@ -20,6 +20,7 @@ from .prop_context import prop_context
 from .projections import distribution_stub, project_prop, project_prop_v2, project_prop_v3_1
 from .projection_v3_2 import project_prop_v3_2, store_v3_2_shadow
 from .projection_v3_3 import project_prop_v3_3, store_v3_3_shadow
+from .projection_v3_4 import project_prop_v3_4, store_v3_4_shadow
 from .projection_v4 import project_v4_shadow, store_v4_shadow
 from .queries import latest_sync
 from .temporal import projection_cutoff
@@ -571,6 +572,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         shadow_v3_1 = project_prop_v3_1(snapshot_dict, context=context)
         shadow_v3_2 = project_prop_v3_2(snapshot_dict, context=context)
         shadow_v3_3 = project_prop_v3_3(snapshot_dict, context=context)
+        shadow_v3_4 = project_prop_v3_4(snapshot_dict, context=context)
         shadow_v4 = project_v4_shadow(snapshot_dict, context=context)
         cur = conn.execute(
             """
@@ -631,6 +633,10 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             comparison_probability = shadow_v3_3.evidence.setdefault("probability_model", {})
             comparison_probability["current_empirical_hybrid_more"] = projection.empirical_probability_more
             comparison_probability["current_empirical_hybrid_less"] = projection.empirical_probability_less
+        if shadow_v3_4 is not None:
+            comparison_probability = shadow_v3_4.evidence.setdefault("probability_model", {})
+            comparison_probability["current_empirical_hybrid_more"] = projection.empirical_probability_more
+            comparison_probability["current_empirical_hybrid_less"] = projection.empirical_probability_less
         if shadow_v2 is not None:
             conn.execute(
                 """
@@ -673,6 +679,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             )
         store_v3_2_shadow(prop_snapshot_id, shadow_v3_2, conn=conn)
         store_v3_3_shadow(prop_snapshot_id, shadow_v3_3, conn=conn)
+        store_v3_4_shadow(prop_snapshot_id, shadow_v3_4, conn=conn)
         store_v4_shadow(prop_snapshot_id, shadow_v4, conn=conn)
         recommendation = conn.execute(
             """

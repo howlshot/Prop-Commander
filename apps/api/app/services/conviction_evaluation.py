@@ -25,6 +25,7 @@ def _candidate_from_market(market: dict[str, Any]) -> dict[str, Any]:
     context_review = market.get("context_review") or {}
     return {
         "group_id": market.get("group_id"),
+        "game_id": market.get("game_id") or (market.get("game") or {}).get("id"),
         "prop_snapshot_id": best.get("prop_snapshot_id"),
         "player_id": market.get("player_id"),
         "player_name": market.get("player_name"),
@@ -76,6 +77,7 @@ def conviction_evaluation_run(
     labels: list[str] | None = None,
     dry_run: bool = True,
     selected_group_ids: list[str] | None = None,
+    max_candidates_per_game: int = 3,
 ) -> dict[str, Any]:
     allowed_labels = {str(label).lower() for label in (labels or DEFAULT_LABELS)}
     board = dashboard_grouped(include_secondary=False)
@@ -90,17 +92,31 @@ def conviction_evaluation_run(
         and candidate.get("prop_snapshot_id")
     ]
     candidates.sort(key=_sort_key, reverse=True)
+    game_counts: dict[str, int] = {}
+    exposure_eligible: list[dict[str, Any]] = []
+    exposure_excluded: list[dict[str, Any]] = []
+    per_game_limit = max(1, int(max_candidates_per_game))
+    for candidate in candidates:
+        game_key = str(candidate.get("game_id") or candidate.get("matchup") or "unknown")
+        rank = game_counts.get(game_key, 0) + 1
+        game_counts[game_key] = rank
+        candidate["game_exposure_rank"] = rank
+        candidate["game_exposure_limit"] = per_game_limit
+        if rank <= per_game_limit:
+            exposure_eligible.append(candidate)
+        else:
+            exposure_excluded.append(candidate)
     selected_ids = {str(group_id) for group_id in (selected_group_ids or []) if group_id}
     clean_candidates = [
         candidate
-        for candidate in candidates
+        for candidate in exposure_eligible
         if (candidate.get("context_review") or {}).get("context_review_status") == "clean"
     ]
-    review_candidates = [candidate for candidate in candidates if candidate not in clean_candidates]
+    review_candidates = [candidate for candidate in exposure_eligible if candidate not in clean_candidates]
     if selected_ids:
         selected = [candidate for candidate in candidates if str(candidate.get("group_id")) in selected_ids][: max(0, int(max_watch_count))]
     else:
-        selected = candidates[: max(0, int(max_watch_count))]
+        selected = exposure_eligible[: max(0, int(max_watch_count))]
     watch_selected = selected
     if watch_ready_edges and not dry_run and not selected_ids:
         watch_selected = clean_candidates[: max(0, int(max_watch_count))]
@@ -156,10 +172,13 @@ def conviction_evaluation_run(
             "min_conviction_score": min_conviction_score,
             "labels": sorted(allowed_labels),
             "selected_group_ids": sorted(selected_ids),
+            "max_candidates_per_game": per_game_limit,
         },
         "coverage_summary": {
             "ready_edges": len(ready_edges),
             "matching_candidates": len(candidates),
+            "game_exposure_eligible_candidates": len(exposure_eligible),
+            "excluded_by_game_exposure_limit": len(exposure_excluded),
             "selected_candidates": len(selected),
             "clean_candidates": len(clean_candidates),
             "context_review_candidates": len(review_candidates),
@@ -170,6 +189,7 @@ def conviction_evaluation_run(
         "candidates": selected,
         "clean_candidates": clean_candidates[: max(0, int(max_watch_count))],
         "context_review_candidates": review_candidates[: max(0, int(max_watch_count))],
+        "game_exposure_excluded": exposure_excluded,
         "created_count": created,
         "duplicate_count": duplicates,
         "skipped_count": len(skipped),

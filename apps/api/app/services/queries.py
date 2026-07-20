@@ -349,18 +349,58 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_st
 def _latest_board_filter_state() -> dict[str, Any]:
     sync = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
     if not sync:
-        return {"sync": None, "uses_sync_run": False, "legacy_fallback_active": False, "filter_column": None, "filter_value": None}
+        return {
+            "sync": None,
+            "sync_run_ids": [],
+            "uses_sync_run": False,
+            "legacy_fallback_active": False,
+            "filter_column": None,
+            "filter_value": None,
+        }
     with connect() as conn:
         has_sync_rows = (
             conn.execute("SELECT 1 FROM player_prop_snapshots WHERE sync_run_id = ? LIMIT 1", (sync["id"],)).fetchone()
             is not None
         )
+        sync_run_ids = [int(sync["id"])]
+        if has_sync_rows and sync.get("sync_type") == "game":
+            boundary = conn.execute(
+                """
+                SELECT started_at
+                FROM source_sync_runs
+                WHERE source = 'the_odds_api'
+                  AND sync_type = 'today'
+                  AND id < ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (sync["id"],),
+            ).fetchone()
+            if boundary:
+                rows = conn.execute(
+                    """
+                    SELECT MAX(sr.id) AS sync_run_id
+                    FROM source_sync_runs sr
+                    JOIN player_prop_snapshots pps ON pps.sync_run_id = sr.id
+                    WHERE sr.source = 'the_odds_api'
+                      AND sr.sync_type = 'game'
+                      AND sr.status = 'success'
+                      AND sr.id <= ?
+                      AND datetime(sr.started_at) > datetime(?)
+                    GROUP BY pps.game_id
+                    ORDER BY sync_run_id
+                    """,
+                    (sync["id"], boundary["started_at"]),
+                ).fetchall()
+                if rows:
+                    sync_run_ids = [int(row["sync_run_id"]) for row in rows]
     return {
         "sync": sync,
+        "sync_run_ids": sync_run_ids,
         "uses_sync_run": has_sync_rows,
         "legacy_fallback_active": not has_sync_rows,
-        "filter_column": "sync_run_id" if has_sync_rows else "ingested_at",
-        "filter_value": sync["id"] if has_sync_rows else sync["started_at"],
+        "filter_column": "sync_run_ids" if has_sync_rows and len(sync_run_ids) > 1 else "sync_run_id" if has_sync_rows else "ingested_at",
+        "filter_value": sync_run_ids if has_sync_rows else sync["started_at"],
     }
 
 
@@ -375,10 +415,12 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
     games_params: list[Any] = []
     if sync:
         if filter_state["uses_sync_run"]:
-            clauses.append("pps.sync_run_id = ?")
-            params.append(sync["id"])
-            latest_props_join_filter = "AND pps.sync_run_id = ?"
-            games_params.append(sync["id"])
+            sync_run_ids = filter_state["sync_run_ids"]
+            placeholders = ",".join("?" for _ in sync_run_ids)
+            clauses.append(f"pps.sync_run_id IN ({placeholders})")
+            params.extend(sync_run_ids)
+            latest_props_join_filter = f"AND pps.sync_run_id IN ({placeholders})"
+            games_params.extend(sync_run_ids)
         else:
             clauses.append("pps.ingested_at >= ?")
             params.append(sync["started_at"])
@@ -496,6 +538,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
 
     return {
         "sync": sync,
+        "sync_run_ids": filter_state["sync_run_ids"],
         "games": games,
         "alerts": alerts,
         "props": props,
@@ -1141,13 +1184,14 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     }
     board_freshness = {
         "sync_run_id": sync.get("id"),
+        "sync_run_ids": board.get("sync_run_ids") or ([sync.get("id")] if sync.get("id") else []),
         "status": sync.get("status"),
         "started_at": sync.get("started_at"),
         "finished_at": sync.get("finished_at"),
         "age_minutes": sync_age_minutes,
         "market_mode": sync.get("market_mode") or metadata.get("market_mode") or sync.get("sync_type"),
         "market_count": sync.get("market_count"),
-        "event_count": sync.get("event_count") or len(board["games"]),
+        "event_count": len(board["games"]) if len(board.get("sync_run_ids") or []) > 1 else sync.get("event_count") or len(board["games"]),
         "offer_count": len(props),
         "requests_last": sync.get("requests_last"),
         "requests_remaining": sync.get("requests_remaining"),
@@ -1579,6 +1623,16 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 (prop_snapshot_id,),
             ).fetchone()
         )
+        shadow_v3_4_row = row_to_dict(
+            conn.execute(
+                """
+                SELECT * FROM shadow_projection_snapshots
+                WHERE prop_snapshot_id=? AND model_version='player_history_v3_4'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (prop_snapshot_id,),
+            ).fetchone()
+        )
         shadow_v4_row = row_to_dict(
             conn.execute(
                 """
@@ -1592,6 +1646,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
     shadow_v4 = None
     shadow_v3_2 = None
     shadow_v3_3 = None
+    shadow_v3_4 = None
     if shadow_v3_2_row:
         try:
             shadow_v3_2 = json.loads(str(shadow_v3_2_row.get("evidence_json") or "{}"))
@@ -1623,6 +1678,23 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 "probability_more": shadow_v3_3_row.get("probability_more"),
                 "probability_less": shadow_v3_3_row.get("probability_less"),
                 "probability_push": shadow_v3_3_row.get("probability_push"),
+                "shadow_only": True,
+            }
+        )
+    if shadow_v3_4_row:
+        try:
+            shadow_v3_4 = json.loads(str(shadow_v3_4_row.get("evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            shadow_v3_4 = {"model_version": "player_history_v3_4", "warnings": ["Stored v3.4 evidence could not be parsed."]}
+        shadow_v3_4.update(
+            {
+                "projected_mean": shadow_v3_4_row.get("projected_mean"),
+                "projected_median": shadow_v3_4_row.get("projected_median"),
+                "lower_bound": shadow_v3_4_row.get("lower_bound"),
+                "upper_bound": shadow_v3_4_row.get("upper_bound"),
+                "probability_more": shadow_v3_4_row.get("probability_more"),
+                "probability_less": shadow_v3_4_row.get("probability_less"),
+                "probability_push": shadow_v3_4_row.get("probability_push"),
                 "shadow_only": True,
             }
         )
@@ -1687,6 +1759,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         },
         "shadow_projection_v3_2": shadow_v3_2,
         "shadow_projection_v3_3": shadow_v3_3,
+        "shadow_projection_v3_4": shadow_v3_4,
         "shadow_projection_v4": shadow_v4,
         "recent_logs": logs,
         "match_provenance": provenance,

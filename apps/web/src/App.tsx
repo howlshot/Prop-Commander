@@ -61,7 +61,9 @@ import type {
   V4Validation,
   V32Validation,
   V33Validation,
+  V34Validation,
   GameEnvironmentReliability,
+  GameShockReliability,
   SlateReview,
   ProjectionDiagnostics,
   ReadinessRepairPlan,
@@ -116,6 +118,17 @@ function fmtMoney(value: number | null | undefined) {
 function fmtEdgePoints(value: number | null | undefined) {
   if (value === null || value === undefined) return "-";
   return `${value > 0 ? "+" : ""}${value.toFixed(1)} pts`;
+}
+
+function chicagoDate(value = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  }).formatToParts(value);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
 function sideText(value: string | null | undefined) {
@@ -2374,6 +2387,11 @@ function PropPage() {
   const shadowV33Probability = (shadowV33?.probability_model ?? {}) as Record<string, unknown>;
   const shadowV33Environment = (shadowV33?.game_environment ?? {}) as Record<string, unknown>;
   const shadowV33Factors = (shadowV33Environment.factors ?? {}) as Record<string, Record<string, unknown>>;
+  const shadowV34 = evidence?.shadow_projection_v3_4;
+  const shadowV34Probability = (shadowV34?.probability_model ?? {}) as Record<string, unknown>;
+  const shadowV34Environment = (shadowV34?.game_environment ?? {}) as Record<string, unknown>;
+  const shadowV34Factors = (shadowV34Environment.factors ?? {}) as Record<string, Record<string, unknown>>;
+  const shadowV34Coherence = (shadowV34?.team_scoring_coherence ?? {}) as Record<string, unknown>;
   const shadowV4 = evidence?.shadow_projection_v4;
 
   return (
@@ -2476,6 +2494,28 @@ function PropPage() {
               <FactList title="Environment notes" items={(shadowV33Environment.warnings as string[] | undefined) ?? []} />
             </>
           ) : <div className="empty-state">No v3.3 shadow exists for this prop. Production remains player_history_v3.</div>}
+        </Panel>
+        <Panel title="v3.4 Game Shock Reliability Shadow" icon={Activity}>
+          {shadowV34 ? (
+            <>
+              <Alert tone="info" text="Shadow — not used for picks. This version adds empirical common game shocks and bounded team scoring coherence." />
+              <div className="stat-grid mt-3">
+                <Stat label="Mean" value={fmtNum(shadowV34.projected_mean)} compact />
+                <Stat label="Median" value={fmtNum(shadowV34.projected_median)} compact />
+                <Stat label="More" value={fmtPct(shadowV34.probability_more)} compact />
+                <Stat label="Less" value={fmtPct(shadowV34.probability_less)} compact />
+                <Stat label="Push" value={fmtPct(shadowV34.probability_push)} compact />
+                <Stat label="Environment" value={asText(shadowV34Environment.status, "unknown")} compact />
+                <Stat label="Shock p10" value={fmtNum(maybeNumber(shadowV34Factors.game_shock_multiplier?.p10), 3)} compact />
+                <Stat label="Shock p90" value={fmtNum(maybeNumber(shadowV34Factors.game_shock_multiplier?.p90), 3)} compact />
+                <Stat label="Residual games" value={String(asNumber(shadowV34Environment.market_residual_sample_size))} compact />
+                <Stat label="Team coherence" value={asText(shadowV34Coherence.status, "inactive")} compact />
+                <Stat label="Coherence factor" value={fmtNum(maybeNumber(shadowV34Coherence.multiplier), 3)} compact />
+                <Stat label="Blended more" value={fmtPct(maybeNumber(shadowV34Probability.blended_more))} compact />
+              </div>
+              <FactList title="Environment notes" items={(shadowV34Environment.warnings as string[] | undefined) ?? []} />
+            </>
+          ) : <div className="empty-state">No v3.4 shadow exists for this prop. Production remains player_history_v3.</div>}
         </Panel>
         <Panel title="v4 Shadow Projection" icon={Gauge}>
           {shadowV4 ? (
@@ -3127,7 +3167,9 @@ function ModelQualityPage() {
   const [v4Validation, setV4Validation] = useState<V4Validation | null>(null);
   const [v32Validation, setV32Validation] = useState<V32Validation | null>(null);
   const [v33Validation, setV33Validation] = useState<V33Validation | null>(null);
+  const [v34Validation, setV34Validation] = useState<V34Validation | null>(null);
   const [gameEnvironmentReliability, setGameEnvironmentReliability] = useState<GameEnvironmentReliability | null>(null);
+  const [gameShockReliability, setGameShockReliability] = useState<GameShockReliability | null>(null);
   const [slateReview, setSlateReview] = useState<SlateReview | null>(null);
   const [conviction, setConviction] = useState<ModelQualityConviction | null>(null);
   const [coverage, setCoverage] = useState<ResultsCoverage | null>(null);
@@ -3142,8 +3184,8 @@ function ModelQualityPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const reviewDate = new Date().toISOString().slice(0, 10);
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextV32Validation, nextV33Validation, nextGameEnvironment, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
+    const reviewDate = chicagoDate();
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextV32Validation, nextV33Validation, nextV34Validation, nextGameEnvironment, nextGameShock, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
@@ -3153,7 +3195,9 @@ function ModelQualityPage() {
       api.modelQualityV4Validation(),
       api.modelQualityV32Validation(),
       api.modelQualityV33Validation(),
+      api.modelQualityV34Validation(),
       api.modelQualityGameEnvironmentReliability(),
+      api.modelQualityGameShockReliability(),
       api.modelQualitySlateReview(reviewDate),
       api.modelQualityConviction(),
       api.resultsCoverage(),
@@ -3171,7 +3215,9 @@ function ModelQualityPage() {
     setV4Validation(nextV4Validation);
     setV32Validation(nextV32Validation);
     setV33Validation(nextV33Validation);
+    setV34Validation(nextV34Validation);
     setGameEnvironmentReliability(nextGameEnvironment);
+    setGameShockReliability(nextGameShock);
     setSlateReview(nextSlateReview);
     setConviction(nextConviction);
     setCoverage(nextCoverage);
@@ -3253,6 +3299,20 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "v3.3 shadow validation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function dryRunV34() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildV34(true);
+      setMessage(`v3.4 dry run projected ${asNumber(result.projected_rows)} shadow rows with no provider calls or writes.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "v3.4 shadow validation failed");
     } finally {
       setBusy(false);
     }
@@ -3360,7 +3420,12 @@ function ModelQualityPage() {
   const v33Active = (v33Prospective.active_v3 ?? {}) as Record<string, unknown>;
   const v33Shadow = (v33Prospective.shadow_v3_3 ?? {}) as Record<string, unknown>;
   const v33Gates = v33Validation?.activation_gates ?? {};
+  const v34Prospective = (v34Validation?.prospective ?? {}) as Record<string, unknown>;
+  const v34Active = (v34Prospective.active_v3 ?? {}) as Record<string, unknown>;
+  const v34Shadow = (v34Prospective.shadow_v3_4 ?? {}) as Record<string, unknown>;
+  const v34Gates = v34Validation?.activation_gates ?? {};
   const environmentSummary = gameEnvironmentReliability?.summary ?? {};
+  const gameShockSummary = gameShockReliability?.summary ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -3458,6 +3523,27 @@ function ModelQualityPage() {
             <span>Dry run v3.3 shadows</span>
           </button>
         </Panel>
+        <Panel title="v3.4 Game Shock Reliability" icon={Activity}>
+          <Alert tone="info" text="Shadow-only heavy-tail game environment model. It does not affect production recommendations or pick volume." />
+          <div className="stat-grid mt-3">
+            <Stat label="Paired offers" value={String(v34Validation?.paired_offer_count ?? 0)} compact />
+            <Stat label="T-60 rows" value={String(v34Validation?.prospective_t60_count ?? 0)} compact />
+            <Stat label="T-60 dates" value={String(v34Validation?.prospective_t60_game_date_count ?? 0)} compact />
+            <Stat label="v3 MAE" value={fmtNum(maybeNumber(v34Active.mae), 3)} compact />
+            <Stat label="v3.4 MAE" value={fmtNum(maybeNumber(v34Shadow.mae), 3)} compact />
+            <Stat label="v3 Brier" value={fmtNum(maybeNumber(v34Active.brier), 3)} compact />
+            <Stat label="v3.4 Brier" value={fmtNum(maybeNumber(v34Shadow.brier), 3)} compact />
+            <Stat label="Shock games" value={String(asNumber(gameShockSummary.active_environment_games))} compact />
+            <Stat label="Activation" value={v34Validation?.activation_eligible ? "Eligible" : "Shadow only"} compact />
+          </div>
+          <QualityTable rows={v34Validation?.probability_sources ?? []} labelKey="source" />
+          <FactList title="Activation blockers" items={Object.entries(v34Gates).filter(([, passed]) => !passed).map(([key]) => key.replace(/_/g, " "))} />
+          <FactList title="Shock notes" items={gameShockReliability?.warnings ?? []} />
+          <button className="ghost-button mt-3" onClick={dryRunV34} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>Dry run v3.4 shadows</span>
+          </button>
+        </Panel>
         <Panel title="Game Environment Diagnostics" icon={Gauge}>
           <div className="stat-grid">
             <Stat label="Games" value={String(asNumber(environmentSummary.game_count))} compact />
@@ -3480,7 +3566,12 @@ function ModelQualityPage() {
             <Stat label="v3.2 MAE" value={fmtNum(maybeNumber(slateReview?.shadow_v3_2.mae), 3)} compact />
             <Stat label="v3.3 MAE" value={fmtNum(maybeNumber(slateReview?.shadow_v3_3?.mae), 3)} compact />
             <Stat label="v3.3 cover" value={fmtPct(slateReview?.shadow_v3_3_coverage?.rate)} compact />
+            <Stat label="v3.4 MAE" value={fmtNum(maybeNumber(slateReview?.shadow_v3_4?.mae), 3)} compact />
+            <Stat label="v3.4 cover" value={fmtPct(slateReview?.shadow_v3_4_coverage?.rate)} compact />
             <Stat label="Minutes misses" value={String(slateReview?.miss_attribution.minutes_driven ?? 0)} compact />
+            <Stat label="Game shocks" value={String(slateReview?.miss_attribution.game_environment_shock ?? 0)} compact />
+            <Stat label="Shooting misses" value={String(slateReview?.miss_attribution.shooting_variance ?? 0)} compact />
+            <Stat label="Opportunity misses" value={String(slateReview?.miss_attribution.opportunity_rate ?? 0)} compact />
           </div>
           <FactList title="Review notes" items={slateReview?.warnings ?? []} />
         </Panel>

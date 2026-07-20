@@ -626,6 +626,7 @@ export type EvidencePacket = {
   probability_model?: Record<string, unknown> | null;
   shadow_projection_v3_2?: V32ShadowProjection | null;
   shadow_projection_v3_3?: V33ShadowProjection | null;
+  shadow_projection_v3_4?: V34ShadowProjection | null;
   shadow_projection_v4?: V4ShadowProjection | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
@@ -904,6 +905,10 @@ export type V33ShadowProjection = V32ShadowProjection & {
   game_environment?: Record<string, unknown>;
 };
 
+export type V34ShadowProjection = V33ShadowProjection & {
+  team_scoring_coherence?: Record<string, unknown>;
+};
+
 export type V33Validation = {
   model_version: string;
   status: string;
@@ -921,9 +926,17 @@ export type V33Validation = {
   warnings: string[];
 };
 
+export type V34Validation = V33Validation;
+
 export type GameEnvironmentReliability = {
   summary: Record<string, number>;
   segments: Array<Record<string, unknown>>;
+  games: Array<Record<string, unknown>>;
+  warnings: string[];
+};
+
+export type GameShockReliability = {
+  summary: Record<string, number>;
   games: Array<Record<string, unknown>>;
   warnings: string[];
 };
@@ -936,6 +949,7 @@ export type SlateReview = {
   active_v3: Record<string, number | null>;
   shadow_v3_2: Record<string, number | null>;
   shadow_v3_3?: Record<string, number | null>;
+  shadow_v3_4?: Record<string, number | null>;
   shadow_coverage?: {
     eligible_count: number;
     available_count: number;
@@ -943,6 +957,12 @@ export type SlateReview = {
     rate: number;
   };
   shadow_v3_3_coverage?: {
+    eligible_count: number;
+    available_count: number;
+    missing_count: number;
+    rate: number;
+  };
+  shadow_v3_4_coverage?: {
     eligible_count: number;
     available_count: number;
     missing_count: number;
@@ -1048,6 +1068,7 @@ export type ModelQualityConviction = {
 
 export type ConvictionEvaluationCandidate = {
   group_id: string;
+  game_id?: number | null;
   prop_snapshot_id: number;
   player_id: number;
   player_name: string;
@@ -1067,6 +1088,8 @@ export type ConvictionEvaluationCandidate = {
   context_review?: ContextReviewBlock;
   hermes_edge_analysis?: HermesEdgeAnalysis | null;
   warnings?: string[];
+  game_exposure_rank?: number;
+  game_exposure_limit?: number;
 };
 
 export type ConvictionEvaluationRunPayload = {
@@ -1076,6 +1099,7 @@ export type ConvictionEvaluationRunPayload = {
   labels?: string[];
   dry_run?: boolean;
   selected_group_ids?: string[];
+  max_candidates_per_game?: number;
 };
 
 export type ConvictionEvaluationRun = {
@@ -1086,6 +1110,7 @@ export type ConvictionEvaluationRun = {
   candidates: ConvictionEvaluationCandidate[];
   clean_candidates?: ConvictionEvaluationCandidate[];
   context_review_candidates?: ConvictionEvaluationCandidate[];
+  game_exposure_excluded?: ConvictionEvaluationCandidate[];
   created_count: number;
   duplicate_count: number;
   skipped_count: number;
@@ -1169,6 +1194,7 @@ export type OperatorStepRunPayload = {
   selected_game_ids?: number[];
   include_game_context?: boolean;
   max_watch_count?: number;
+  max_candidates_per_game?: number;
 };
 
 export type OperatorStepRun = {
