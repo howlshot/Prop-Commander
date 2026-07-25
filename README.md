@@ -348,7 +348,7 @@ Every live paid refresh requires `confirm_spend_quota=true`. Settings and Dashbo
 
 ## Supplemental Sources
 
-The Odds API remains the trusted primary source. Supplemental providers are isolated from `player_prop_snapshots` and do not affect projections, readiness, grading, CLV, or recommendations unless explicitly promoted in a future version.
+The Odds API remains the trusted primary source. Supplemental providers are isolated from `player_prop_snapshots` unless the local owner explicitly activates the reversible Bovada fallback board. Fallback snapshots and projections are always labeled experimental/provisional and are excluded from trusted grading, calibration, model learning, and activation gates.
 
 `GET /api/sources/coverage` reports source coverage and overlap. `POST /api/sources/bovada/probe` is disabled by default through `EXPERIMENTAL_BOVADA_ENABLED=false`. When enabled, Bovada uses public unauthenticated WNBA JSON endpoints, fetches the league coupon plus a capped number of event detail payloads, stores raw responses, and writes only to `supplemental_prop_offers`.
 
@@ -364,7 +364,24 @@ Bovada probe payload:
 }
 ```
 
-Mapped supplemental markets are points, rebounds, assists, threes, PRA, PR, PA, and RA. Milestones, first basket, alternate lines, score props, squares, and ambiguous markets are ignored. Supplemental rows are labeled experimental in Settings/Watchlist and are not used for recommendations, projections, CLV, grading, or trusted dashboard rows.
+Mapped supplemental markets are points, rebounds, assists, threes, PRA, PR, PA, and RA. Milestones, first basket, alternate lines, score props, squares, and ambiguous markets are ignored. Supplemental rows are labeled experimental in Settings/Watchlist. They affect the dashboard only after an explicit confirmed fallback activation.
+
+Preview, activate, inspect, and deactivate a manual fallback:
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/sources/bovada/board-fallback/activate \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":true}'
+
+curl -X POST http://127.0.0.1:8000/api/sources/bovada/board-fallback/activate \
+  -H 'Content-Type: application/json' \
+  -d '{"dry_run":false,"confirm_experimental":true}'
+
+curl http://127.0.0.1:8000/api/sources/bovada/board-fallback
+curl -X POST http://127.0.0.1:8000/api/sources/bovada/board-fallback/deactivate
+```
+
+Activation promotes only safely matched offers from one successful supplemental run into source-tagged snapshots. It costs zero Odds API credits, automatically expires after the slate, can be reversed immediately, and never masquerades as trusted multi-book consensus.
 
 The intended coverage spike workflow is 3-5 manual probes per day: morning slate check, midday check, 2-3 hours before first tip, 30-60 minutes before first tip, and optional final pre-tip snapshot. Any source probe must use public unauthenticated pages or structured endpoints only, must not bypass login/paywall/CAPTCHA/access controls, must avoid stealth/proxy tactics, must rate-limit conservatively, and must fail cleanly with warnings if coverage disappears.
 
@@ -452,7 +469,9 @@ Bovada manual-operation policy:
 - Bovada remains supplemental and experimental.
 - Bovada captures require an explicit manual action and `EXPERIMENTAL_BOVADA_ENABLED=true`.
 - Captures write raw/supplemental/source-validation rows only.
-- Bovada never mutates `player_prop_snapshots`, projections, labels, readiness, grading, CLV, or Model Quality truth.
+- A separate owner-confirmed fallback action may create source-tagged provisional snapshots and projections for the active dashboard.
+- Provisional rows never enter trusted grading, calibration training, prospective model evaluation, or activation gates.
+- Automatic conviction evaluation will not watch provisional candidates; individual manual watches remain available.
 
 Recommended capture cadence remains morning, midday, pre-tip, and final pre-tip. Recommended Odds cadence is sparse major refreshes, watchlist-only refreshes once you have active watches, game-context-only refreshes for spread/total updates, and manual/rare secondary-only refreshes.
 
@@ -730,6 +749,21 @@ curl -X POST http://127.0.0.1:8000/api/model-quality/market-baseline/rebuild \
 
 The baseline rebuild uses stored SQLite rows only and makes zero provider calls. Model Quality compares active v3, shadow v3.2/v3.4, and sportsbook consensus only on prospective, pre-tip, T-60-qualified, cluster-primary outcomes.
 
+### v0.9.8 Rebound Opportunity + Price Reliability
+
+`player_history_v3_5` is a rebound-only shadow model. It models offensive and defensive rebounds from as-of missed-shot opportunities, projected minutes/blowout scenarios, position-shrunk capture rates, and confirmed teammate absences. Unresolved teammate availability widens uncertainty but does not move the mean. The model is deterministic and never affects production v3 recommendations, readiness, conviction, board ordering, or pick volume.
+
+Rebound price diagnostics compare the exact selected offer with the stored trusted-book median/main line and same-line no-vig consensus. The consensus remains an evaluation benchmark; market prices never enter the projected rebound mean.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-training/v3-5/rebuild \
+  -H 'Content-Type: application/json' -d '{"dry_run":true}'
+curl http://127.0.0.1:8000/api/model-quality/v3-5-validation
+curl http://127.0.0.1:8000/api/model-quality/rebound-price-reliability
+```
+
+Promotion is not available in this version. Evaluation requires 200 prospective rebound samples across 20 T-60 game dates, at least 3% MAE improvement, at least `0.005` Brier improvement, non-regressing log loss, and stable MORE/LESS performance.
+
 ### v0.9 Learned Projection Engine (Shadow)
 
 `player_history_v4` is a time-safe scikit-learn research model. It trains deterministic minutes and component models from expanding as-of player-game features, then derives combo and fantasy distributions through correlated residual simulation. The learned output is shadow-only: v3 continues to control the dashboard, readiness, conviction, watchlist, and grading.
@@ -745,6 +779,23 @@ curl http://127.0.0.1:8000/api/model-quality/v3-v4-comparison
 ```
 
 Activation is deliberately blocked unless historical and prospective gates pass. A failed experiment stays visible in Model Quality instead of replacing the stronger production baseline.
+
+### v1.0 Prediction Reliability Rebuild
+
+New projections now create an immutable `prediction_decisions` row in the same transaction as the projection and recommendation. The row freezes the prediction-time raw/calibrated label, side, confidence, model probability, no-vig market probability, model-versus-market edge, and context provenance. Model Quality, probability calibration, and context-profile training use only exact prospective T-60 samples linked to these frozen decisions; later dashboard reads or recalibration cannot rewrite historical performance.
+
+Dashboard and evidence GET requests are read-only. Dynamic conviction remains an explanation layer and is not used to rank automatic evaluation candidates. Candidate ranking now requires a positive model-versus-market edge and treats prediction reliability as a separate input.
+
+`player_history_v5` is a time-safe, cross-fitted component shadow model. It learns bounded residual corrections over a rolling player baseline, trains component models with out-of-fold minutes, derives scoring/rebounding/assist distributions from opportunity components, and keeps sportsbook lines out of projected means. It has no activation endpoint and cannot affect production v3 recommendations, readiness, board order, watchlist, conviction, or grading.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/model-training/v5/rebuild \
+  -H 'Content-Type: application/json' -d '{"dry_run":true}'
+curl http://127.0.0.1:8000/api/model-quality/v5-validation
+curl http://127.0.0.1:8000/api/model-quality/v3-v5-comparison
+```
+
+The dry run uses stored SQLite logs only and writes neither artifacts nor database rows. Promotion consideration requires at least 200 paired prospective T-60 cluster-primary outcomes across 20 dates, a 3% MAE improvement, a `0.005` Brier improvement, non-regressing log loss, and no major market-family MAE regression above 5%. Until then, `player_history_v3` remains active.
 
 ### CLV Readiness
 

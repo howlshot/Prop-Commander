@@ -9,6 +9,7 @@ from app.services.closing_lines import closing_lines_summary, compute_closing_li
 from app.services.clv import clv_block, side_adjusted_delta
 from app.services.entity_matching import ensure_player
 from app.services.grading_audit import grading_coverage
+from app.services.evaluation_integrity import record_evaluation_candidate
 from app.services.model_quality import calibration, performance
 from app.services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 
@@ -51,11 +52,11 @@ def _prop(game_id: int, player_id: int, sync_id: int, *, line: float, source_upd
                 """
                 INSERT INTO player_prop_snapshots(
                   source, bookmaker, game_id, player_id, prop_type, line_value,
-                  over_price, under_price, market_key, sync_run_id, source_updated_at
+                  over_price, under_price, market_key, sync_run_id, source_updated_at, ingested_at
                 )
-                VALUES ('the_odds_api', ?, ?, ?, 'player_points', ?, -110, -110, 'player_points', ?, ?)
+                VALUES ('the_odds_api', ?, ?, ?, 'player_points', ?, -110, -110, 'player_points', ?, ?, ?)
                 """,
-                (bookmaker, game_id, player_id, line, sync_id, source_updated_at),
+                (bookmaker, game_id, player_id, line, sync_id, source_updated_at, source_updated_at),
             ).lastrowid
         )
         projection_id = int(
@@ -78,6 +79,42 @@ def _prop(game_id: int, player_id: int, sync_id: int, *, line: float, source_upd
             ).lastrowid
         )
     return prop_id, rec_id
+
+
+def _freeze_evaluation(prop_id: int, recommendation_id: int) -> None:
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT pp.id AS projection_id,pp.model_version,pp.confidence,pp.probability_more,
+              pp.probability_less,r.label,r.side,pps.ingested_at
+            FROM recommendations r
+            JOIN prop_projections pp ON pp.id=r.projection_id
+            JOIN player_prop_snapshots pps ON pps.id=pp.prop_snapshot_id
+            WHERE r.id=?
+            """,
+            (recommendation_id,),
+        ).fetchone()
+        decision_id = int(
+            conn.execute(
+                """
+                INSERT INTO prediction_decisions(
+                  prop_snapshot_id,projection_id,recommendation_id,model_version,decision_time,
+                  label,side,confidence,probability_more,probability_less,decision_snapshot_json
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    prop_id,row["projection_id"],recommendation_id,row["model_version"],row["ingested_at"],
+                    row["label"],row["side"],row["confidence"],row["probability_more"],row["probability_less"],
+                    json_dumps({"decision": {"label": row["label"], "side": row["side"]}}),
+                ),
+            ).lastrowid
+        )
+    sample = record_evaluation_candidate(
+        prop_snapshot_id=prop_id,
+        projection_id=int(row["projection_id"]),
+        recommendation_id=recommendation_id,
+    )
+    assert sample and sample["prediction_decision_id"] == decision_id
 
 
 def test_reconciliation_audit_manual_link_and_unlink(temp_db: Path) -> None:
@@ -142,6 +179,7 @@ def test_grading_coverage_calibration_and_performance(
     espn_game = _game("espn", "espn-1", status="final")
     create_manual_link(odds_game, espn_game)
     prop_id, rec_id = _prop(odds_game, player_id, _sync(), line=10.5, source_updated_at="2026-06-01T21:30:00Z")
+    _freeze_evaluation(prop_id, rec_id)
     with connect() as conn:
         conn.execute(
             """

@@ -26,10 +26,18 @@ def _signal(name: str, label: str, direction: str, strength: str, score: int, re
 
 def _support_for_side(side: str | None, supports_more: bool) -> str:
     if side == "MORE":
-        return "supports_more" if supports_more else "supports_less"
+        return "supports_more" if supports_more else "conflicting"
     if side == "LESS":
-        return "supports_less" if not supports_more else "supports_more"
+        return "supports_less" if not supports_more else "conflicting"
     return "neutral"
+
+
+def _directional_score(direction: str, strength: str) -> int:
+    if direction == "conflicting":
+        return {"weak": -5, "moderate": -10, "strong": -15}.get(strength, 0)
+    if direction.startswith("supports"):
+        return {"weak": 4, "moderate": 8, "strong": 12}.get(strength, 0)
+    return 0
 
 
 def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> list[dict[str, Any]]:
@@ -56,7 +64,8 @@ def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> 
             signals.append(_signal("minutes", "Minutes", "neutral", "none", 0, "Projected minutes are close to baseline.", {"projected": projected_minutes, "baseline": baseline_minutes}))
         else:
             strength = "strong" if abs(diff) >= 4 else "moderate" if abs(diff) >= 2.5 else "weak"
-            signals.append(_signal("minutes", "Minutes", _support_for_side(side, diff > 0), strength, {"weak": 4, "moderate": 8, "strong": 12}[strength], "Projected minutes differ from season/recent baseline.", {"projected": projected_minutes, "baseline": baseline_minutes, "diff": round(diff, 2)}))
+            direction = _support_for_side(side, diff > 0)
+            signals.append(_signal("minutes", "Minutes", direction, strength, _directional_score(direction, strength), "Projected minutes differ from season/recent baseline.", {"projected": projected_minutes, "baseline": baseline_minutes, "diff": round(diff, 2)}))
 
     projected_rate = _num(rates.get("projected_per_min"))
     season_rate = _num(rates.get("season_per_min"))
@@ -77,7 +86,7 @@ def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> 
         else:
             direction = _support_for_side(side, spread > 0)
             strength = "moderate" if abs(spread) >= max(0.04, abs(season_rate) * 0.18) else "weak"
-            score = 8 if strength == "moderate" else 4
+            score = _directional_score(direction, strength)
             reason = "Weighted rate differs from season baseline."
             if spread > 0 and not recent_support:
                 direction = "conflicting"
@@ -98,7 +107,8 @@ def build_signals(evidence: dict[str, Any], market_vs_model: dict[str, Any]) -> 
             if abs(trend) < 2:
                 signals.append(_signal("recent_role", "Recent Role", "neutral", "none", 0, "Recent minutes trend is stable.", {"last_games_minutes": recent_minutes}))
             else:
-                signals.append(_signal("recent_role", "Recent Role", _support_for_side(side, trend > 0), "weak", 4, "Recent minutes trend moved in the model-side direction.", {"last_games_minutes": recent_minutes, "trend": round(trend, 2)}))
+                direction = _support_for_side(side, trend > 0)
+                signals.append(_signal("recent_role", "Recent Role", direction, "weak", _directional_score(direction, "weak"), "Recent minutes trend moved higher or lower relative to the prior game sample.", {"last_games_minutes": recent_minutes, "trend": round(trend, 2)}))
 
     opponent_notes = opponent.get("notes") or []
     if opponent_notes:

@@ -81,6 +81,43 @@ input {
   @apply flex flex-wrap items-center gap-2;
 }
 
+.hero-actions {
+  @apply flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:items-end;
+}
+
+.source-switcher {
+  @apply grid w-full grid-cols-2 overflow-hidden rounded-md border border-white/15 bg-[#0d1118] p-1 sm:w-auto;
+}
+
+.source-option {
+  @apply flex min-h-11 min-w-0 items-center justify-center gap-2 rounded-md px-3 py-2 text-left text-sm font-black text-white/55 transition disabled:cursor-not-allowed disabled:opacity-45;
+}
+
+.source-option:hover:not(:disabled) {
+  @apply text-white;
+}
+
+.source-option-active {
+  @apply bg-command-mint text-black;
+}
+
+.source-option-experimental {
+  @apply bg-command-amber text-black;
+}
+
+.source-option span,
+.source-option small {
+  @apply block min-w-0;
+}
+
+.source-option small {
+  @apply mt-0.5 text-[10px] font-black uppercase opacity-65;
+}
+
+.source-meta {
+  @apply text-xs font-bold text-white/55;
+}
+
 .refresh-mode-select {
   @apply h-11 min-w-48 rounded-md border border-white/15 bg-[#0d1118] px-3 text-sm font-bold text-white outline-none transition focus:border-command-mint/70;
   color-scheme: dark;
@@ -537,6 +574,11 @@ input {
 }
 
 @media (max-width: 640px) {
+  .hero-actions,
+  .hero-actions .button-row,
+  .hero-actions .primary-button {
+    @apply w-full;
+  }
   .refresh-mode-select {
     @apply w-full;
   }

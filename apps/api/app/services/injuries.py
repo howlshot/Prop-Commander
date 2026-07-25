@@ -561,7 +561,7 @@ async def refresh_injuries() -> dict[str, Any]:
 def latest_availability(player_id: int, game_id: int | None = None, as_of: str | None = None) -> dict[str, Any]:
     policy = get_settings().availability_default_policy
     params: list[Any] = [player_id]
-    as_of_clause = "AND datetime(created_at) <= datetime(?)" if as_of else ""
+    as_of_clause = "AND datetime(COALESCE(fetched_at, created_at)) <= datetime(?)" if as_of else ""
     if as_of:
         params.append(as_of)
     game_clause = ""

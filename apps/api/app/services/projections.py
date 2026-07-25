@@ -484,6 +484,8 @@ def _recommendation(
 ) -> tuple[str, str, str]:
     model_side = "MORE" if probability_more >= probability_less else "LESS"
     selected_prob = max(probability_more, probability_less)
+    market_probability_for_model = market_more if model_side == "MORE" else market_less
+    model_market_edge = selected_prob - market_probability_for_model
     market_side = "MORE" if market_more >= market_less else "LESS"
     model_prob_for_market = probability_more if market_side == "MORE" else probability_less
     severe_missing = len(missing_data) >= 3
@@ -492,17 +494,19 @@ def _recommendation(
         return "AVOID", market_side, "Model disagrees with the market-preferred side."
     if severe_missing:
         return "PASS", "NONE", "Too much missing data for an actionable recommendation."
+    if model_market_edge <= 0:
+        return "PASS", "NONE", "Model probability does not clear the no-vig market probability."
 
     if noisy:
         if selected_prob >= 0.60 and confidence >= 68:
-            return "PLAY", model_side, "Noisy market clears stricter v0.2 model thresholds."
+            return "PLAY", model_side, f"Noisy market clears model thresholds with a {model_market_edge:+.1%} no-vig edge."
         if selected_prob >= 0.56 and confidence >= 58:
-            return "LEAN", model_side, "Noisy market has a modest edge but needs caution."
+            return "LEAN", model_side, f"Noisy market has a {model_market_edge:+.1%} no-vig edge but needs caution."
     else:
         if selected_prob >= 0.57 and confidence >= 65:
-            return "PLAY", model_side, "Player-history projection shows a meaningful edge."
+            return "PLAY", model_side, f"Player-history projection shows a {model_market_edge:+.1%} no-vig edge."
         if selected_prob >= 0.54 and confidence >= 55:
-            return "LEAN", model_side, "Player-history projection shows a modest edge."
+            return "LEAN", model_side, f"Player-history projection shows a modest {model_market_edge:+.1%} no-vig edge."
     return "PASS", "NONE", "Projection is close to the line or confidence is too low."
 
 

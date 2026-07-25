@@ -109,6 +109,7 @@ def grading_coverage() -> dict[str, Any]:
                 LEFT JOIN latest_projection lp ON lp.prop_snapshot_id = pps.id
                 LEFT JOIN recommendations r ON r.projection_id = lp.projection_id
                 LEFT JOIN outcomes o ON o.prop_snapshot_id = pps.id
+                WHERE pps.source != 'bovada_experimental'
                 """
             ).fetchall()
         )

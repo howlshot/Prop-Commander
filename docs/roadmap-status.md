@@ -5,7 +5,7 @@ This document compares the current implementation against the original MVP and f
 - `Prop_Commander_MVP_Build_Plan.docx`
 - `WNBA_Prop_Lab_Full_Product_Plan.docx`
 
-Current implementation reference: v0.9.1 manual quota guardrails, with `player_history_v3` active and v4 shadow evaluation available.
+Current implementation reference: v1.0 prediction reliability rebuild, with `player_history_v3` active and v3.1-v3.5/v4/v5 shadow evaluation available.
 
 ## Executive Summary
 
@@ -26,7 +26,7 @@ The biggest intentional change from the earlier roadmap is availability handling
 | Prop detail | Projection, confidence, recent profile, opponent context, AI summary | Partially Working | Evidence includes projection, logs, context, readiness, market-vs-model, corroboration, and conviction. Full AI analyst bridge remains optional/not central. |
 | ESPN stat warehouse | Schedule, scores, box scores, player logs | Working | ESPN ingestion normalizes teams, games, players, and logs. Response-shape changes are handled defensively. |
 | Entity matching | Deterministic source/name/team matching and overrides | Working | Safe verification, manual overrides, review queues, matching status, and team repair exist. |
-| Projection model | Minutes x weighted per-minute rate, strongest on core markets | Working / Evaluating | `player_history_v3` is active. v4 learned projections remain shadow-only until prospective activation gates pass. |
+| Projection model | Minutes x weighted per-minute rate, strongest on core markets | Working / Evaluating | `player_history_v3` is active. Rebound-only v3.5 and learned v4/v5 remain shadow-only until prospective activation gates pass. v5 currently does not clear its 3% MAE gate. |
 | Recommendation labels | PLAY / LEAN / PASS / AVOID with confidence | Working | Labels remain visible but actionability is gated by readiness. |
 | Readiness gating | Block low-quality or unsafe outputs | Working | Ready/limited/needs_review/unavailable states exist; ready edges require identity/log/context quality and usable availability. |
 | Availability / injuries | Official injury source plus manual fallback | Adjusted | Parser is conservative. v0.7.2 local default assumes available unless explicitly listed, with transparent policy-default metadata. Strict unknown-blocking mode remains supported. |
@@ -34,12 +34,12 @@ The biggest intentional change from the earlier roadmap is availability handling
 | Game environment | Spread, total, implied totals when available | Working | Stored from The Odds API game markets, surfaced in dashboard/evidence/readiness. |
 | Watchlist | Save props, track line movement and outcomes | Working | Exact offer and grouped watch support, event history, side-aware movement, readiness/availability changes. |
 | Grading/results | Grade final games and store outcomes | Working but data-dependent | Grading coverage depends on game reconciliation and matching/log coverage. |
-| Model Quality | Backtesting, calibration, CLV, performance analytics | Working but sample-dependent | Endpoints and UI exist. Usefulness depends on accumulated graded results and closing-line proxies. |
+| Model Quality | Backtesting, calibration, CLV, performance analytics | Working but sample-dependent | Prediction-time decisions are immutable and only exact prospective T-60 samples train calibration or count toward activation. Usefulness still depends on more dates, grades, and closing proxies. |
 | Closing-line proxy / CLV | Measure whether lines beat close | Working but refresh-dependent | Proxy comes from stored snapshots; quality depends on refresh cadence. |
 | Supplemental sources | Free-first exploration of public sources | Implemented as experimental | Bovada coverage probe/capture is supplemental-only and disabled by default. It never mutates trusted board rows. |
 | Scheduler | Refresh/capture jobs and daily workflow | Removed by design | Background execution was removed in v0.9.1 after duplicate quota spend. Manual operations and historical run records remain. |
 | Cloudflare remote access | Tunnel + Access-protected private origin | Documented, not fully validated here | Docs cover build/run, Access allowlist, route checks, mobile checks, and process caveats. A real tunnel test is still a deployment task. |
-| AI / Codex bridge | Local backend-mediated analyst bridge | Partially Implemented / Deferred | Optional bridge pattern exists; the main current evidence layer is deterministic conviction, not a full Codex-login analyst replacement. |
+| AI / Codex bridge | Local backend-mediated analyst bridge | Working as advisory context | Hermes supports slate context and focused edge reviews through FastAPI. It remains source-backed and advisory; it cannot alter availability, projections, readiness, or picks. |
 | Advanced modeling | On/off, rotations, play-by-play, defender context | Missing | Still intentionally out of scope. Current model avoids unsupported claims. |
 | Public accounts / payments | Out of scope | Missing by design | App remains private tooling. |
 
@@ -106,31 +106,29 @@ http://127.0.0.1:8000/dashboard
 | Conviction analytics have limited graded coverage | Conviction is not yet measurable without outcomes | Watch ready edges, collect snapshots, grade finals, then review `/model-quality`. |
 | Closing-line quality depends on refresh cadence | CLV proxy is only as good as stored pregame snapshots | Run intentional manual core/watchlist refreshes before tip. |
 | Injury parser coverage is conservative | Official reports may not parse safely enough for strict inference | Keep policy-default transparent; manually override explicit statuses. |
-| Full AI analyst bridge is not built | Prop explanations are deterministic rather than conversational analyst output | Build v0.8 or v0.9 AI analyst bridge after data quality is stable. |
+| Hermes analysis is not a predictive model | Web context can catch news and role risk, but should not manufacture numerical edges | Keep Hermes advisory and evaluate whether its warnings improve outcomes separately. |
 | Advanced rotation/on-off/play-by-play modeling is missing | Current model cannot claim usage-shift or lineup effects | Add richer data sources only after Model Quality proves current layers. |
 
 ## Recommended Next Version
 
-Recommended next version: `v0.7.3 Live Use + Conviction Evaluation`.
+Recommended next version: `v1.0 Prospective Reliability Collection`.
 
 Goal:
 
-- Use the current v0.7.2 board in real daily operation without adding new model complexity.
+- Accumulate enough immutable T-60 outcomes to compare production v3, v5 shadow, and the trusted market without retrospective leakage.
 
 Key changes:
 
-- Watch a small number of ready edges.
-- Run watchlist refreshes before games to capture movement.
-- Compute closing-line proxies.
-- Grade final games.
-- Evaluate conviction buckets, calibration, hit rate, projection error, and CLV overlap.
-- Follow the live-use workflow in `docs/conviction-evaluation.md`.
-- Only then decide whether the next build should prioritize AI analyst output, advanced model data, or deployment hardening.
+- Run intentional T-60 core + context captures on game days.
+- Preserve exact prediction decisions and market consensus at capture time.
+- Grade reconciled final games and report missing-log/identity exclusions explicitly.
+- Monitor paired v3/v5 MAE, Brier, log loss, market-family regressions, and date-bootstrap intervals.
+- Keep conviction descriptive and keep v5 shadow-only until every prospective gate passes.
 
 Acceptance criteria:
 
-- Ready edges can be watched from the live board.
-- Watchlist captures movement for those edges.
-- Finished games grade successfully.
-- `/model-quality/conviction` has nonzero graded coverage.
-- The report clearly separates useful signals from small-sample noise.
+- At least 200 paired prospective cluster-primary samples across 20 T-60 game dates.
+- v5 paired MAE improves by at least 3% and Brier by at least `0.005` versus v3.
+- Log loss does not regress and no major market-family MAE regresses by more than 5%.
+- Date-bootstrap intervals and sportsbook baseline comparisons are visible.
+- No shadow model changes production picks before a separately reviewed activation release.

@@ -211,10 +211,10 @@ def _capture_provenance(row: dict[str, Any], decision: datetime, start: datetime
                 """
                 SELECT * FROM context_refresh_runs
                 WHERE dry_run=0 AND status IN ('success','warning')
-                  AND datetime(started_at) <= datetime(?)
-                ORDER BY datetime(started_at) DESC,id DESC
+                  AND datetime(COALESCE(finished_at,started_at)) <= datetime(?)
+                ORDER BY datetime(COALESCE(finished_at,started_at)) DESC,id DESC
                 """,
-                (iso_timestamp(start),),
+                (iso_timestamp(decision),),
             ).fetchall()
         )
     context_run = next(
@@ -230,7 +230,7 @@ def _capture_provenance(row: dict[str, Any], decision: datetime, start: datetime
     if context_run:
         run_time = parse_timestamp(context_run.get("finished_at") or context_run.get("started_at"))
         age_minutes = (decision - run_time).total_seconds() / 60 if run_time else None
-        context_status = "stale" if run_time and (run_time < decision or (age_minutes is not None and age_minutes > 180)) else "clean"
+        context_status = "stale" if age_minutes is None or age_minutes < 0 or age_minutes > 180 else "clean"
         metadata = _json(context_run.get("metadata_json"), {})
         hermes = metadata.get("hermes") or {}
         hermes_reviewed = str(hermes.get("status") or hermes.get("result_status") or "").lower() in {"success", "warning"}
@@ -300,21 +300,33 @@ def record_evaluation_candidate(
     projection_id: int,
     recommendation_id: int,
     sample_mode: str = "prospective",
+    selection_method: str = "closest_trusted_snapshot_to_t60",
+    prefer_equal_distance: bool = False,
 ) -> dict[str, Any] | None:
     with connect() as conn:
         row = row_to_dict(
             conn.execute(
                 """
                 SELECT pps.*, pp.model_version, pp.as_of_time AS projection_as_of_time,
-                  pp.context_snapshot_json, g.commence_time, g.game_date,
+                  pp.context_snapshot_json,pp.evidence_json,pp.projected_mean,
+                  pp.probability_more,pp.probability_less,pp.prob_over,pp.prob_under,pp.confidence,
+                  r.label AS recommendation_label,r.side AS recommendation_side,
+                  pd.id AS prediction_decision_id,pd.decision_snapshot_json,
+                  mcs.id AS market_consensus_snapshot_id,
+                  g.commence_time, g.game_date,
                   ssr.sync_type, ssr.market_mode, ssr.metadata_json AS sync_metadata_json
                 FROM player_prop_snapshots pps
                 JOIN prop_projections pp ON pp.id = ?
+                JOIN recommendations r ON r.id = ?
+                LEFT JOIN prediction_decisions pd
+                  ON pd.prop_snapshot_id=pps.id AND pd.projection_id=pp.id AND pd.recommendation_id=r.id
+                LEFT JOIN market_consensus_snapshots mcs
+                  ON mcs.main_prop_snapshot_id=pps.id AND mcs.source_sync_run_id=pps.sync_run_id
                 JOIN games g ON g.id = pps.game_id
                 LEFT JOIN source_sync_runs ssr ON ssr.id=pps.sync_run_id
                 WHERE pps.id = ?
                 """,
-                (projection_id, prop_snapshot_id),
+                (projection_id, recommendation_id, prop_snapshot_id),
             ).fetchone()
         )
     if not row or row.get("source") != "the_odds_api":
@@ -329,6 +341,32 @@ def record_evaluation_candidate(
     target = start - timedelta(minutes=60)
     distance = int(classification["distance_seconds"] or 0)
     provenance = _capture_provenance(row, decision, start)
+    decision_snapshot = _json(row.get("decision_snapshot_json"), {})
+    if not decision_snapshot:
+        evidence = _json(row.get("evidence_json"), {})
+        raw_model = evidence.get("raw_model") or {}
+        decision_snapshot = {
+            "schema_version": "prediction_decision_legacy_fallback_v1",
+            "prop_snapshot_id": prop_snapshot_id,
+            "projection_id": projection_id,
+            "recommendation_id": recommendation_id,
+            "model_version": row.get("model_version"),
+            "decision_time": iso_timestamp(decision),
+            "raw_model": {
+                "label": raw_model.get("recommendation") or row.get("recommendation_label"),
+                "side": raw_model.get("side") or row.get("recommendation_side"),
+                "confidence": raw_model.get("confidence") if raw_model.get("confidence") is not None else row.get("confidence"),
+            },
+            "decision": {
+                "label": row.get("recommendation_label"),
+                "side": row.get("recommendation_side"),
+                "confidence": row.get("confidence"),
+                "probability_more": row.get("probability_more") if row.get("probability_more") is not None else row.get("prob_over"),
+                "probability_less": row.get("probability_less") if row.get("probability_less") is not None else row.get("prob_under"),
+                "projected_mean": row.get("projected_mean"),
+            },
+            "calibration": evidence.get("calibration") or {},
+        }
     values = (
         EVALUATION_POLICY,
         sample_mode,
@@ -344,7 +382,7 @@ def record_evaluation_candidate(
         iso_timestamp(decision),
         row.get("projection_as_of_time") or iso_timestamp(decision),
         distance,
-        "closest_trusted_snapshot_to_t60",
+        selection_method,
         classification["eligibility_status"],
         1,
         1 if classification["t60_qualified"] else 0,
@@ -362,6 +400,9 @@ def record_evaluation_candidate(
         provenance["offer_count"],
         provenance["game_context_snapshot_json"],
         provenance["capture_metadata_json"],
+        row.get("prediction_decision_id"),
+        json_dumps(decision_snapshot),
+        row.get("market_consensus_snapshot_id"),
     )
     with connect() as conn:
         existing = row_to_dict(
@@ -377,7 +418,10 @@ def record_evaluation_candidate(
             int(existing.get("t60_qualified") or 0) > int(classification["t60_qualified"])
             or (
                 int(existing.get("t60_qualified") or 0) == int(classification["t60_qualified"])
-                and int(existing["distance_seconds"]) <= distance
+                and (
+                    int(existing["distance_seconds"]) < distance
+                    or (int(existing["distance_seconds"]) == distance and not prefer_equal_distance)
+                )
             )
         ):
             return existing
@@ -391,8 +435,9 @@ def record_evaluation_candidate(
               minutes_to_tip, source_sync_run_id, context_run_id, context_review_status,
               availability_status, availability_source, availability_freshness,
               availability_policy_default, hermes_reviewed, bookmaker_count, offer_count,
-              game_context_snapshot_json, capture_metadata_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              game_context_snapshot_json, capture_metadata_json,prediction_decision_id,
+              decision_snapshot_json,market_consensus_snapshot_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(policy, sample_mode, game_id, player_id, prop_type, model_version)
             DO UPDATE SET
               prop_snapshot_id=excluded.prop_snapshot_id,
@@ -421,6 +466,9 @@ def record_evaluation_candidate(
               offer_count=excluded.offer_count,
               game_context_snapshot_json=excluded.game_context_snapshot_json,
               capture_metadata_json=excluded.capture_metadata_json,
+              prediction_decision_id=excluded.prediction_decision_id,
+              decision_snapshot_json=excluded.decision_snapshot_json,
+              market_consensus_snapshot_id=excluded.market_consensus_snapshot_id,
               updated_at=CURRENT_TIMESTAMP
             """,
             values,
@@ -442,6 +490,40 @@ def refresh_evaluation_provenance_for_sync(
     game_id: int | None = None,
     capture_source: str | None = None,
 ) -> dict[str, Any]:
+    consensus_params: list[Any] = [sync_run_id]
+    consensus_game_filter = ""
+    if game_id is not None:
+        consensus_game_filter = " AND mcs.game_id=?"
+        consensus_params.append(game_id)
+    with connect() as conn:
+        consensus_rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT mcs.main_prop_snapshot_id AS prop_snapshot_id,
+                  pp.id AS projection_id,r.id AS recommendation_id
+                FROM market_consensus_snapshots mcs
+                JOIN prop_projections pp ON pp.id=(
+                  SELECT MAX(candidate.id) FROM prop_projections candidate
+                  WHERE candidate.prop_snapshot_id=mcs.main_prop_snapshot_id
+                )
+                JOIN recommendations r ON r.id=(
+                  SELECT MAX(candidate.id) FROM recommendations candidate
+                  WHERE candidate.projection_id=pp.id
+                )
+                WHERE mcs.source_sync_run_id=?{consensus_game_filter}
+                """,
+                consensus_params,
+            ).fetchall()
+        )
+    for candidate in consensus_rows:
+        record_evaluation_candidate(
+            prop_snapshot_id=int(candidate["prop_snapshot_id"]),
+            projection_id=int(candidate["projection_id"]),
+            recommendation_id=int(candidate["recommendation_id"]),
+            selection_method="market_consensus_main_closest_to_t60",
+            prefer_equal_distance=True,
+        )
+
     params: list[Any] = [sync_run_id]
     game_filter = ""
     if game_id is not None:
@@ -583,6 +665,18 @@ def evaluation_integrity_status() -> dict[str, Any]:
                 "SELECT model_version, COUNT(*) AS count FROM probability_calibration_profiles WHERE active=1 GROUP BY model_version"
             ).fetchall()
         )
+        decision_coverage = row_to_dict(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN prediction_decision_id IS NOT NULL THEN 1 ELSE 0 END) AS immutable_decision_rows,
+                  SUM(CASE WHEN decision_snapshot_json IS NOT NULL AND decision_snapshot_json<>'{}' THEN 1 ELSE 0 END) AS frozen_payload_rows,
+                  SUM(CASE WHEN market_consensus_snapshot_id IS NOT NULL THEN 1 ELSE 0 END) AS market_consensus_rows
+                FROM model_evaluation_samples
+                WHERE sample_mode='prospective' AND t60_qualified=1
+                """
+            ).fetchone()
+        ) or {}
         snapshot_rows = rows_to_dicts(
             conn.execute(
                 """
@@ -602,6 +696,12 @@ def evaluation_integrity_status() -> dict[str, Any]:
         for row in samples
         if row.get("sample_mode") == "prospective" and row.get("eligibility_status") == "t60_qualified"
     ), default=0)
+    immutable_count = int(decision_coverage.get("immutable_decision_rows") or 0)
+    warnings: list[str] = []
+    if any(row.get("sample_mode") == "retrospective" for row in samples):
+        warnings.append("Retrospective T-60 samples are reconstructed and must not be mixed with prospective samples.")
+    if int(decision_coverage.get("total") or 0) > immutable_count:
+        warnings.append("Legacy T-60 samples without immutable prediction decisions are excluded from calibration and activation evidence.")
     return {
         "policy": EVALUATION_POLICY,
         "samples": samples,
@@ -609,9 +709,8 @@ def evaluation_integrity_status() -> dict[str, Any]:
         "excluded_from_t60": eligibility_counts["early_pregame"] + eligibility_counts["post_tip_ineligible"] + eligibility_counts["missing_time"],
         "projection_provenance": provenance,
         "active_calibration_profiles": profiles,
+        "immutable_decision_coverage": decision_coverage,
         "prospective_game_date_count": prospective_dates,
-        "calibration_eligible": prospective_dates >= 20,
-        "warnings": [
-            "Retrospective T-60 samples are reconstructed and must not be mixed with prospective samples."
-        ] if any(row.get("sample_mode") == "retrospective" for row in samples) else [],
+        "calibration_eligible": prospective_dates >= 20 and immutable_count >= 200,
+        "warnings": warnings,
     }

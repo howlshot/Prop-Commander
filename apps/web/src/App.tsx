@@ -26,6 +26,7 @@ import {
 import { api } from "./api";
 import type {
   AvailabilityReviewQueue,
+  BoardSourceState,
   BlockerSummary,
   ClosingLinesData,
   ClvReadiness,
@@ -59,11 +60,14 @@ import type {
   ProbabilityCalibrationStatus,
   ModelComparison,
   V4Validation,
+  V5Validation,
   V32Validation,
   V33Validation,
   V34Validation,
+  V35Validation,
   GameEnvironmentReliability,
   GameShockReliability,
+  ReboundPriceReliability,
   MarketBaselineStatus,
   ProspectiveReliability,
   SlateReview,
@@ -318,7 +322,8 @@ function refreshModeLabel(mode: string | null | undefined) {
     all: "All supported markets",
     watchlist_only: "Watchlist markets",
     game_context_only: "Game context only",
-    secondary_only: "Secondary markets"
+    secondary_only: "Secondary markets",
+    bovada_fallback: "Bovada fallback"
   };
   return labels[String(mode || "")] || String(mode || "Current mode").replace(/_/g, " ");
 }
@@ -966,19 +971,23 @@ function Dashboard() {
   const [selectedReadyEdges, setSelectedReadyEdges] = useState<Set<string>>(new Set());
   const [repairPlan, setRepairPlan] = useState<ReadinessRepairPlan | null>(null);
   const [contextResult, setContextResult] = useState<PreGameContextResult | null>(null);
+  const [boardSourceStatus, setBoardSourceStatus] = useState<BoardSourceState | null>(null);
+  const [sourceSwitching, setSourceSwitching] = useState(false);
 
   const load = useCallback(async () => {
     setError(null);
     setFallbackMessage(null);
     try {
-      const [grouped, watchlist, nextRepairPlan] = await Promise.all([
+      const [grouped, watchlist, nextRepairPlan, nextBoardSourceStatus] = await Promise.all([
         api.dashboardGrouped(includeSecondary),
         api.watchlist().catch(() => null),
-        api.readinessRepairPlan().catch(() => null)
+        api.readinessRepairPlan().catch(() => null),
+        api.bovadaBoardFallback().catch(() => null)
       ]);
       setGroupedData(grouped);
       setRawData(null);
       setRepairPlan(nextRepairPlan);
+      setBoardSourceStatus(nextBoardSourceStatus ?? grouped.board_source ?? null);
       if (watchlist) {
         setWatchedKeys(new Set(watchlist.items.map((item) => watchKey(item.group_key, item.watched_side, item.watched_bookmaker))));
       }
@@ -987,6 +996,7 @@ function Dashboard() {
       setFallbackMessage(`Grouped board unavailable. Showing raw board fallback. ${message}`);
       setGroupedData(null);
       setRepairPlan(null);
+      setBoardSourceStatus(null);
       const raw = await api.dashboard(includeSecondary);
       setRawData(raw);
     }
@@ -998,6 +1008,11 @@ function Dashboard() {
       .catch((err) => setError(err.message))
       .finally(() => setLoading(false));
   }, [load]);
+
+  const activeBoardSource = groupedData?.board_source ?? boardSourceStatus;
+  const usingBovada = activeBoardSource?.source === "bovada_experimental";
+  const latestBovadaRun = boardSourceStatus?.latest_supplemental_run;
+  const bovadaAvailable = usingBovada || Boolean(latestBovadaRun);
 
   const matchupById = useMemo(() => {
     const map = new Map<number, MatchupSummary>();
@@ -1108,19 +1123,56 @@ function Dashboard() {
   async function refresh() {
     setRefreshing(true);
     setError(null);
+    setWatchMessage(null);
     try {
-      const estimate = await api.estimateOddsRefresh({ market_mode: refreshMode, include_h2h: false });
-      const remaining = estimate.latest_requests_remaining ?? "unknown";
-      const confirmed = window.confirm(
-        `Refresh ${refreshMode?.replace(/_/g, " ")} markets for ${estimate.event_count} games? Estimated cost: ${estimate.estimated_total_credits} credits. Known remaining: ${remaining}.`
-      );
-      if (!confirmed) return;
-      await api.refreshToday({ market_mode: refreshMode, include_h2h: false, confirm_spend_quota: true });
+      if (usingBovada) {
+        const confirmed = window.confirm(
+          "Fetch the latest public Bovada WNBA lines and replace the provisional board? This spends no Odds API credits and remains excluded from trusted learning."
+        );
+        if (!confirmed) return;
+        await api.probeBovada({ sport: "wnba", dry_run: false, max_events: 12, store_raw: true });
+        await api.activateBovadaBoardFallback({ dry_run: false, confirm_experimental: true });
+        setWatchMessage("Bovada provisional board refreshed. Run pre-game context again before selecting edges.");
+      } else {
+        const estimate = await api.estimateOddsRefresh({ market_mode: refreshMode, include_h2h: false });
+        const remaining = estimate.latest_requests_remaining ?? "unknown";
+        const confirmed = window.confirm(
+          `Refresh ${refreshMode?.replace(/_/g, " ")} markets for ${estimate.event_count} games? Estimated cost: ${estimate.estimated_total_credits} credits. Known remaining: ${remaining}.`
+        );
+        if (!confirmed) return;
+        await api.refreshToday({ market_mode: refreshMode, include_h2h: false, confirm_spend_quota: true });
+      }
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Refresh failed");
     } finally {
       setRefreshing(false);
+    }
+  }
+
+  async function switchBoardSource(source: "the_odds_api" | "bovada_experimental") {
+    if ((usingBovada && source === "bovada_experimental") || (!usingBovada && source === "the_odds_api")) return;
+    setSourceSwitching(true);
+    setError(null);
+    setWatchMessage(null);
+    try {
+      if (source === "bovada_experimental") {
+        if (!bovadaAvailable) throw new Error("No stored Bovada probe is available. Run a Bovada refresh first.");
+        const confirmed = window.confirm(
+          "Switch to the latest stored Bovada board? It is experimental, single-book, and excluded from trusted grading and model learning."
+        );
+        if (!confirmed) return;
+        await api.activateBovadaBoardFallback({ dry_run: false, confirm_experimental: true });
+        setWatchMessage("Showing the latest stored Bovada provisional board. No provider call was made.");
+      } else {
+        await api.deactivateBovadaBoardFallback();
+        setWatchMessage("Showing the latest stored trusted Odds API board. No provider call or quota spend occurred.");
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Board source switch failed");
+    } finally {
+      setSourceSwitching(false);
     }
   }
 
@@ -1252,25 +1304,55 @@ function Dashboard() {
             {refreshModeLabel(boardFreshness?.market_mode)}: {currentMarkets || "stored player markets"}. Spreads and totals provide game context.
           </p>
         </div>
-        <div className="button-row">
-          <select className="refresh-mode-select" value={refreshMode} onChange={(event) => setRefreshMode(event.currentTarget.value as OddsRefreshPayload["market_mode"])} aria-label="Odds refresh mode">
-            <option value="core">Core + context</option>
-            <option value="core_props_only">Core props only</option>
-            <option value="major">Major + context</option>
-            <option value="watchlist_only">Watchlist only</option>
-            <option value="game_context_only">Game context only</option>
-          </select>
-          <button className="primary-button" onClick={refresh} disabled={refreshing}>
-            {refreshing ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
-            <span>{refreshing ? "Refreshing" : "Estimate + refresh"}</span>
-          </button>
+        <div className="hero-actions">
+          <div className="source-switcher" role="group" aria-label="Board data source">
+            <button
+              type="button"
+              className={`source-option ${!usingBovada ? "source-option-active" : ""}`}
+              onClick={() => switchBoardSource("the_odds_api")}
+              disabled={sourceSwitching || refreshing}
+              aria-pressed={!usingBovada}
+            >
+              <Database size={16} />
+              <span>Odds API<small>Trusted</small></span>
+            </button>
+            <button
+              type="button"
+              className={`source-option ${usingBovada ? "source-option-active source-option-experimental" : ""}`}
+              onClick={() => switchBoardSource("bovada_experimental")}
+              disabled={sourceSwitching || refreshing || !bovadaAvailable}
+              aria-pressed={usingBovada}
+              title={bovadaAvailable ? "Use the latest stored Bovada probe" : "No stored Bovada probe is available"}
+            >
+              <Gauge size={16} />
+              <span>Bovada<small>Experimental</small></span>
+            </button>
+          </div>
+          <span className="source-meta">
+            {sourceSwitching ? "Switching stored board source..." : `${activeBoardSource?.label ?? "Stored board"} · ${activeBoardSource?.provisional ? "provisional" : "trusted"}`}
+          </span>
+          <div className="button-row">
+            {!usingBovada && (
+              <select className="refresh-mode-select" value={refreshMode} onChange={(event) => setRefreshMode(event.currentTarget.value as OddsRefreshPayload["market_mode"])} aria-label="Odds refresh mode">
+                <option value="core">Core + context</option>
+                <option value="core_props_only">Core props only</option>
+                <option value="major">Major + context</option>
+                <option value="watchlist_only">Watchlist only</option>
+                <option value="game_context_only">Game context only</option>
+              </select>
+            )}
+            <button className="primary-button" onClick={refresh} disabled={refreshing || sourceSwitching}>
+              {refreshing ? <Loader2 className="animate-spin" size={18} /> : <RefreshCcw size={18} />}
+              <span>{refreshing ? "Refreshing" : usingBovada ? "Refresh Bovada" : "Estimate + refresh"}</span>
+            </button>
+          </div>
         </div>
       </section>
 
       {error && <Alert tone="danger" text={error} />}
       {watchMessage && <Alert tone={watchMessage.includes("failed") || watchMessage.includes("not") ? "danger" : "warning"} text={watchMessage} />}
       {fallbackMessage && <Alert tone="warning" text={fallbackMessage} />}
-      {boardFreshness?.sync_run_id && <Alert tone="info" text={`Board source refresh #${boardFreshness.sync_run_id}: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.finished_at ?? boardFreshness.started_at)} · ${refreshModeLabel(boardFreshness.market_mode)} · ${boardFreshness.offer_count} offers.`} />}
+      {boardFreshness?.sync_run_id && <Alert tone={boardFreshness.provisional ? "warning" : "info"} text={`${boardFreshness.source_label ?? "Board source"} refresh #${boardFreshness.sync_run_id}: ${asText(boardFreshness.status)} at ${fmtDate(boardFreshness.finished_at ?? boardFreshness.started_at)} · ${refreshModeLabel(boardFreshness.market_mode)} · ${boardFreshness.offer_count} offers${boardFreshness.provisional ? " · provisional / excluded from trusted learning" : ""}.`} />}
       {alerts.map((alert) => <Alert key={alert.message} tone={alert.level} text={alert.message} />)}
 
       <section className="metric-grid">
@@ -1931,6 +2013,11 @@ function GroupedMarketCard({
           />
         </div>
         <div className="grouped-labels">
+          {market.odds_source?.provisional && (
+            <InfoTip text="This line comes from the manually activated Bovada fallback. It is experimental and excluded from trusted grading and model learning.">
+              <span className="context-chip context-warning">Bovada provisional</span>
+            </InfoTip>
+          )}
           <InfoTip text={recommendationHelp(offer.recommendation)}>
             <span className={labelClass[offer.recommendation] ?? "label"}>{offer.recommendation}</span>
           </InfoTip>
@@ -2397,12 +2484,22 @@ function PropPage() {
   const shadowV34Environment = (shadowV34?.game_environment ?? {}) as Record<string, unknown>;
   const shadowV34Factors = (shadowV34Environment.factors ?? {}) as Record<string, Record<string, unknown>>;
   const shadowV34Coherence = (shadowV34?.team_scoring_coherence ?? {}) as Record<string, unknown>;
+  const shadowV35 = evidence?.shadow_projection_v3_5;
+  const shadowV35Probability = (shadowV35?.probability_model ?? {}) as Record<string, unknown>;
+  const shadowV35Opportunity = (shadowV35?.rebound_opportunity ?? {}) as Record<string, unknown>;
+  const shadowV35Posterior = (shadowV35Opportunity.capture_posterior ?? {}) as Record<string, unknown>;
   const shadowV4 = evidence?.shadow_projection_v4;
+  const shadowV5 = evidence?.shadow_projection_v5;
+  const shadowV5Minutes = (shadowV5?.minutes_projection ?? {}) as Record<string, unknown>;
+  const shadowV5Opportunity = (shadowV5?.opportunity_components ?? {}) as Record<string, unknown>;
 
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
       {watchMessage && <Alert tone="warning" text={watchMessage} />}
+      {evidence?.market.provisional && (
+        <Alert tone="warning" text="This prop uses the experimental Bovada fallback. Its projection is provisional and excluded from trusted grading and model learning." />
+      )}
       <section className="detail-hero">
         <div>
           <div className="eyebrow">{detail.bookmaker}</div>
@@ -2522,6 +2619,30 @@ function PropPage() {
             </>
           ) : <div className="empty-state">No v3.4 shadow exists for this prop. Production remains player_history_v3.</div>}
         </Panel>
+        {detail.prop_type === "player_rebounds" && (
+          <Panel title="v3.5 Rebound Opportunity Shadow" icon={Activity}>
+            {shadowV35 ? (
+              <>
+                <Alert tone="info" text="Shadow only. This model separates offensive and defensive rebound chances and is not used for live picks." />
+                <div className="stat-grid mt-3">
+                  <Stat label="Mean" value={fmtNum(shadowV35.projected_mean)} compact />
+                  <Stat label="Median" value={fmtNum(shadowV35.projected_median)} compact />
+                  <Stat label="More" value={fmtPct(shadowV35.probability_more)} compact />
+                  <Stat label="Less" value={fmtPct(shadowV35.probability_less)} compact />
+                  <Stat label="Push" value={fmtPct(shadowV35.probability_push)} compact />
+                  <Stat label="Own misses" value={fmtNum(maybeNumber(shadowV35Opportunity.expected_own_misses), 1)} compact />
+                  <Stat label="Opponent misses" value={fmtNum(maybeNumber(shadowV35Opportunity.expected_opponent_misses), 1)} compact />
+                  <Stat label="Offensive REB" value={fmtNum(maybeNumber(shadowV35Opportunity.offensive_rebound_mean), 2)} compact />
+                  <Stat label="Defensive REB" value={fmtNum(maybeNumber(shadowV35Opportunity.defensive_rebound_mean), 2)} compact />
+                  <Stat label="History" value={String(asNumber(shadowV35Opportunity.history_sample_size))} compact />
+                  <Stat label="Simulation weight" value={fmtPct(maybeNumber(shadowV35Probability.simulation_weight))} compact />
+                  <Stat label="Position prior" value={`${fmtPct(maybeNumber(shadowV35Posterior.position_oreb_prior))} O / ${fmtPct(maybeNumber(shadowV35Posterior.position_dreb_prior))} D`} compact />
+                </div>
+                <FactList title="Opportunity notes" items={(shadowV35Opportunity.warnings as string[] | undefined) ?? []} />
+              </>
+            ) : <div className="empty-state">No v3.5 rebound shadow exists for this prop. Production remains player_history_v3.</div>}
+          </Panel>
+        )}
         <Panel title="v4 Shadow Projection" icon={Gauge}>
           {shadowV4 ? (
             <>
@@ -2538,6 +2659,28 @@ function PropPage() {
               </div>
             </>
           ) : <div className="empty-state">No v4 shadow exists for this historical prop. v3 remains the production model.</div>}
+        </Panel>
+        <Panel title="v5 Cross-Fitted Component Shadow" icon={Gauge}>
+          {shadowV5 ? (
+            <>
+              <Alert tone="info" text="Shadow only. v5 uses time-safe component models and out-of-fold minutes; it cannot affect production picks." />
+              <div className="stat-grid mt-3">
+                <Stat label="Mean" value={fmtNum(shadowV5.projected_mean)} compact />
+                <Stat label="Median" value={fmtNum(shadowV5.projected_median)} compact />
+                <Stat label="10th" value={fmtNum(shadowV5.lower_bound)} compact />
+                <Stat label="90th" value={fmtNum(shadowV5.upper_bound)} compact />
+                <Stat label="More" value={fmtPct(shadowV5.probability_more)} compact />
+                <Stat label="Less" value={fmtPct(shadowV5.probability_less)} compact />
+                <Stat label="Push" value={fmtPct(shadowV5.probability_push)} compact />
+                <Stat label="Reliability" value={`${asText(shadowV5.reliability?.label, "-")} ${asNumber(shadowV5.reliability?.score)}`} compact />
+                <Stat label="Minutes" value={fmtNum(maybeNumber(shadowV5Minutes.mean), 1)} compact />
+                <Stat label="FGA" value={fmtNum(maybeNumber(shadowV5Opportunity.field_goals_attempted), 1)} compact />
+                <Stat label="3PA" value={fmtNum(maybeNumber(shadowV5Opportunity.three_pointers_attempted), 1)} compact />
+                <Stat label="FTA" value={fmtNum(maybeNumber(shadowV5Opportunity.free_throws_attempted), 1)} compact />
+              </div>
+              <FactList title="Reliability notes" items={shadowV5.reliability?.warnings ?? shadowV5.warnings ?? []} />
+            </>
+          ) : <div className="empty-state">No trained v5 artifact/shadow exists for this prop. Production remains player_history_v3.</div>}
         </Panel>
         <Panel title="Drivers and risks" icon={Activity}>
           <FactList title="Drivers" items={detail.drivers} />
@@ -3190,9 +3333,12 @@ function ModelQualityPage() {
   const [probabilityCalibration, setProbabilityCalibration] = useState<ProbabilityCalibrationStatus | null>(null);
   const [modelComparison, setModelComparison] = useState<ModelComparison | null>(null);
   const [v4Validation, setV4Validation] = useState<V4Validation | null>(null);
+  const [v5Validation, setV5Validation] = useState<V5Validation | null>(null);
   const [v32Validation, setV32Validation] = useState<V32Validation | null>(null);
   const [v33Validation, setV33Validation] = useState<V33Validation | null>(null);
   const [v34Validation, setV34Validation] = useState<V34Validation | null>(null);
+  const [v35Validation, setV35Validation] = useState<V35Validation | null>(null);
+  const [reboundPriceReliability, setReboundPriceReliability] = useState<ReboundPriceReliability | null>(null);
   const [gameEnvironmentReliability, setGameEnvironmentReliability] = useState<GameEnvironmentReliability | null>(null);
   const [gameShockReliability, setGameShockReliability] = useState<GameShockReliability | null>(null);
   const [marketBaseline, setMarketBaseline] = useState<MarketBaselineStatus | null>(null);
@@ -3212,7 +3358,7 @@ function ModelQualityPage() {
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     const reviewDate = chicagoDate();
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextV32Validation, nextV33Validation, nextV34Validation, nextGameEnvironment, nextGameShock, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextV5Validation, nextV32Validation, nextV33Validation, nextV34Validation, nextV35Validation, nextReboundPriceReliability, nextGameEnvironment, nextGameShock, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
@@ -3220,9 +3366,12 @@ function ModelQualityPage() {
       api.modelQualityProbabilityCalibration(),
       api.modelQualityModelComparison(),
       api.modelQualityV4Validation(),
+      api.modelQualityV5Validation(),
       api.modelQualityV32Validation(),
       api.modelQualityV33Validation(),
       api.modelQualityV34Validation(),
+      api.modelQualityV35Validation(),
+      api.modelQualityReboundPriceReliability(),
       api.modelQualityGameEnvironmentReliability(),
       api.modelQualityGameShockReliability(),
       api.modelQualitySlateReview(reviewDate),
@@ -3244,9 +3393,12 @@ function ModelQualityPage() {
     setProbabilityCalibration(nextProbabilityCalibration);
     setModelComparison(nextModelComparison);
     setV4Validation(nextV4Validation);
+    setV5Validation(nextV5Validation);
     setV32Validation(nextV32Validation);
     setV33Validation(nextV33Validation);
     setV34Validation(nextV34Validation);
+    setV35Validation(nextV35Validation);
+    setReboundPriceReliability(nextReboundPriceReliability);
     setGameEnvironmentReliability(nextGameEnvironment);
     setGameShockReliability(nextGameShock);
     setMarketBaseline(nextMarketBaseline);
@@ -3308,6 +3460,21 @@ function ModelQualityPage() {
       setBusy(false);
     }
   }
+  async function dryRunV5() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildV5(true);
+      const validation = (result.validation as Record<string, unknown> | undefined) ?? {};
+      setMessage(`v5 dry validation: ${asNumber(validation.prediction_count)} predictions across ${asNumber(validation.heldout_game_date_count)} held-out dates. No artifact or production pick was changed.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "v5 shadow validation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function dryRunV32() {
     setBusy(true);
     setMessage(null);
@@ -3346,6 +3513,20 @@ function ModelQualityPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "v3.4 shadow validation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function dryRunV35() {
+    setBusy(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const result = await api.rebuildV35(true);
+      setMessage(`v3.5 dry run projected ${asNumber(result.projected_rows)} rebound shadows with no provider calls or writes.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "v3.5 rebound shadow validation failed");
     } finally {
       setBusy(false);
     }
@@ -3473,6 +3654,18 @@ function ModelQualityPage() {
   const v34Active = (v34Prospective.active_v3 ?? {}) as Record<string, unknown>;
   const v34Shadow = (v34Prospective.shadow_v3_4 ?? {}) as Record<string, unknown>;
   const v34Gates = v34Validation?.activation_gates ?? {};
+  const v35Prospective = (v35Validation?.prospective ?? {}) as Record<string, unknown>;
+  const v35Active = (v35Prospective.active_v3 ?? {}) as Record<string, unknown>;
+  const v35Shadow = (v35Prospective.shadow_v3_5 ?? {}) as Record<string, unknown>;
+  const v35Retrospective = (v35Validation?.retrospective_observational ?? {}) as Record<string, unknown>;
+  const v35RetrospectiveActive = (v35Retrospective.active_v3 ?? {}) as Record<string, unknown>;
+  const v35RetrospectiveShadow = (v35Retrospective.shadow_v3_5 ?? {}) as Record<string, unknown>;
+  const v35Gates = v35Validation?.activation_gates ?? {};
+  const reboundPriceSummary = reboundPriceReliability?.summary ?? {};
+  const reboundSelected = reboundPriceReliability?.selected_offer ?? {};
+  const reboundConsensus = reboundPriceReliability?.consensus_line ?? {};
+  const reboundSelectedV3 = reboundSelected.active_v3 ?? {};
+  const reboundConsensusV3 = reboundConsensus.active_v3 ?? {};
   const environmentSummary = gameEnvironmentReliability?.summary ?? {};
   const gameShockSummary = gameShockReliability?.summary ?? {};
   const baselineSummary = marketBaseline?.summary ?? {};
@@ -3480,6 +3673,9 @@ function ModelQualityPage() {
   const prospectiveModels = prospectiveReliability?.models ?? {};
   const prospectiveActive = prospectiveModels.active_v3 ?? {};
   const prospectiveMarket = prospectiveModels.market_consensus ?? {};
+  const v5Comparison = v5Validation?.comparison;
+  const v5Active = v5Comparison?.active_v3 ?? {};
+  const v5Shadow = v5Comparison?.shadow_v5 ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -3628,6 +3824,51 @@ function ModelQualityPage() {
             <span>Dry run v3.4 shadows</span>
           </button>
         </Panel>
+        <Panel title="v3.5 Rebound Opportunity Reliability" icon={Activity}>
+          <Alert tone="info" text="Rebound-only shadow. Production v3, recommendation thresholds, board ordering, and pick volume are unchanged." />
+          <div className="stat-grid mt-3">
+            <Stat label="Paired rebounds" value={String(v35Validation?.paired_rebound_count ?? 0)} compact />
+            <Stat label="T-60 rebounds" value={String(v35Validation?.prospective_t60_count ?? 0)} compact />
+            <Stat label="T-60 dates" value={String(v35Validation?.prospective_t60_game_date_count ?? 0)} compact />
+            <Stat label="T-60 v3 MAE" value={fmtNum(maybeNumber(v35Active.mae), 3)} compact />
+            <Stat label="T-60 v3.5 MAE" value={fmtNum(maybeNumber(v35Shadow.mae), 3)} compact />
+            <Stat label="Observed v3 MAE" value={fmtNum(maybeNumber(v35RetrospectiveActive.mae), 3)} compact />
+            <Stat label="Observed v3.5 MAE" value={fmtNum(maybeNumber(v35RetrospectiveShadow.mae), 3)} compact />
+            <Stat label="Activation" value={v35Validation?.activation_eligible ? "Eligible" : "Shadow only"} compact />
+          </div>
+          <FactList
+            title="MORE / LESS observations"
+            items={(v35Validation?.by_side ?? []).map((row) => {
+              const active = (row.active_v3 ?? {}) as Record<string, unknown>;
+              const shadow = (row.shadow_v3_5 ?? {}) as Record<string, unknown>;
+              return `${asText(row.side)}: v3 ${fmtNum(maybeNumber(active.mae), 3)} MAE vs v3.5 ${fmtNum(maybeNumber(shadow.mae), 3)} across ${asNumber(active.count)} rows`;
+            })}
+          />
+          <FactList title="Activation blockers" items={Object.entries(v35Gates).filter(([, passed]) => !passed).map(([key]) => key.replace(/_/g, " "))} />
+          <button className="ghost-button mt-3" onClick={dryRunV35} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>Dry run rebound shadows</span>
+          </button>
+        </Panel>
+        <Panel title="Rebound Price Reliability" icon={Database}>
+          <Alert tone="info" text="Consensus is an evaluation benchmark only. It does not enter the projected mean or alter live picks." />
+          <div className="stat-grid mt-3">
+            <Stat label="Rebound rows" value={String(asNumber(reboundPriceSummary.paired_rebound_count))} compact />
+            <Stat label="Consensus cover" value={fmtPct(maybeNumber(reboundPriceSummary.consensus_coverage_rate))} compact />
+            <Stat label="2+ same-line books" value={String(asNumber(reboundPriceSummary.multiple_same_line_books))} compact />
+            <Stat label="Avg books" value={fmtNum(maybeNumber(reboundPriceSummary.average_bookmakers), 1)} compact />
+            <Stat label="Line dispersion" value={fmtNum(maybeNumber(reboundPriceSummary.average_line_dispersion), 2)} compact />
+            <Stat label="Selected v3 hit" value={fmtPct(maybeNumber(reboundSelectedV3.hit_rate))} compact />
+            <Stat label="Consensus v3 hit" value={fmtPct(maybeNumber(reboundConsensusV3.hit_rate))} compact />
+            <Stat label="Consensus v3 Brier" value={fmtNum(maybeNumber(reboundConsensusV3.brier), 3)} compact />
+          </div>
+          <FactList
+            title="Selected line vs consensus"
+            items={(reboundPriceReliability?.by_selected_consensus_line_gap ?? []).map((row) => `${asText(row.line_gap).replace(/_/g, " ")}: ${asNumber(row.count)} rows`)}
+          />
+          <FactList title="Recommendation" items={reboundPriceReliability?.recommendation ? [reboundPriceReliability.recommendation] : []} />
+          <FactList title="Price notes" items={reboundPriceReliability?.warnings ?? []} />
+        </Panel>
         <Panel title="Game Environment Diagnostics" icon={Gauge}>
           <div className="stat-grid">
             <Stat label="Games" value={String(asNumber(environmentSummary.game_count))} compact />
@@ -3721,6 +3962,29 @@ function ModelQualityPage() {
           <button className="ghost-button mt-3" onClick={dryRunV4} disabled={busy}>
             {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
             <span>Run local dry validation</span>
+          </button>
+        </Panel>
+        <Panel title="v5 Reliability Rebuild" icon={Gauge}>
+          <Alert
+            tone="info"
+            text="v5 is a cross-fitted, time-safe shadow model. It separates prediction reliability from model-versus-market edge and has no activation endpoint."
+          />
+          <div className="stat-grid mt-3">
+            <Stat label="Eligible T-60" value={String(v5Comparison?.eligible_sample_count ?? 0)} compact />
+            <Stat label="Paired shadows" value={String(v5Comparison?.paired_sample_count ?? 0)} compact />
+            <Stat label="Shadow cover" value={fmtPct(v5Comparison?.shadow_coverage_rate)} compact />
+            <Stat label="T-60 dates" value={String(v5Comparison?.game_date_count ?? 0)} compact />
+            <Stat label="v3 MAE" value={fmtNum(v5Active.mae, 3)} compact />
+            <Stat label="v5 MAE" value={fmtNum(v5Shadow.mae, 3)} compact />
+            <Stat label="v3 Brier" value={fmtNum(v5Active.brier, 3)} compact />
+            <Stat label="v5 Brier" value={fmtNum(v5Shadow.brier, 3)} compact />
+            <Stat label="Status" value="Shadow only" compact />
+          </div>
+          <V5ComparisonTable rows={v5Comparison?.by_market_family ?? []} />
+          <FactList title="Activation blockers" items={v5Validation?.activation.blockers ?? ["Train v5 and collect prospective T-60 shadows."]} />
+          <button className="ghost-button mt-3" onClick={dryRunV5} disabled={busy}>
+            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
+            <span>Run time-safe dry validation</span>
           </button>
         </Panel>
         <Panel title="Large Edge Failures" icon={AlertTriangle}>
@@ -4073,36 +4337,30 @@ function SettingsPage() {
   const [refreshResult, setRefreshResult] = useState<Record<string, unknown> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
-    const [settings, prepStatus, matchingStatus, matchingQueue, projectionAudit, injuryStatus, availabilityQueue, sources, validation, schedulerStatus, nextNotifications, nextContextStatus, retentionPlan, nextRepairPlan] = await Promise.all([
-      api.settings(),
-      api.dailyPrep(),
-      api.matchingStatus(),
-      api.matchingReviewQueue(),
-      api.projectionAudit(),
-      api.injuriesStatus(),
-      api.injuriesReviewQueue(),
-      api.sourceCoverage(),
-      api.sourceValidation(),
-      api.schedulerStatus(),
-      api.notifications(),
-      api.contextStatus(),
-      api.retentionPlan(),
-      api.readinessRepairPlan()
-    ]);
+    const settings = await api.settings();
     setData(settings);
-    setDailyPrep(prepStatus);
-    setMatching(matchingStatus);
-    setMatchingReview(matchingQueue);
-    setAudit(projectionAudit);
-    setInjuries(injuryStatus);
-    setAvailabilityReview(availabilityQueue);
-    setSourceCoverage(sources);
-    setSourceValidation(validation);
-    setScheduler(schedulerStatus);
-    setNotifications(nextNotifications);
-    setContextStatus(nextContextStatus);
-    setRetention(retentionPlan);
-    setRepairPlan(nextRepairPlan);
+
+    // Render core settings immediately, then prioritize lightweight operational controls.
+    const quickDiagnostics = await Promise.allSettled([
+      api.matchingStatus().then(setMatching),
+      api.matchingReviewQueue().then(setMatchingReview),
+      api.injuriesStatus().then(setInjuries),
+      api.injuriesReviewQueue().then(setAvailabilityReview),
+      api.sourceCoverage().then(setSourceCoverage),
+      api.sourceValidation().then(setSourceValidation),
+      api.schedulerStatus().then(setScheduler),
+      api.notifications().then(setNotifications),
+      api.contextStatus().then(setContextStatus),
+      api.retentionPlan().then(setRetention)
+    ]);
+    const heavyDiagnostics = await Promise.allSettled([
+      api.dailyPrep().then(setDailyPrep),
+      api.projectionAudit().then(setAudit),
+      api.readinessRepairPlan().then(setRepairPlan)
+    ]);
+    if ([...quickDiagnostics, ...heavyDiagnostics].some((result) => result.status === "rejected")) {
+      setError("Some Settings diagnostics could not be loaded. Core controls remain available.");
+    }
   }, []);
   useEffect(() => {
     load().catch((err) => setError(err.message));
@@ -4196,6 +4454,35 @@ function SettingsPage() {
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Bovada probe failed");
+    } finally {
+      setProbingBovada(false);
+    }
+  }
+  async function activateBovadaFallback(dryRun = false) {
+    setProbingBovada(true);
+    setError(null);
+    try {
+      if (!dryRun && !window.confirm("Activate the latest Bovada run as an experimental provisional board? It will not enter trusted grading or model learning.")) return;
+      setRefreshResult(await api.activateBovadaBoardFallback({
+        dry_run: dryRun,
+        confirm_experimental: !dryRun
+      }));
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bovada fallback activation failed");
+    } finally {
+      setProbingBovada(false);
+    }
+  }
+  async function deactivateBovadaFallback() {
+    if (!window.confirm("Return the board to the latest successful trusted Odds API sync?")) return;
+    setProbingBovada(true);
+    setError(null);
+    try {
+      setRefreshResult(await api.deactivateBovadaBoardFallback());
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bovada fallback deactivation failed");
     } finally {
       setProbingBovada(false);
     }
@@ -4303,9 +4590,13 @@ function SettingsPage() {
       {sourceCoverage && (
         <SourceCoverageSection
           coverage={sourceCoverage}
+          boardSource={(data.boardSource as BoardSourceState | undefined) ?? null}
           busy={probingBovada}
           onDryRun={() => probeBovada({ dry_run: true, max_events: 6, store_raw: false })}
           onProbe={() => probeBovada({ dry_run: false, max_events: 6, store_raw: true })}
+          onFallbackDryRun={() => activateBovadaFallback(true)}
+          onActivateFallback={() => activateBovadaFallback(false)}
+          onDeactivateFallback={deactivateBovadaFallback}
         />
       )}
       {sourceValidation && (
@@ -4778,14 +5069,22 @@ function ModelQualityReadiness({ quality }: { quality: Record<string, unknown> }
 
 function SourceCoverageSection({
   coverage,
+  boardSource,
   busy,
   onDryRun,
-  onProbe
+  onProbe,
+  onFallbackDryRun,
+  onActivateFallback,
+  onDeactivateFallback
 }: {
   coverage: SourceCoverage;
+  boardSource: BoardSourceState | null;
   busy: boolean;
   onDryRun: () => Promise<void>;
   onProbe: () => Promise<void>;
+  onFallbackDryRun: () => Promise<void>;
+  onActivateFallback: () => Promise<void>;
+  onDeactivateFallback: () => Promise<void>;
 }) {
   const bovada = coverage.sources.find((source) => asText(source.source) === "bovada_experimental") ?? {};
   const sevenDay = (bovada.seven_day as Record<string, unknown> | undefined) ?? {};
@@ -4811,6 +5110,29 @@ function SourceCoverageSection({
           <span>Probe Bovada</span>
         </button>
       </div>
+      <div className="button-row source-fallback-actions">
+        <button className="ghost-button" onClick={onFallbackDryRun} disabled={busy || !enabled}>
+          <Search size={16} />
+          <span>Preview fallback</span>
+        </button>
+        {boardSource?.provisional ? (
+          <button className="ghost-button" onClick={onDeactivateFallback} disabled={busy}>
+            <ShieldCheck size={16} />
+            <span>Return to trusted board</span>
+          </button>
+        ) : (
+          <button className="primary-button" onClick={onActivateFallback} disabled={busy || !enabled}>
+            <AlertTriangle size={16} />
+            <span>Activate provisional board</span>
+          </button>
+        )}
+      </div>
+      {boardSource?.provisional ? (
+        <Alert
+          tone="warning"
+          text={`Active board: ${boardSource.label}. Experimental lines are excluded from trusted grading and model learning${boardSource.expires_at ? ` and expire ${fmtDate(boardSource.expires_at)}` : ""}.`}
+        />
+      ) : null}
       <div className="stat-grid readiness-grid">
         <Stat label="Bovada events" value={asText(bovada.events, "0")} compact />
         <Stat label="Prop events" value={asText(bovada.events_with_player_props, "0")} compact />
@@ -4846,8 +5168,8 @@ function SourceCoverageSection({
         </table>
       </div>
       <div className="note">
-        Bovada is experimental and isolated from projections, CLV, grading, and trusted board data.
-        {enabled ? " Use dry-run first, then live probe only when you want supplemental rows." : " Set EXPERIMENTAL_BOVADA_ENABLED=true to enable probes."}
+        Bovada is experimental. Supplemental rows stay isolated unless the owner explicitly activates a provisional fallback board; fallback rows never enter trusted grading or model learning.
+        {enabled ? " Preview before activation and return to the trusted board at any time." : " Set EXPERIMENTAL_BOVADA_ENABLED=true to enable probes."}
       </div>
       {Array.isArray(bovada.warnings) && bovada.warnings.length ? <Alert tone="warning" text={asText(bovada.warnings[0])} /> : null}
       {Array.isArray(bovada.offers_by_market) && bovada.offers_by_market.length ? (
@@ -5797,6 +6119,40 @@ function QualityTable({ rows, labelKey }: { rows: Array<Record<string, unknown>>
               <td>{fmtPct(row.average_probability as number | null | undefined)}</td>
               <td>{fmtNum(row.average_confidence as number | null | undefined, 1)}</td>
               <td>{fmtNum(row.average_side_adjusted_clv as number | null | undefined, 2)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function V5ComparisonTable({ rows }: { rows: NonNullable<V5Validation["comparison"]>["by_market_family"] }) {
+  if (!rows.length) return <div className="empty-state">No paired prospective v5 shadows yet.</div>;
+  return (
+    <div className="mini-table-wrap">
+      <table className="mini-table quality-table">
+        <thead>
+          <tr>
+            <th>Market</th>
+            <th>Pairs</th>
+            <th>v3 MAE</th>
+            <th>v5 MAE</th>
+            <th>v3 Brier</th>
+            <th>v5 Brier</th>
+            <th>Market Brier</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.market_family}>
+              <td><strong>{row.market_family.replace(/_/g, " ")}</strong></td>
+              <td>{String(row.shadow_v5.count ?? 0)}</td>
+              <td>{fmtNum(row.active_v3.mae, 3)}</td>
+              <td>{fmtNum(row.shadow_v5.mae, 3)}</td>
+              <td>{fmtNum(row.active_v3.brier, 3)}</td>
+              <td>{fmtNum(row.shadow_v5.brier, 3)}</td>
+              <td>{fmtNum(row.market_baseline.brier, 3)}</td>
             </tr>
           ))}
         </tbody>

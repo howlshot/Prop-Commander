@@ -103,6 +103,22 @@ def _projection(prop_snapshot_id: int, *, context: dict | None = None) -> tuple[
                 (projection_id,),
             ).lastrowid
         )
+        decision_time = conn.execute(
+            "SELECT ingested_at FROM player_prop_snapshots WHERE id=?",
+            (prop_snapshot_id,),
+        ).fetchone()[0]
+        conn.execute(
+            """
+            INSERT INTO prediction_decisions(
+              prop_snapshot_id,projection_id,recommendation_id,model_version,decision_time,
+              label,side,confidence,probability_more,probability_less,decision_snapshot_json
+            ) VALUES (?,?,?,'player_history_v3',?,'PLAY','MORE',70,0.62,0.38,?)
+            """,
+            (
+                prop_snapshot_id,projection_id,recommendation_id,decision_time,
+                json_dumps({"decision": {"label": "PLAY", "side": "MORE", "confidence": 70}}),
+            ),
+        )
     return projection_id, recommendation_id
 
 
@@ -244,7 +260,7 @@ def test_t60_sample_persists_frozen_capture_provenance(temp_db: Path) -> None:
                 """
                 INSERT INTO context_refresh_runs(
                   status,started_at,finished_at,game_ids_json,include_ai,dry_run,metadata_json
-                ) VALUES ('success','2026-07-20T19:10:00Z','2026-07-20T19:11:00Z',?,0,0,?)
+                    ) VALUES ('success','2026-07-20T18:50:00Z','2026-07-20T18:55:00Z',?,0,0,?)
                 """,
                 (json_dumps([game_id]), json_dumps({"hermes": {"status": "success"}})),
             ).lastrowid

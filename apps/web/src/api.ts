@@ -1,6 +1,8 @@
 import type {
   DashboardData,
   AvailabilityReviewQueue,
+  BoardSourceState,
+  BovadaBoardFallbackPayload,
   BovadaProbePayload,
   EvidencePacket,
   GroupedDashboardData,
@@ -30,11 +32,15 @@ import type {
   ModelComparison,
   V4Comparison,
   V4Validation,
+  V5Comparison,
+  V5Validation,
   V32Validation,
   V33Validation,
   V34Validation,
+  V35Validation,
   GameEnvironmentReliability,
   GameShockReliability,
+  ReboundPriceReliability,
   MarketBaselineStatus,
   ProspectiveReliability,
   SlateReview,
@@ -128,6 +134,11 @@ export const api = {
   retentionPlan: () => request<RetentionPlan>("/storage/retention-plan"),
   probeBovada: (payload: BovadaProbePayload = {}) =>
     request<Record<string, unknown>>("/sources/bovada/probe", { method: "POST", body: JSON.stringify(payload) }),
+  bovadaBoardFallback: () => request<BoardSourceState>("/sources/bovada/board-fallback"),
+  activateBovadaBoardFallback: (payload: BovadaBoardFallbackPayload = {}) =>
+    request<Record<string, unknown>>("/sources/bovada/board-fallback/activate", { method: "POST", body: JSON.stringify(payload) }),
+  deactivateBovadaBoardFallback: () =>
+    request<Record<string, unknown>>("/sources/bovada/board-fallback/deactivate", { method: "POST" }),
   createGameLink: (payload: { odds_game_id: number; espn_game_id: number; confidence?: number; notes?: string | null; linked_by?: string | null }) =>
     request<Record<string, unknown>>("/reconciliation/link", { method: "POST", body: JSON.stringify(payload) }),
   deleteGameLink: (id: string | number) => request<Record<string, unknown>>(`/reconciliation/link/${id}`, { method: "DELETE" }),
@@ -144,9 +155,13 @@ export const api = {
     request<Record<string, unknown>>("/model-quality/probability-calibration/rebuild", { method: "POST", body: JSON.stringify(payload) }),
   modelQualityModelComparison: () => request<ModelComparison>("/model-quality/model-comparison"),
   modelQualityV4Validation: () => request<V4Validation>("/model-quality/v4-validation"),
+  modelQualityV5Validation: () => request<V5Validation>("/model-quality/v5-validation"),
+  modelQualityV3V5Comparison: () => request<V5Comparison>("/model-quality/v3-v5-comparison"),
   modelQualityV32Validation: () => request<V32Validation>("/model-quality/v3-2-validation"),
   modelQualityV33Validation: () => request<V33Validation>("/model-quality/v3-3-validation"),
   modelQualityV34Validation: () => request<V34Validation>("/model-quality/v3-4-validation"),
+  modelQualityV35Validation: () => request<V35Validation>("/model-quality/v3-5-validation"),
+  modelQualityReboundPriceReliability: () => request<ReboundPriceReliability>("/model-quality/rebound-price-reliability"),
   modelQualityGameEnvironmentReliability: () => request<GameEnvironmentReliability>("/model-quality/game-environment-reliability"),
   modelQualityGameShockReliability: () => request<GameShockReliability>("/model-quality/game-shock-reliability"),
   modelQualityMarketBaseline: () => request<MarketBaselineStatus>("/model-quality/market-baseline"),
@@ -160,9 +175,13 @@ export const api = {
     request<Record<string, unknown>>("/model-training/v3-3/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   rebuildV34: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v3-4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
+  rebuildV35: (dryRun = true) =>
+    request<Record<string, unknown>>("/model-training/v3-5/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   modelQualityV3V4Comparison: () => request<V4Comparison>("/model-quality/v3-v4-comparison"),
   rebuildV4: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
+  rebuildV5: (dryRun = true) =>
+    request<Record<string, unknown>>("/model-training/v5/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   activateV4: () => request<Record<string, unknown>>("/model-training/v4/activate", { method: "POST" }),
   modelQualityConviction: () => request<ModelQualityConviction>("/model-quality/conviction"),
   convictionEvaluationRun: (payload: ConvictionEvaluationRunPayload = {}) =>

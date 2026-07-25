@@ -53,6 +53,8 @@ from ..services.projection_v3_1 import rebuild_v3_1_shadows
 from ..services.projection_v3_2 import rebuild_v3_2_shadows
 from ..services.projection_v3_3 import rebuild_v3_3_shadows
 from ..services.projection_v3_4 import rebuild_v3_4_shadows
+from ..services.projection_v3_5 import rebuild_v3_5_shadows
+from ..services.projection_v5 import rebuild_v5
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -70,6 +72,8 @@ from ..services.model_v4_quality import activate_v4, v3_v4_comparison, v4_valida
 from ..services.model_v3_2_quality import slate_review, v3_2_validation
 from ..services.model_v3_3_quality import game_environment_reliability, v3_3_validation
 from ..services.model_v3_4_quality import game_shock_reliability, v3_4_validation
+from ..services.model_v3_5_quality import rebound_price_reliability, v3_5_validation
+from ..services.model_v5_quality import v3_v5_comparison, v5_validation
 from ..services.probability_calibration import (
     model_comparison,
     probability_calibration_status,
@@ -81,6 +85,7 @@ from ..services.pre_game_context import build_context_packet, context_status, pr
 from ..services.readiness_repair import readiness_repair_plan, run_readiness_repair, watch_ready_edges_from_readiness
 from ..services.reconciliation_audit import create_manual_link, reconciliation_audit, unlink_game
 from ..services.source_coverage import source_coverage
+from ..services.board_sources import activate_bovada_fallback, board_source_status, deactivate_bovada_fallback
 from ..services.source_validation import capture_history, capture_sources, source_validation
 from ..services.scheduler import (
     list_scheduler_jobs,
@@ -279,6 +284,12 @@ class SourceProbeIn(BaseModel):
     max_events: int | None = None
     detail_events_only: bool = False
     store_raw: bool = True
+
+
+class BovadaBoardFallbackIn(BaseModel):
+    supplemental_run_id: int | None = None
+    dry_run: bool = True
+    confirm_experimental: bool = False
 
 
 class SourceCaptureIn(BaseModel):
@@ -741,6 +752,31 @@ async def post_bovada_probe(payload: SourceProbeIn | None = None) -> dict[str, A
         store_raw=payload.store_raw,
     )
     return result.to_dict()
+
+
+@router.get("/sources/bovada/board-fallback")
+async def get_bovada_board_fallback() -> dict[str, Any]:
+    return board_source_status()
+
+
+@router.post("/sources/bovada/board-fallback/activate")
+async def post_bovada_board_fallback(payload: BovadaBoardFallbackIn | None = None) -> dict[str, Any]:
+    payload = payload or BovadaBoardFallbackIn()
+    try:
+        return activate_bovada_fallback(
+            supplemental_run_id=payload.supplemental_run_id,
+            dry_run=payload.dry_run,
+            confirm_experimental=payload.confirm_experimental,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.post("/sources/bovada/board-fallback/deactivate")
+async def post_deactivate_bovada_board_fallback() -> dict[str, Any]:
+    return deactivate_bovada_fallback()
 
 
 @router.post("/sources/capture")
@@ -1413,6 +1449,21 @@ async def get_model_quality_game_shock_reliability() -> dict[str, Any]:
     return game_shock_reliability()
 
 
+@router.post("/model-training/v3-5/rebuild")
+async def post_model_training_v3_5_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v3_5_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
+
+
+@router.get("/model-quality/v3-5-validation")
+async def get_model_quality_v3_5_validation() -> dict[str, Any]:
+    return v3_5_validation()
+
+
+@router.get("/model-quality/rebound-price-reliability")
+async def get_model_quality_rebound_price_reliability() -> dict[str, Any]:
+    return rebound_price_reliability()
+
+
 @router.get("/model-quality/game-environment-reliability")
 async def get_model_quality_game_environment_reliability() -> dict[str, Any]:
     return game_environment_reliability()
@@ -1429,6 +1480,21 @@ async def get_model_quality_slate_review(game_date: str = Query(...)) -> dict[st
 @router.get("/model-quality/v4-validation")
 async def get_model_quality_v4_validation() -> dict[str, Any]:
     return v4_validation()
+
+
+@router.post("/model-training/v5/rebuild")
+async def post_model_training_v5_rebuild(payload: ModelV4RebuildIn | None = None) -> dict[str, Any]:
+    return rebuild_v5(dry_run=(payload or ModelV4RebuildIn()).dry_run)
+
+
+@router.get("/model-quality/v5-validation")
+async def get_model_quality_v5_validation() -> dict[str, Any]:
+    return v5_validation()
+
+
+@router.get("/model-quality/v3-v5-comparison")
+async def get_model_quality_v3_v5_comparison() -> dict[str, Any]:
+    return v3_v5_comparison()
 
 
 @router.get("/model-quality/v3-v4-comparison")

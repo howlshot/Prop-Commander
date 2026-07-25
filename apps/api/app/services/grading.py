@@ -117,6 +117,7 @@ def grade_final_games() -> dict[str, Any]:
                   FROM outcomes o
                   WHERE o.prop_snapshot_id = pps.id
                 )
+                  AND pps.source != 'bovada_experimental'
                 ORDER BY pps.id ASC
                 """
             ).fetchall()

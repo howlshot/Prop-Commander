@@ -34,40 +34,36 @@ def _training_rows(model_version: str) -> list[dict[str, Any]]:
         rows = rows_to_dicts(
             conn.execute(
                 """
-                WITH latest_projection AS (
-                  SELECT MAX(id) AS projection_id, prop_snapshot_id
-                  FROM prop_projections
-                  WHERE model_version = ?
-                  GROUP BY prop_snapshot_id
-                )
                 SELECT
                   pps.id AS prop_snapshot_id,
-                  pps.game_id,
-                  pps.player_id,
-                  pps.prop_type,
-                  COALESCE(eg.game_date, g.game_date, SUBSTR(g.commence_time, 1, 10), SUBSTR(o.graded_at, 1, 10)) AS game_date,
+                  mes.game_id,
+                  mes.player_id,
+                  mes.prop_type,
+                  mes.game_date,
                   pp.model_version,
-                  pp.confidence,
-                  pp.probability_more,
-                  pp.probability_less,
+                  pd.confidence,
+                  pd.probability_more,
+                  pd.probability_less,
                   pp.raw_probability_more,
                   pp.raw_probability_less,
                   pp.empirical_probability_more,
                   pp.empirical_probability_less,
-                  r.label,
-                  r.side,
+                  pd.label,
+                  pd.side,
                   gr.hit
-                FROM latest_projection lp
-                JOIN prop_projections pp ON pp.id = lp.projection_id
-                JOIN player_prop_snapshots pps ON pps.id = pp.prop_snapshot_id
-                JOIN games g ON g.id = pps.game_id
+                FROM model_evaluation_samples mes
+                JOIN prop_projections pp ON pp.id=mes.projection_id
+                JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
+                JOIN recommendations r ON r.id=mes.recommendation_id
+                JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
                 JOIN outcomes o ON o.prop_snapshot_id = pps.id
-                JOIN graded_results gr ON gr.outcome_id = o.id
-                LEFT JOIN recommendations r ON r.projection_id = pp.id
-                LEFT JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id AND gsl.deleted_at IS NULL
-                LEFT JOIN games eg ON eg.id = gsl.espn_game_id
-                WHERE gr.hit IN (0, 1)
-                  AND datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)
+                JOIN graded_results gr ON gr.outcome_id=o.id AND gr.recommendation_id=mes.recommendation_id
+                WHERE mes.model_version=?
+                  AND mes.sample_mode='prospective'
+                  AND mes.t60_qualified=1
+                  AND mes.pregame_eligible=1
+                  AND mes.prediction_decision_id IS NOT NULL
+                  AND gr.hit IN (0, 1)
                 """,
                 (model_version,),
             ).fetchall()

@@ -43,6 +43,7 @@ def _candidate_from_market(market: dict[str, Any]) -> dict[str, Any]:
         "conviction": conviction,
         "market_vs_model": market_vs_model,
         "context_review": context_review,
+        "odds_source": market.get("odds_source") or {},
         "warnings": [
             "Availability is policy-default assumed available."
             for _ in [0]
@@ -56,15 +57,15 @@ def _candidate_from_market(market: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _sort_key(candidate: dict[str, Any]) -> tuple[float, float, float]:
-    conviction = candidate.get("conviction") or {}
+def _sort_key(candidate: dict[str, Any]) -> tuple[float, float, float, float]:
     market_vs_model = candidate.get("market_vs_model") or {}
     context_review = candidate.get("context_review") or {}
+    readiness = candidate.get("readiness") or {}
     clean_bonus = 1.0 if context_review.get("context_review_status") == "clean" else 0.0
     return (
         clean_bonus,
-        _num(conviction.get("score")),
         _num(market_vs_model.get("raw_probability_edge")),
+        _num(readiness.get("score")),
         _num(candidate.get("confidence")),
     )
 
@@ -87,8 +88,8 @@ def conviction_evaluation_run(
         candidate
         for candidate in all_candidates
         if ((candidate.get("readiness") or {}).get("actionable"))
-        and str((candidate.get("conviction") or {}).get("label") or "").lower() in allowed_labels
-        and _num((candidate.get("conviction") or {}).get("score")) >= float(min_conviction_score)
+        and str(candidate.get("recommendation") or "").lower() in allowed_labels
+        and _num((candidate.get("market_vs_model") or {}).get("raw_probability_edge")) > 0
         and candidate.get("prop_snapshot_id")
     ]
     candidates.sort(key=_sort_key, reverse=True)
@@ -111,8 +112,14 @@ def conviction_evaluation_run(
         candidate
         for candidate in exposure_eligible
         if (candidate.get("context_review") or {}).get("context_review_status") == "clean"
+        and (candidate.get("odds_source") or {}).get("learning_eligible", True)
     ]
     review_candidates = [candidate for candidate in exposure_eligible if candidate not in clean_candidates]
+    provisional_candidates = [
+        candidate
+        for candidate in exposure_eligible
+        if (candidate.get("odds_source") or {}).get("provisional")
+    ]
     if selected_ids:
         selected = [candidate for candidate in candidates if str(candidate.get("group_id")) in selected_ids][: max(0, int(max_watch_count))]
     else:
@@ -163,6 +170,8 @@ def conviction_evaluation_run(
         next_actions.insert(0, "Approve watching selected candidates when ready to create evaluation samples.")
     elif watch_ready_edges and not selected_ids and review_candidates:
         next_actions.insert(0, "Context-warning candidates were not auto-watched; select them explicitly after review.")
+    if provisional_candidates:
+        next_actions.insert(0, "Provisional-source candidates require explicit selection and are excluded from trusted evaluation.")
 
     return {
         "dry_run": dry_run,
@@ -173,6 +182,11 @@ def conviction_evaluation_run(
             "labels": sorted(allowed_labels),
             "selected_group_ids": sorted(selected_ids),
             "max_candidates_per_game": per_game_limit,
+            "legacy_min_conviction_score_ignored_for_ranking": min_conviction_score,
+        },
+        "ranking_policy": {
+            "basis": ["context_cleanliness", "positive_no_vig_edge", "readiness_score", "stored_confidence"],
+            "conviction_role": "advisory_display_only",
         },
         "coverage_summary": {
             "ready_edges": len(ready_edges),
@@ -182,6 +196,7 @@ def conviction_evaluation_run(
             "selected_candidates": len(selected),
             "clean_candidates": len(clean_candidates),
             "context_review_candidates": len(review_candidates),
+            "provisional_source_candidates": len(provisional_candidates),
             "selected_context_review_candidates": review_selected_count,
             "policy_default_availability_candidates": policy_default_count,
             "active_watchlist": (list_watchlist_items().get("summary") or {}).get("active"),
@@ -189,6 +204,7 @@ def conviction_evaluation_run(
         "candidates": selected,
         "clean_candidates": clean_candidates[: max(0, int(max_watch_count))],
         "context_review_candidates": review_candidates[: max(0, int(max_watch_count))],
+        "provisional_source_candidates": provisional_candidates[: max(0, int(max_watch_count))],
         "game_exposure_excluded": exposure_excluded,
         "created_count": created,
         "duplicate_count": duplicates,

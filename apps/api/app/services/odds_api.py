@@ -13,6 +13,7 @@ import httpx
 from ..config import get_settings, redact_url
 from ..db import connect, json_dumps
 from ..markets import ALL_MARKETS, MAJOR_MARKETS, MARKET_LABELS, SECONDARY_MARKETS
+from .decision_records import store_prediction_decision
 from .entity_matching import normalize_name
 from .evaluation_integrity import record_evaluation_candidate, refresh_evaluation_provenance_for_sync
 from .game_reconciliation import reconcile_games
@@ -22,6 +23,8 @@ from .projections import distribution_stub, project_prop, project_prop_v2, proje
 from .projection_v3_2 import project_prop_v3_2, store_v3_2_shadow
 from .projection_v3_3 import project_prop_v3_3, store_v3_3_shadow
 from .projection_v3_4 import project_prop_v3_4, store_v3_4_shadow
+from .projection_v3_5 import project_prop_v3_5, store_v3_5_shadow
+from .projection_v5 import project_v5_shadow, store_v5_shadow
 from .projection_v4 import project_v4_shadow, store_v4_shadow
 from .queries import latest_sync
 from .temporal import projection_cutoff
@@ -562,7 +565,15 @@ def _seed_market_table() -> None:
 
 def _insert_projection(prop_snapshot_id: int) -> None:
     with connect() as conn:
-        snapshot = conn.execute("SELECT * FROM player_prop_snapshots WHERE id = ?", (prop_snapshot_id,)).fetchone()
+        snapshot = conn.execute(
+            """
+            SELECT pps.*,g.home_team,g.away_team,g.commence_time,g.game_date,g.status AS game_status
+            FROM player_prop_snapshots pps
+            JOIN games g ON g.id=pps.game_id
+            WHERE pps.id=?
+            """,
+            (prop_snapshot_id,),
+        ).fetchone()
         if snapshot is None:
             return
         snapshot_dict = dict(snapshot)
@@ -574,7 +585,9 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         shadow_v3_2 = project_prop_v3_2(snapshot_dict, context=context)
         shadow_v3_3 = project_prop_v3_3(snapshot_dict, context=context)
         shadow_v3_4 = project_prop_v3_4(snapshot_dict, context=context)
+        shadow_v3_5 = project_prop_v3_5(snapshot_dict, context=context, base_result=shadow_v3_4)
         shadow_v4 = project_v4_shadow(snapshot_dict, context=context)
+        shadow_v5 = project_v5_shadow(snapshot_dict, context=context)
         cur = conn.execute(
             """
             INSERT INTO prop_projections(
@@ -638,6 +651,10 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             comparison_probability = shadow_v3_4.evidence.setdefault("probability_model", {})
             comparison_probability["current_empirical_hybrid_more"] = projection.empirical_probability_more
             comparison_probability["current_empirical_hybrid_less"] = projection.empirical_probability_less
+        if shadow_v3_5 is not None:
+            comparison_probability = shadow_v3_5.evidence.setdefault("probability_model", {})
+            comparison_probability["current_empirical_hybrid_more"] = projection.empirical_probability_more
+            comparison_probability["current_empirical_hybrid_less"] = projection.empirical_probability_less
         if shadow_v2 is not None:
             conn.execute(
                 """
@@ -681,7 +698,9 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         store_v3_2_shadow(prop_snapshot_id, shadow_v3_2, conn=conn)
         store_v3_3_shadow(prop_snapshot_id, shadow_v3_3, conn=conn)
         store_v3_4_shadow(prop_snapshot_id, shadow_v3_4, conn=conn)
+        store_v3_5_shadow(prop_snapshot_id, shadow_v3_5, conn=conn)
         store_v4_shadow(prop_snapshot_id, shadow_v4, conn=conn)
+        store_v5_shadow(prop_snapshot_id, shadow_v5, conn=conn)
         recommendation = conn.execute(
             """
             INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json)
@@ -709,6 +728,14 @@ def _insert_projection(prop_snapshot_id: int) -> None:
             (projection_id, json_dumps(distribution_stub(projection.projected_mean, snapshot["line_value"], snapshot["prop_type"]))),
         )
         recommendation_id = int(recommendation.lastrowid)
+        store_prediction_decision(
+            snapshot=snapshot_dict,
+            projection=projection,
+            projection_id=projection_id,
+            recommendation_id=recommendation_id,
+            context=context,
+            conn=conn,
+        )
     record_evaluation_candidate(
         prop_snapshot_id=prop_snapshot_id,
         projection_id=projection_id,
@@ -993,8 +1020,9 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
             "reconciliation": reconciliation,
         }
     except Exception as exc:
-        _finish_sync_run(sync_run_id, "failed", str(exc))
-        raise
+        message = redact_url(str(exc))
+        _finish_sync_run(sync_run_id, "failed", message)
+        raise RuntimeError(message) from exc
     finally:
         _release_refresh_lock(lock_owner)
 
@@ -1118,7 +1146,8 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
             "reconciliation": reconciliation,
         }
     except Exception as exc:
-        _finish_sync_run(sync_run_id, "failed", str(exc))
-        raise
+        message = redact_url(str(exc))
+        _finish_sync_run(sync_run_id, "failed", message)
+        raise RuntimeError(message) from exc
     finally:
         _release_refresh_lock(lock_owner)

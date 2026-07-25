@@ -42,21 +42,23 @@ def _training_rows(model_version: str) -> list[dict[str, Any]]:
     with connect() as conn:
         rows = rows_to_dicts(conn.execute(
             """
-            SELECT pps.id AS prop_snapshot_id, pps.game_id, pps.player_id, pps.prop_type,
-                   COALESCE(eg.game_date,g.game_date,SUBSTR(g.commence_time,1,10)) AS game_date,
+            SELECT pps.id AS prop_snapshot_id, mes.game_id, mes.player_id, mes.prop_type,
+                   mes.game_date,
                    pp.projected_mean, pp.evidence_json, gr.projection_error,
-                   r.label, pp.confidence
-            FROM graded_results gr
-            JOIN outcomes o ON o.id=gr.outcome_id
-            JOIN player_prop_snapshots pps ON pps.id=o.prop_snapshot_id
-            JOIN games g ON g.id=pps.game_id
-            JOIN recommendations r ON r.id=gr.recommendation_id
-            JOIN prop_projections pp ON pp.id=r.projection_id
-            LEFT JOIN game_source_links gsl ON gsl.odds_game_id=pps.game_id AND gsl.deleted_at IS NULL
-            LEFT JOIN games eg ON eg.id=gsl.espn_game_id
-            WHERE pp.model_version=?
+                   pd.label, pd.confidence
+            FROM model_evaluation_samples mes
+            JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
+            JOIN prop_projections pp ON pp.id=mes.projection_id
+            JOIN recommendations r ON r.id=mes.recommendation_id
+            JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
+            JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id
+            JOIN graded_results gr ON gr.outcome_id=o.id AND gr.recommendation_id=mes.recommendation_id
+            WHERE mes.model_version=?
+              AND mes.sample_mode='prospective'
+              AND mes.t60_qualified=1
+              AND mes.pregame_eligible=1
+              AND mes.prediction_decision_id IS NOT NULL
               AND o.result IN ('hit','miss')
-              AND datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)
             """,
             (model_version,),
         ).fetchall())
@@ -86,7 +88,7 @@ def rebuild_context_adjustment_profiles(*, model_version: str = "player_history_
         dates = sorted({str(row.get("game_date")) for row in selected if row.get("game_date")})
         shrinkage = len(selected) / (len(selected) + SHRINKAGE_PRIOR)
         residual_mean = mean(residuals) if residuals else 0.0
-        adjustment = max(-MAX_ADJUSTMENT, min(MAX_ADJUSTMENT, -residual_mean * shrinkage))
+        adjustment = max(-MAX_ADJUSTMENT, min(MAX_ADJUSTMENT, residual_mean * shrinkage))
         active = len(selected) >= MIN_SAMPLES and len(dates) >= MIN_GAME_DATES
         profiles.append({
             "factor": factor, "segment": segment, "market_family": family,

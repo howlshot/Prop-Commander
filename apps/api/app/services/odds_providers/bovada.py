@@ -26,7 +26,7 @@ TEAM_BY_ABBR = {
     "GSV": "Golden State Valkyries",
     "IND": "Indiana Fever",
     "LVA": "Las Vegas Aces",
-    "LAS": "Las Vegas Aces",
+    "LAS": "Los Angeles Sparks",
     "LA": "Los Angeles Sparks",
     "LASP": "Los Angeles Sparks",
     "MIN": "Minnesota Lynx",
@@ -34,7 +34,9 @@ TEAM_BY_ABBR = {
     "NY": "New York Liberty",
     "PHO": "Phoenix Mercury",
     "PHX": "Phoenix Mercury",
+    "POR": "Portland Fire",
     "SEA": "Seattle Storm",
+    "TOR": "Toronto Tempo",
     "WAS": "Washington Mystics",
     "WSH": "Washington Mystics",
 }
@@ -365,7 +367,8 @@ class BovadaExperimentalProvider:
         metadata: dict[str, Any],
     ) -> None:
         with connect() as conn:
-            conn.execute(
+            run_id = int(
+                conn.execute(
                 """
                 INSERT INTO supplemental_source_runs(
                   source, provider, status, started_at, finished_at, fetched_events,
@@ -386,6 +389,7 @@ class BovadaExperimentalProvider:
                     json_dumps(warnings),
                     json_dumps(metadata),
                 ),
+                ).lastrowid
             )
             for offer in offers:
                 conn.execute(
@@ -396,9 +400,10 @@ class BovadaExperimentalProvider:
                       game_id, player_id, player_name, team_name, opponent_name, prop_type,
                       market_label, line_value, over_price, under_price, bookmaker,
                       source_updated_at, confidence, parse_status, raw_ref_id, metadata_json,
+                      supplemental_run_id,
                       updated_at
                     )
-                    VALUES (?, ?, 'basketball', 'WNBA', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    VALUES (?, ?, 'basketball', 'WNBA', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
                     """,
                     (
                         self.source_name,
@@ -425,6 +430,7 @@ class BovadaExperimentalProvider:
                         offer.parse_status,
                         offer.metadata.get("raw_ref_id"),
                         json_dumps(offer.metadata),
+                        run_id,
                     ),
                 )
 
@@ -595,7 +601,7 @@ def _match_game(home_team: str | None, away_team: str | None, start_time: str | 
     with connect() as conn:
         rows = conn.execute(
             """
-            SELECT id, home_team, away_team, commence_time
+            SELECT id, source, home_team, away_team, commence_time
             FROM games
             WHERE sport = 'WNBA'
               AND (? = '' OR substr(COALESCE(commence_time, ''), 1, 10) = ?)
@@ -607,6 +613,9 @@ def _match_game(home_team: str | None, away_team: str | None, start_time: str | 
         for row in rows
         if normalize_name(row["home_team"]) == home_key and normalize_name(row["away_team"]) == away_key
     ]
+    trusted_matches = [row for row in matches if row["source"] == "the_odds_api"]
+    if len(trusted_matches) == 1:
+        return int(trusted_matches[0]["id"])
     if len(matches) == 1:
         return int(matches[0]["id"])
     return None

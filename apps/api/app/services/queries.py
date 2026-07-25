@@ -9,7 +9,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from ..config import get_settings
 from ..db import connect, rows_to_dicts, row_to_dict
 from ..markets import MAJOR_MARKETS, MARKET_LABELS
-from .calibration import calibrate_recommendation, cluster_family, market_family, store_calibration_snapshot
+from .board_sources import active_board_source_override, board_source_status
+from .calibration import calibrate_recommendation, cluster_family, market_family
 from .conviction import conviction_for_evidence
 from .entity_matching import match_provenance
 from .injuries import injuries_status
@@ -335,6 +336,7 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_st
             "coverage": coverage,
             "nextRepairAction": _next_repair_action(coverage),
         },
+        "boardSource": board_source_status(),
         "database": {"connected": True},
         "bridge": bridge_status,
         "hermes": hermes_status
@@ -348,7 +350,25 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_st
 
 
 def _latest_board_filter_state() -> dict[str, Any]:
-    sync = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
+    activation = active_board_source_override()
+    if activation:
+        with connect() as conn:
+            sync = row_to_dict(
+                conn.execute("SELECT * FROM source_sync_runs WHERE id=?", (activation["source_sync_run_id"],)).fetchone()
+            )
+    else:
+        sync = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
+    board_source = {
+        "source": activation.get("source") if activation else "the_odds_api",
+        "label": "Bovada manual fallback" if activation else "The Odds API",
+        "trust_level": activation.get("trust_level") if activation else "primary",
+        "provisional": bool(activation.get("provisional")) if activation else False,
+        "learning_eligible": bool(activation.get("learning_eligible")) if activation else True,
+        "activation_id": activation.get("id") if activation else None,
+        "supplemental_run_id": activation.get("supplemental_run_id") if activation else None,
+        "expires_at": activation.get("expires_at") if activation else None,
+        "warnings": _loads(activation.get("warnings_json"), []) if activation else [],
+    }
     if not sync:
         return {
             "sync": None,
@@ -357,6 +377,7 @@ def _latest_board_filter_state() -> dict[str, Any]:
             "legacy_fallback_active": False,
             "filter_column": None,
             "filter_value": None,
+            "board_source": board_source,
         }
     with connect() as conn:
         has_sync_rows = (
@@ -364,7 +385,7 @@ def _latest_board_filter_state() -> dict[str, Any]:
             is not None
         )
         sync_run_ids = [int(sync["id"])]
-        if has_sync_rows and sync.get("sync_type") == "game":
+        if has_sync_rows and sync.get("sync_type") == "game" and not activation:
             boundary = conn.execute(
                 """
                 SELECT started_at
@@ -402,6 +423,7 @@ def _latest_board_filter_state() -> dict[str, Any]:
         "legacy_fallback_active": not has_sync_rows,
         "filter_column": "sync_run_ids" if has_sync_rows and len(sync_run_ids) > 1 else "sync_run_id" if has_sync_rows else "ingested_at",
         "filter_value": sync_run_ids if has_sync_rows else sync["started_at"],
+        "board_source": board_source,
     }
 
 
@@ -470,6 +492,7 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
                 )
                 SELECT
                   pps.id,
+                  pps.source,
                   pps.bookmaker,
                   pps.prop_type,
                   pps.line_value,
@@ -534,12 +557,21 @@ def dashboard(include_secondary: bool = False) -> dict[str, Any]:
         alerts.append({"level": "warning", "message": "No data sync has run yet."})
     elif sync["status"] != "success":
         alerts.append({"level": "danger", "message": f"Last sync failed: {sync['message']}"})
+    board_source = filter_state.get("board_source") or {}
+    if board_source.get("provisional"):
+        alerts.append(
+            {
+                "level": "warning",
+                "message": "Experimental Bovada fallback is active. Lines and projections are provisional and excluded from trusted grading and model learning.",
+            }
+        )
     if not props:
         alerts.append({"level": "warning", "message": "No major-market prop lines are currently stored."})
 
     return {
         "sync": sync,
         "sync_run_ids": filter_state["sync_run_ids"],
+        "board_source": board_source,
         "games": games,
         "alerts": alerts,
         "props": props,
@@ -624,6 +656,10 @@ def _offer_from_prop(prop: dict[str, Any]) -> dict[str, Any]:
     projection = _projection_block(prop)
     return {
         "prop_snapshot_id": prop.get("id"),
+        "source": prop.get("source"),
+        "source_trust": "experimental" if prop.get("source") == "bovada_experimental" else "primary",
+        "provisional": prop.get("source") == "bovada_experimental",
+        "learning_eligible": prop.get("source") == "the_odds_api",
         "bookmaker": prop.get("bookmaker"),
         "line_value": prop.get("line_value"),
         "over_price": prop.get("over_price"),
@@ -891,7 +927,7 @@ def _market_from_group(
             readiness=readiness,
             role_matchup_context=context.get("role_matchup_context"),
             game_context=context.get("game_context"),
-            store_snapshot=True,
+            store_snapshot=False,
         )
         scored = conviction_for_evidence(
             _conviction_input(
@@ -905,7 +941,7 @@ def _market_from_group(
             prop_snapshot_id=offer.get("prop_snapshot_id"),
             projection_id=offer.get("projection_id"),
             recommendation_id=offer.get("recommendation_id"),
-            store=True,
+            store=False,
         )
         offer["hermes_edge_analysis"] = latest_edge_analysis_compact(offer.get("prop_snapshot_id"))
         offer["market_vs_model"] = scored["market_vs_model"]
@@ -939,6 +975,13 @@ def _market_from_group(
     context_review = best_offer.get("context_review") or _context_review_summary([], latest_context)
     return {
         "group_id": f"{group_key[0]}_{group_key[1]}_{group_key[2]}",
+        "odds_source": {
+            "source": first.get("source"),
+            "label": "Bovada fallback" if first.get("source") == "bovada_experimental" else "The Odds API",
+            "trust_level": "experimental" if first.get("source") == "bovada_experimental" else "primary",
+            "provisional": first.get("source") == "bovada_experimental",
+            "learning_eligible": first.get("source") == "the_odds_api",
+        },
         "game_id": first.get("game_id"),
         "player_id": first.get("player_id"),
         "player_name": first.get("player_name"),
@@ -955,6 +998,10 @@ def _market_from_group(
         },
         "best_offer": {
             "prop_snapshot_id": best_offer.get("prop_snapshot_id"),
+            "source": best_offer.get("source"),
+            "source_trust": best_offer.get("source_trust"),
+            "provisional": best_offer.get("provisional"),
+            "learning_eligible": best_offer.get("learning_eligible"),
             "bookmaker": best_offer.get("bookmaker"),
             "line_value": best_offer.get("line_value"),
             "over_price": best_offer.get("over_price"),
@@ -996,13 +1043,16 @@ def _market_from_group(
 
 def _cluster_score(market: dict[str, Any]) -> tuple[Any, ...]:
     offer = market.get("best_offer") or {}
-    conviction = market.get("conviction") or {}
+    market_vs_model = market.get("market_vs_model") or offer.get("market_vs_model") or {}
+    readiness = market.get("readiness") or {}
     probability = offer.get("probability") or 0
     confidence = offer.get("confidence") or 0
     edge = abs((offer.get("projection_mean") or 0) - (offer.get("line_value") or 0))
     return (
         1 if offer.get("recommendation") == "PLAY" else 0,
-        conviction.get("score") or 0,
+        1 if readiness.get("actionable") else 0,
+        float(market_vs_model.get("raw_probability_edge") or 0),
+        float(readiness.get("score") or 0),
         confidence,
         probability,
         edge,
@@ -1197,10 +1247,17 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "requests_last": sync.get("requests_last"),
         "requests_remaining": sync.get("requests_remaining"),
         "player_markets": sorted({str(prop.get("prop_type")) for prop in props if prop.get("prop_type")}),
+        "source": (board.get("board_source") or {}).get("source"),
+        "source_label": (board.get("board_source") or {}).get("label"),
+        "trust_level": (board.get("board_source") or {}).get("trust_level"),
+        "provisional": bool((board.get("board_source") or {}).get("provisional")),
+        "learning_eligible": bool((board.get("board_source") or {}).get("learning_eligible", True)),
+        "expires_at": (board.get("board_source") or {}).get("expires_at"),
     }
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "latest_odds_sync_run_id": board["sync"].get("id") if board.get("sync") else None,
+        "board_source": board.get("board_source"),
         "board_freshness": board_freshness,
         "board_window": board_window,
         "games": board["games"],
@@ -1597,12 +1654,6 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             projection=projection,
             game_context=game_context_block,
         )
-    store_calibration_snapshot(
-        prop_snapshot_id=prop_snapshot_id,
-        projection_id=detail.get("projection_id"),
-        recommendation_id=detail.get("recommendation_id"),
-        calibration=calibration,
-    )
     with connect() as conn:
         shadow_v3_2_row = row_to_dict(
             conn.execute(
@@ -1634,6 +1685,16 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 (prop_snapshot_id,),
             ).fetchone()
         )
+        shadow_v3_5_row = row_to_dict(
+            conn.execute(
+                """
+                SELECT * FROM shadow_projection_snapshots
+                WHERE prop_snapshot_id=? AND model_version='player_history_v3_5'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (prop_snapshot_id,),
+            ).fetchone()
+        )
         shadow_v4_row = row_to_dict(
             conn.execute(
                 """
@@ -1644,10 +1705,22 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 (prop_snapshot_id,),
             ).fetchone()
         )
+        shadow_v5_row = row_to_dict(
+            conn.execute(
+                """
+                SELECT * FROM shadow_projection_snapshots
+                WHERE prop_snapshot_id=? AND model_version='player_history_v5'
+                ORDER BY id DESC LIMIT 1
+                """,
+                (prop_snapshot_id,),
+            ).fetchone()
+        )
     shadow_v4 = None
     shadow_v3_2 = None
     shadow_v3_3 = None
     shadow_v3_4 = None
+    shadow_v3_5 = None
+    shadow_v5 = None
     if shadow_v3_2_row:
         try:
             shadow_v3_2 = json.loads(str(shadow_v3_2_row.get("evidence_json") or "{}"))
@@ -1699,11 +1772,51 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 "shadow_only": True,
             }
         )
+    if shadow_v3_5_row:
+        try:
+            shadow_v3_5 = json.loads(str(shadow_v3_5_row.get("evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            shadow_v3_5 = {"model_version": "player_history_v3_5", "warnings": ["Stored v3.5 evidence could not be parsed."]}
+        shadow_v3_5.update(
+            {
+                "projected_mean": shadow_v3_5_row.get("projected_mean"),
+                "projected_median": shadow_v3_5_row.get("projected_median"),
+                "lower_bound": shadow_v3_5_row.get("lower_bound"),
+                "upper_bound": shadow_v3_5_row.get("upper_bound"),
+                "probability_more": shadow_v3_5_row.get("probability_more"),
+                "probability_less": shadow_v3_5_row.get("probability_less"),
+                "probability_push": shadow_v3_5_row.get("probability_push"),
+                "shadow_only": True,
+            }
+        )
     if shadow_v4_row:
         try:
             shadow_v4 = json.loads(str(shadow_v4_row.get("evidence_json") or "{}"))
         except json.JSONDecodeError:
             shadow_v4 = {"model_version": "player_history_v4", "warnings": ["Stored v4 evidence could not be parsed."]}
+    if shadow_v5_row:
+        try:
+            shadow_v5 = json.loads(str(shadow_v5_row.get("evidence_json") or "{}"))
+        except json.JSONDecodeError:
+            shadow_v5 = {"model_version": "player_history_v5", "warnings": ["Stored v5 evidence could not be parsed."]}
+        shadow_v5.update(
+            {
+                "projected_mean": shadow_v5_row.get("projected_mean"),
+                "projected_median": shadow_v5_row.get("projected_median"),
+                "lower_bound": shadow_v5_row.get("lower_bound"),
+                "upper_bound": shadow_v5_row.get("upper_bound"),
+                "probability_more": shadow_v5_row.get("probability_more"),
+                "probability_less": shadow_v5_row.get("probability_less"),
+                "probability_push": shadow_v5_row.get("probability_push"),
+                "market_probability_more": shadow_v5_row.get("market_probability_more"),
+                "market_probability_less": shadow_v5_row.get("market_probability_less"),
+                "model_market_edge": shadow_v5_row.get("model_market_edge"),
+                "confidence": shadow_v5_row.get("confidence"),
+                "label": shadow_v5_row.get("label"),
+                "side": shadow_v5_row.get("side"),
+                "shadow_only": True,
+            }
+        )
     packet = {
         "player": {
             "id": detail.get("player_id"),
@@ -1716,6 +1829,11 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             "commence_time": detail.get("commence_time"),
         },
         "market": {
+            "source": detail.get("source"),
+            "source_label": "Bovada fallback" if detail.get("source") == "bovada_experimental" else "The Odds API",
+            "source_trust": "experimental" if detail.get("source") == "bovada_experimental" else "primary",
+            "provisional": detail.get("source") == "bovada_experimental",
+            "learning_eligible": detail.get("source") == "the_odds_api",
             "bookmaker": detail.get("bookmaker"),
             "prop_type": detail.get("prop_type"),
             "market_label": detail.get("market_label"),
@@ -1762,7 +1880,9 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "shadow_projection_v3_2": shadow_v3_2,
         "shadow_projection_v3_3": shadow_v3_3,
         "shadow_projection_v3_4": shadow_v3_4,
+        "shadow_projection_v3_5": shadow_v3_5,
         "shadow_projection_v4": shadow_v4,
+        "shadow_projection_v5": shadow_v5,
         "recent_logs": logs,
         "match_provenance": provenance,
         "team_assignment": team_assignment_provenance(int(detail["player_id"])),
@@ -1788,7 +1908,7 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
             prop_snapshot_id=prop_snapshot_id,
             projection_id=detail.get("projection_id"),
             recommendation_id=detail.get("recommendation_id"),
-            store=True,
+            store=False,
         )
     )
     return packet

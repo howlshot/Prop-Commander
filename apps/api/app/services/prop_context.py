@@ -68,6 +68,85 @@ def _team_player_averages(team_id: int, as_of: str | None = None) -> list[dict[s
     return rows
 
 
+def _detail_with_game(detail: dict[str, Any]) -> dict[str, Any]:
+    if detail.get("home_team") and detail.get("away_team"):
+        return detail
+    game_id = detail.get("game_id")
+    if not game_id:
+        return detail
+    with connect() as conn:
+        game = row_to_dict(
+            conn.execute(
+                "SELECT home_team,away_team,commence_time,game_date,status FROM games WHERE id=?",
+                (game_id,),
+            ).fetchone()
+        )
+    return {**detail, **{key: value for key, value in (game or {}).items() if value is not None}}
+
+
+def _status_player_candidates(stats_player_ids: set[int]) -> dict[int, list[dict[str, Any]]]:
+    if not stats_player_ids:
+        return {}
+    placeholders = ",".join("?" for _ in stats_player_ids)
+    params = sorted(stats_player_ids)
+    with connect() as conn:
+        rows = rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT DISTINCT pstats.id AS stats_player_id,pstatus.id AS status_player_id,
+                  pstats.name AS player_name
+                FROM players pstats
+                JOIN players pstatus
+                  ON pstatus.normalized_name=pstats.normalized_name
+                 AND COALESCE(pstatus.sport,'WNBA')=COALESCE(pstats.sport,'WNBA')
+                WHERE pstats.id IN ({placeholders})
+                UNION
+                SELECT DISTINCT io.stats_player_id,io.prop_player_id,
+                  COALESCE(io.stats_player_name,pstats.name) AS player_name
+                FROM identity_overrides io
+                LEFT JOIN players pstats ON pstats.id=io.stats_player_id
+                WHERE io.active=1 AND io.stats_player_id IN ({placeholders})
+                """,
+                [*params, *params],
+            ).fetchall()
+        )
+    output: dict[int, list[dict[str, Any]]] = {}
+    for row in rows:
+        output.setdefault(int(row["stats_player_id"]), []).append(row)
+    return output
+
+
+def _teammate_statuses(
+    stats_player_ids: set[int],
+    *,
+    game_id: int | None,
+    as_of: str | None,
+) -> list[dict[str, Any]]:
+    statuses: list[dict[str, Any]] = []
+    for stats_player_id, candidates in _status_player_candidates(stats_player_ids).items():
+        selected: dict[str, Any] | None = None
+        selected_name = None
+        for candidate in candidates:
+            availability = latest_availability(int(candidate["status_player_id"]), game_id, as_of=as_of)
+            if availability.get("policy_default"):
+                continue
+            if availability.get("player_status") in {None, "unknown", "available", "probable"}:
+                continue
+            selected = availability
+            selected_name = candidate.get("player_name")
+            break
+        if selected:
+            statuses.append(
+                {
+                    **selected,
+                    "status": selected.get("player_status"),
+                    "player_id": stats_player_id,
+                    "player_name": selected_name,
+                }
+            )
+    return statuses
+
+
 def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | None = None, as_of: str | None = None) -> dict[str, Any]:
     player_id = int(stats_player_id or detail.get("player_id") or 0)
     latest = _latest_player_team(player_id, as_of=as_of) if player_id else None
@@ -92,32 +171,11 @@ def teammate_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
         if int(row["player_id"]) != player_id
         and ((row.get("minutes") or 0) >= 22 or row["player_id"] in top_minutes or row["player_id"] in top_points or row["player_id"] in top_context)
     }
-    statuses = []
-    with connect() as conn:
-        if impact_ids:
-            placeholders = ",".join("?" for _ in impact_ids)
-            status_cutoff = "AND datetime(created_at) <= datetime(?)" if as_of else ""
-            status_params: list[Any] = [*impact_ids]
-            if as_of:
-                status_params.append(as_of)
-            statuses = rows_to_dicts(
-                conn.execute(
-                    f"""
-                    WITH latest AS (
-                      SELECT MAX(id) AS id
-                      FROM player_status_snapshots
-                      WHERE player_id IN ({placeholders})
-                        {status_cutoff}
-                      GROUP BY player_id
-                    )
-                    SELECT pss.*, p.name AS player_name
-                    FROM latest
-                    JOIN player_status_snapshots pss ON pss.id = latest.id
-                    JOIN players p ON p.id = pss.player_id
-                    """,
-                    status_params,
-                ).fetchall()
-            )
+    statuses = _teammate_statuses(
+        impact_ids,
+        game_id=int(detail["game_id"]) if detail.get("game_id") else None,
+        as_of=as_of,
+    )
     out_teammates = [row for row in statuses if row["status"] in UNAVAILABLE_STATUSES]
     questionable_teammates = [row for row in statuses if row["status"] in UNRESOLVED_STATUSES]
     notes: list[str] = []
@@ -192,6 +250,7 @@ def context_adjustments(context: dict[str, Any]) -> dict[str, Any]:
 
 
 def prop_context(detail: dict[str, Any], as_of: str | None = None) -> dict[str, Any]:
+    detail = _detail_with_game(detail)
     provenance = projection_cutoff(detail)
     feature_as_of = as_of
     player_id = int(detail.get("player_id") or 0)

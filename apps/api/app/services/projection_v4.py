@@ -12,6 +12,7 @@ import joblib
 import numpy as np
 from sklearn.ensemble import HistGradientBoostingRegressor
 
+from ..config import get_settings
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
 from .projections import no_vig_probabilities
 from .stat_math import prop_type_to_stat_key, safe_float
@@ -394,7 +395,7 @@ def _walk_forward(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _artifact_dir() -> Path:
-    path = Path(os.getenv("MODEL_ARTIFACT_DIR", "data/models"))
+    path = Path(os.getenv("MODEL_ARTIFACT_DIR", str(get_settings().db_path.parent / "models")))
     path.mkdir(parents=True, exist_ok=True)
     return path
 

@@ -637,6 +637,34 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
         );
 
+        CREATE TABLE IF NOT EXISTS prediction_decisions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL UNIQUE,
+          projection_id INTEGER NOT NULL,
+          recommendation_id INTEGER NOT NULL,
+          model_version TEXT NOT NULL,
+          decision_time TEXT NOT NULL,
+          raw_label TEXT,
+          raw_side TEXT,
+          raw_confidence INTEGER,
+          label TEXT NOT NULL,
+          side TEXT NOT NULL,
+          confidence INTEGER NOT NULL,
+          probability_more REAL,
+          probability_less REAL,
+          market_probability_more REAL,
+          market_probability_less REAL,
+          model_market_edge REAL,
+          positive_market_edge INTEGER NOT NULL DEFAULT 0,
+          calibration_json TEXT NOT NULL DEFAULT '{}',
+          context_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          decision_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
+          FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
+        );
+
         CREATE TABLE IF NOT EXISTS probability_calibration_profiles (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           model_version TEXT NOT NULL,
@@ -866,8 +894,47 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "offer_count INTEGER NOT NULL DEFAULT 0",
         "game_context_snapshot_json TEXT NOT NULL DEFAULT '{}'",
         "capture_metadata_json TEXT NOT NULL DEFAULT '{}'",
+        "prediction_decision_id INTEGER",
+        "decision_snapshot_json TEXT NOT NULL DEFAULT '{}'",
+        "market_consensus_snapshot_id INTEGER",
     ):
         _add_column(conn, "model_evaluation_samples", definition)
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS prediction_decisions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          prop_snapshot_id INTEGER NOT NULL UNIQUE,
+          projection_id INTEGER NOT NULL,
+          recommendation_id INTEGER NOT NULL,
+          model_version TEXT NOT NULL,
+          decision_time TEXT NOT NULL,
+          raw_label TEXT,
+          raw_side TEXT,
+          raw_confidence INTEGER,
+          label TEXT NOT NULL,
+          side TEXT NOT NULL,
+          confidence INTEGER NOT NULL,
+          probability_more REAL,
+          probability_less REAL,
+          market_probability_more REAL,
+          market_probability_less REAL,
+          model_market_edge REAL,
+          positive_market_edge INTEGER NOT NULL DEFAULT 0,
+          calibration_json TEXT NOT NULL DEFAULT '{}',
+          context_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          decision_snapshot_json TEXT NOT NULL DEFAULT '{}',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          FOREIGN KEY(prop_snapshot_id) REFERENCES player_prop_snapshots(id),
+          FOREIGN KEY(projection_id) REFERENCES prop_projections(id),
+          FOREIGN KEY(recommendation_id) REFERENCES recommendations(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_prediction_decisions_projection
+          ON prediction_decisions(projection_id, recommendation_id);
+        CREATE INDEX IF NOT EXISTS idx_prediction_decisions_time
+          ON prediction_decisions(decision_time, model_version);
+        """
+    )
 
     conn.executescript(
         """
@@ -961,8 +1028,38 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "source_home_team TEXT",
         "source_away_team TEXT",
         "metadata_json TEXT NOT NULL DEFAULT '{}'",
+        "supplemental_run_id INTEGER",
     ):
         _add_column(conn, "supplemental_prop_offers", definition)
+
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS board_source_activations (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          source TEXT NOT NULL,
+          source_sync_run_id INTEGER NOT NULL,
+          supplemental_run_id INTEGER,
+          status TEXT NOT NULL DEFAULT 'active',
+          trust_level TEXT NOT NULL DEFAULT 'experimental',
+          provisional INTEGER NOT NULL DEFAULT 1,
+          learning_eligible INTEGER NOT NULL DEFAULT 0,
+          activated_by TEXT,
+          activated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          deactivated_at TEXT,
+          expires_at TEXT,
+          metadata_json TEXT NOT NULL DEFAULT '{}',
+          warnings_json TEXT NOT NULL DEFAULT '[]',
+          FOREIGN KEY(source_sync_run_id) REFERENCES source_sync_runs(id),
+          FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_board_source_activations_status
+          ON board_source_activations(status, activated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_board_source_activations_run
+          ON board_source_activations(source_sync_run_id, supplemental_run_id);
+        CREATE INDEX IF NOT EXISTS idx_supplemental_offers_run
+          ON supplemental_prop_offers(supplemental_run_id, source, fetched_at);
+        """
+    )
 
     for definition in (
         "active INTEGER NOT NULL DEFAULT 1",
@@ -1529,13 +1626,34 @@ CREATE TABLE IF NOT EXISTS supplemental_prop_offers (
   parse_status TEXT NOT NULL DEFAULT 'parsed',
   raw_ref_id INTEGER,
   metadata_json TEXT NOT NULL DEFAULT '{}',
+  supplemental_run_id INTEGER,
   promoted_to_prop_snapshot_id INTEGER,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   FOREIGN KEY(game_id) REFERENCES games(id),
   FOREIGN KEY(player_id) REFERENCES players(id),
   FOREIGN KEY(raw_ref_id) REFERENCES raw_api_responses(id),
+  FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id),
   FOREIGN KEY(promoted_to_prop_snapshot_id) REFERENCES player_prop_snapshots(id)
+);
+
+CREATE TABLE IF NOT EXISTS board_source_activations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  source_sync_run_id INTEGER NOT NULL,
+  supplemental_run_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'active',
+  trust_level TEXT NOT NULL DEFAULT 'experimental',
+  provisional INTEGER NOT NULL DEFAULT 1,
+  learning_eligible INTEGER NOT NULL DEFAULT 0,
+  activated_by TEXT,
+  activated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  deactivated_at TEXT,
+  expires_at TEXT,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  warnings_json TEXT NOT NULL DEFAULT '[]',
+  FOREIGN KEY(source_sync_run_id) REFERENCES source_sync_runs(id),
+  FOREIGN KEY(supplemental_run_id) REFERENCES supplemental_source_runs(id)
 );
 
 CREATE TABLE IF NOT EXISTS source_coverage_snapshots (

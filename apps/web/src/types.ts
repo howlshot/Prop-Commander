@@ -308,6 +308,10 @@ export type ContextReviewBlock = {
 
 export type GroupedOffer = {
   prop_snapshot_id: number;
+  source?: string | null;
+  source_trust?: "primary" | "experimental" | string;
+  provisional?: boolean;
+  learning_eligible?: boolean;
   bookmaker: string;
   line_value: number;
   over_price: number | null;
@@ -437,6 +441,7 @@ export type ReadinessBlock = {
 
 export type GroupedMarket = {
   group_id: string;
+  odds_source?: BoardSourceState;
   game_id: number;
   player_id: number;
   player_name: string;
@@ -500,6 +505,7 @@ export type MatchupSummary = {
 export type GroupedDashboardData = {
   generated_at: string;
   latest_odds_sync_run_id: number | null;
+  board_source?: BoardSourceState;
   board_freshness?: {
     sync_run_id: number | null;
     status: string | null;
@@ -513,6 +519,12 @@ export type GroupedDashboardData = {
     requests_last: number | null;
     requests_remaining: number | null;
     player_markets: string[];
+    source?: string | null;
+    source_label?: string | null;
+    trust_level?: string | null;
+    provisional?: boolean;
+    learning_eligible?: boolean;
+    expires_at?: string | null;
   };
   board_window?: {
     start_date: string | null;
@@ -633,6 +645,11 @@ export type EvidencePacket = {
   player: { id: number; name: string };
   game: { id: number; home_team: string; away_team: string; commence_time: string | null };
   market: {
+    source?: string | null;
+    source_label?: string | null;
+    source_trust?: string | null;
+    provisional?: boolean;
+    learning_eligible?: boolean;
     bookmaker: string;
     prop_type: string;
     market_label: string;
@@ -657,7 +674,9 @@ export type EvidencePacket = {
   shadow_projection_v3_2?: V32ShadowProjection | null;
   shadow_projection_v3_3?: V33ShadowProjection | null;
   shadow_projection_v3_4?: V34ShadowProjection | null;
+  shadow_projection_v3_5?: V35ShadowProjection | null;
   shadow_projection_v4?: V4ShadowProjection | null;
+  shadow_projection_v5?: V5ShadowProjection | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
     matched: boolean;
@@ -939,6 +958,10 @@ export type V34ShadowProjection = V33ShadowProjection & {
   team_scoring_coherence?: Record<string, unknown>;
 };
 
+export type V35ShadowProjection = V34ShadowProjection & {
+  rebound_opportunity?: Record<string, unknown>;
+};
+
 export type V33Validation = {
   model_version: string;
   status: string;
@@ -957,6 +980,31 @@ export type V33Validation = {
 };
 
 export type V34Validation = V33Validation;
+
+export type V35Validation = {
+  model_version: string;
+  scope: string;
+  status: string;
+  paired_rebound_count: number;
+  prospective_t60_count: number;
+  prospective_t60_game_date_count: number;
+  prospective: Record<string, unknown>;
+  retrospective_observational: Record<string, unknown>;
+  by_side: Array<Record<string, unknown>>;
+  by_history_sample: Array<Record<string, unknown>>;
+  activation_gates: Record<string, boolean>;
+  activation_eligible: boolean;
+  warnings: string[];
+};
+
+export type ReboundPriceReliability = {
+  summary: Record<string, number | null>;
+  selected_offer: Record<string, Record<string, number | null>>;
+  consensus_line: Record<string, Record<string, number | null>>;
+  by_selected_consensus_line_gap: Array<Record<string, unknown>>;
+  recommendation: string;
+  warnings: string[];
+};
 
 export type GameEnvironmentReliability = {
   summary: Record<string, number>;
@@ -1091,6 +1139,46 @@ export type V4ShadowProjection = {
   label?: string | null;
   distribution?: Record<string, unknown> | null;
   feature_snapshot?: Record<string, unknown> | null;
+};
+
+export type V5ShadowProjection = V4ShadowProjection & {
+  shadow_only?: boolean;
+  confidence?: number | null;
+  reliability?: {
+    score?: number;
+    label?: string;
+    factors?: Record<string, unknown>;
+    warnings?: string[];
+  } | null;
+  market_decision?: Record<string, unknown> | null;
+  minutes_projection?: Record<string, unknown> | null;
+  opportunity_components?: Record<string, unknown> | null;
+  warnings?: string[];
+};
+
+export type V5Comparison = {
+  evaluation_policy: string;
+  active_model: string;
+  shadow_model: string;
+  eligible_sample_count: number;
+  paired_sample_count: number;
+  shadow_coverage_rate: number;
+  game_date_count: number;
+  active_v3: V4Metric;
+  shadow_v5: V4Metric;
+  market_baseline: V4Metric;
+  by_market_family: Array<{ market_family: string; active_v3: V4Metric; shadow_v5: V4Metric; market_baseline: V4Metric }>;
+  date_bootstrap: Record<string, { low: number; high: number } | null>;
+  warnings: string[];
+};
+
+export type V5Validation = {
+  model_version: string;
+  status: "shadow_only";
+  latest_training_run?: Record<string, unknown> | null;
+  comparison: V5Comparison;
+  activation: { eligible: false; blockers: string[] };
+  warnings: string[];
 };
 
 export type ModelQualityConviction = {
@@ -1363,6 +1451,33 @@ export type SourceCoverage = {
   sources: Array<Record<string, unknown>>;
   overlap: Record<string, unknown>;
   policy: Record<string, unknown>;
+};
+
+export type BoardSourceState = {
+  active?: boolean;
+  activation_id?: number | null;
+  source: string;
+  label: string;
+  source_sync_run_id?: number | null;
+  supplemental_run_id?: number | null;
+  trust_level: "primary" | "experimental" | string;
+  provisional: boolean;
+  learning_eligible: boolean;
+  activated_by?: string | null;
+  activated_at?: string | null;
+  deactivated_at?: string | null;
+  expires_at?: string | null;
+  expired?: boolean;
+  warnings?: string[];
+  metadata?: Record<string, unknown>;
+  latest_activation?: Record<string, unknown> | null;
+  latest_supplemental_run?: Record<string, unknown> | null;
+};
+
+export type BovadaBoardFallbackPayload = {
+  supplemental_run_id?: number | null;
+  dry_run?: boolean;
+  confirm_experimental?: boolean;
 };
 
 export type BovadaProbePayload = {

@@ -12,6 +12,7 @@ from app.markets import ALL_MARKETS, MAJOR_MARKETS, SECONDARY_MARKETS
 from app.services.odds_api import CORE_MARKETS
 from app.services.odds_api import estimate_refresh, refresh_today, resolve_market_plan
 from app.services.odds_providers import BovadaExperimentalProvider, ExperimentalProviderStub
+from app.services.odds_providers.bovada import _market_identity
 from app.services.ops import refresh_current_board
 from app.services.source_coverage import source_coverage
 from app.services.source_validation import capture_history, capture_sources, source_validation
@@ -150,6 +151,12 @@ def test_bovada_provider_disabled_and_stub_probe(temp_db: Path) -> None:
     assert stub.status == "disabled"
 
 
+def test_bovada_team_abbreviations_distinguish_sparks_aces_and_portland(temp_db: Path) -> None:
+    assert _market_identity("Total Points - Sparks Player (LAS)")[2] == "Los Angeles Sparks"
+    assert _market_identity("Total Points - Aces Player (LVA)")[2] == "Las Vegas Aces"
+    assert _market_identity("Total Points - Portland Player (POR)")[2] == "Portland Fire"
+
+
 def _bovada_fixture() -> tuple[dict[str, object], dict[str, object]]:
     league = {
         "path": [{"description": "WNBA"}],
@@ -239,10 +246,16 @@ def test_bovada_live_probe_writes_raw_and_supplemental_offers(temp_db: Path, mon
     monkeypatch.setenv("BOVADA_MIN_SECONDS_BETWEEN_REQUESTS", "0")
     league, detail = _bovada_fixture()
     with connect() as conn:
-        conn.execute(
+        odds_game_id = conn.execute(
             """
             INSERT INTO games(source, source_event_id, sport, commence_time, home_team, away_team, status)
             VALUES ('the_odds_api', 'odds-game-1', 'WNBA', '2026-07-01T00:00:00+00:00', 'New York Liberty', 'Las Vegas Aces', 'scheduled')
+            """
+        ).lastrowid
+        conn.execute(
+            """
+            INSERT INTO games(source, source_event_id, sport, commence_time, home_team, away_team, status)
+            VALUES ('espn', 'espn-game-1', 'WNBA', '2026-07-01T00:00:00+00:00', 'New York Liberty', 'Las Vegas Aces', 'scheduled')
             """
         )
         conn.execute("INSERT INTO teams(name, abbreviation, sport, normalized_name) VALUES ('Las Vegas Aces', 'LVA', 'WNBA', 'las vegas aces')")
@@ -278,8 +291,9 @@ def test_bovada_live_probe_writes_raw_and_supplemental_offers(temp_db: Path, mon
         assert points["line_value"] == 24.5
         assert points["over_price"] == -110
         assert points["under_price"] == -120
-        assert points["game_id"] is not None
+        assert points["game_id"] == odds_game_id
         assert points["player_id"] is not None
+        assert points["supplemental_run_id"] == run["id"]
 
     coverage = source_coverage()
     bovada = next(source for source in coverage["sources"] if source["source"] == "bovada_experimental")

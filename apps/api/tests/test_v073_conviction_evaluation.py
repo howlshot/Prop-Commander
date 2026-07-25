@@ -276,6 +276,8 @@ def test_model_quality_conviction_segments_policy_default(temp_db: Path) -> None
     dashboard_grouped()
     analytics = conviction_analytics()
     segments = {row["key"]: row for row in analytics["by_availability_segment"]}
-    assert segments["policy_default_available"]["with_conviction"] == 1
+    assert segments["policy_default_available"]["with_conviction"] == 0
     assert segments["policy_default_available"]["small_sample_warning"] is True
+    assert analytics["evaluation_policy"]["ranking_eligible"] is False
+    assert analytics["evaluation_policy"]["mode"] == "historical_dynamic_snapshots"
     assert "Availability-source segmentation starts with v0.7.3" in " ".join(analytics["warnings"])

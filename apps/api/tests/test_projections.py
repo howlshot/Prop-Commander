@@ -6,7 +6,7 @@ def test_american_odds_probability() -> None:
     assert round(american_to_implied_probability(150) or 0, 4) == 0.4
 
 
-def test_major_market_can_lean_or_play() -> None:
+def test_market_only_fallback_cannot_create_an_independent_edge() -> None:
     projection = project_prop(
         {
             "prop_type": "player_points",
@@ -16,9 +16,8 @@ def test_major_market_can_lean_or_play() -> None:
             "bookmaker": "Test Book",
         }
     )
-    assert projection.side == "MORE"
-    assert projection.label in {"LEAN", "PLAY"}
-    assert projection.confidence >= 55
+    assert projection.side == "NONE"
+    assert projection.label == "PASS"
 
 
 def test_noisy_market_is_conservative() -> None:
@@ -33,4 +32,3 @@ def test_noisy_market_is_conservative() -> None:
     )
     assert projection.label in {"PASS", "LEAN"}
     assert projection.confidence < 65
-

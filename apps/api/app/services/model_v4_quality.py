@@ -73,9 +73,9 @@ def _comparison_rows() -> list[dict[str, Any]]:
                   COALESCE(eg.game_date,g.game_date,SUBSTR(g.commence_time,1,10)) AS game_date,
                   o.actual_value,
                   v3.projected_mean AS v3_projected_mean,
-                  v3.probability_more AS v3_probability_more,
-                  v3.probability_less AS v3_probability_less,
-                  r.side AS v3_side,
+                  pd.probability_more AS v3_probability_more,
+                  pd.probability_less AS v3_probability_less,
+                  pd.side AS v3_side,
                   v4.projected_mean AS v4_projected_mean,
                   v4.probability_more AS v4_probability_more,
                   v4.probability_less AS v4_probability_less,
@@ -86,11 +86,17 @@ def _comparison_rows() -> list[dict[str, Any]]:
                 JOIN prop_projections v3 ON v3.id=lv3.id
                 JOIN recommendations r ON r.projection_id=v3.id
                 JOIN player_prop_snapshots pps ON pps.id=lv4.prop_snapshot_id
+                JOIN model_evaluation_samples mes
+                  ON mes.prop_snapshot_id=pps.id AND mes.projection_id=v3.id
+                 AND mes.recommendation_id=r.id
+                JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
                 JOIN outcomes o ON o.prop_snapshot_id=pps.id
                 JOIN games g ON g.id=pps.game_id
                 LEFT JOIN game_source_links gsl ON gsl.odds_game_id=g.id AND gsl.deleted_at IS NULL
                 LEFT JOIN games eg ON eg.id=gsl.espn_game_id
                 WHERE o.actual_value IS NOT NULL
+                  AND mes.sample_mode='prospective' AND mes.t60_qualified=1
+                  AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
                 """
             ).fetchall()
         )
@@ -148,11 +154,13 @@ def v4_validation() -> dict[str, Any]:
         prospective = row_to_dict(
             conn.execute(
                 """
-                SELECT COUNT(*) AS count, COUNT(DISTINCT mes.game_date) AS game_date_count
+                SELECT COUNT(DISTINCT mes.id) AS count, COUNT(DISTINCT mes.game_date) AS game_date_count
                 FROM model_evaluation_samples mes
                 JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id
+                JOIN shadow_projection_snapshots sp
+                  ON sp.prop_snapshot_id=mes.prop_snapshot_id AND sp.model_version=?
                 WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
-                  AND mes.model_version=?
+                  AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
                   AND o.actual_value IS NOT NULL
                 """,
                 (MODEL_VERSION,),

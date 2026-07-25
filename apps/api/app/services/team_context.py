@@ -118,22 +118,27 @@ def opponent_context_for_prop(detail: dict[str, Any], stats_player_id: int | Non
     latest = _latest_player_team(player_id, as_of=as_of) if player_id else None
     home = detail.get("home_team")
     away = detail.get("away_team")
+    if (not home or not away) and detail.get("game_id"):
+        with connect() as conn:
+            game = row_to_dict(
+                conn.execute(
+                    "SELECT home_team,away_team FROM games WHERE id=?",
+                    (detail["game_id"],),
+                ).fetchone()
+            ) or {}
+        home = home or game.get("home_team")
+        away = away or game.get("away_team")
     opponent_name = None
     opponent_team_id = None
     if latest and latest.get("team_name"):
         team_name = latest["team_name"]
-        if home and team_name.lower() == str(home).lower():
+        if home and normalize_name(team_name) == normalize_name(str(home)):
             opponent_name = away
-        elif away and team_name.lower() == str(away).lower():
+        elif away and normalize_name(team_name) == normalize_name(str(away)):
             opponent_name = home
-        else:
-            opponent_name = latest.get("opponent_name")
     if opponent_name:
         team = _team_by_name(str(opponent_name))
         opponent_team_id = team.get("id") if team else None
-    if opponent_team_id is None and latest:
-        opponent_team_id = latest.get("opponent_team_id")
-        opponent_name = opponent_name or latest.get("opponent_name")
     if opponent_team_id is None:
         return {
             "opponent": opponent_name or "Unknown",

@@ -74,7 +74,12 @@ def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_
                     sp.probability_push AS shadow_push, sp.label AS shadow_label,
                     sp.side AS shadow_side, sp.confidence AS shadow_confidence,
                     sp.evidence_json AS shadow_evidence_json,
-                    es.sample_mode, es.t60_qualified, es.eligibility_status,
+                    mcs.main_line AS consensus_main_line,mcs.median_line AS consensus_median_line,
+                    mcs.consensus_probability_more,mcs.consensus_probability_less,
+                    mcs.bookmaker_count AS consensus_bookmaker_count,
+                    mcs.same_line_book_count AS consensus_same_line_book_count,
+                    mcs.line_dispersion AS consensus_line_dispersion,
+                    es.sample_mode, es.t60_qualified, es.eligibility_status,es.prediction_decision_id,
                     ROW_NUMBER() OVER (
                       PARTITION BY pps.game_id,pps.player_id,pps.prop_type
                       ORDER BY
@@ -87,6 +92,10 @@ def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_
                   LEFT JOIN latest_shadow ls ON ls.prop_snapshot_id=pps.id
                   LEFT JOIN shadow_projection_snapshots sp ON sp.id=ls.id
                   LEFT JOIN recommendations ar ON ar.projection_id=ap.id
+                  LEFT JOIN market_consensus_snapshots mcs
+                    ON mcs.game_id=pps.game_id AND mcs.player_id=pps.player_id
+                   AND mcs.prop_type=pps.prop_type
+                   AND mcs.source_sync_run_id=pps.sync_run_id
                   JOIN outcomes o ON o.prop_snapshot_id=pps.id AND o.result IN ('hit','miss')
                   JOIN players p ON p.id=pps.player_id
                   JOIN games g ON g.id=pps.game_id
@@ -94,6 +103,7 @@ def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_
                   LEFT JOIN games eg ON eg.id=gsl.espn_game_id
                   LEFT JOIN model_evaluation_samples es
                     ON es.prop_snapshot_id=pps.id AND es.model_version=ap.model_version
+                   AND es.sample_mode='prospective'
                   WHERE datetime(COALESCE(pps.ingested_at,pps.source_updated_at)) <= datetime(g.commence_time)
                 )
                 SELECT * FROM joined WHERE offer_rank=1
@@ -106,7 +116,11 @@ def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_
         row["game_date"] = _local_game_date(row.get("commence_time"), row.get("source_game_date"))
         row["market_family"] = market_family(row.get("prop_type"))
         row["cluster_family"] = cluster_family(row.get("prop_type"))
-        row["prospective_t60"] = bool(row.get("sample_mode") == "prospective" and row.get("t60_qualified"))
+        row["prospective_t60"] = bool(
+            row.get("sample_mode") == "prospective"
+            and row.get("t60_qualified")
+            and row.get("prediction_decision_id")
+        )
         try:
             row["shadow_evidence"] = json.loads(str(row.get("shadow_evidence_json") or "{}"))
         except json.JSONDecodeError:

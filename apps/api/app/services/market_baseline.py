@@ -405,6 +405,7 @@ def market_baseline_status() -> dict[str, Any]:
                  AND mcs.prop_type=mes.prop_type
                  AND mcs.source_sync_run_id=COALESCE(mes.source_sync_run_id,pps.sync_run_id)
                 WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
+                  AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
                   AND mes.model_version=?
                 """,
                 (ACTIVE_VERSION,),
@@ -548,8 +549,8 @@ def _prospective_rows() -> list[dict[str, Any]]:
                 )
                 SELECT mes.*,pps.line_value,pps.over_price,pps.under_price,pps.bookmaker,
                   p.name AS player_name,g.commence_time,g.home_team,g.away_team,
-                  pp.projected_mean AS active_mean,pp.probability_more AS active_more,
-                  pp.probability_less AS active_less,r.side AS active_side,r.label AS active_label,
+                  pp.projected_mean AS active_mean,pd.probability_more AS active_more,
+                  pd.probability_less AS active_less,pd.side AS active_side,pd.label AS active_label,
                   o.actual_value,o.result,mcs.median_line,mcs.consensus_probability_more,
                   mcs.consensus_probability_less,mcs.bookmaker_count AS consensus_bookmaker_count,
                   mcs.line_dispersion,sv32.projected_mean AS v32_mean,sv32.probability_more AS v32_more,
@@ -561,6 +562,7 @@ def _prospective_rows() -> list[dict[str, Any]]:
                 JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
                 JOIN prop_projections pp ON pp.id=mes.projection_id
                 JOIN recommendations r ON r.id=mes.recommendation_id
+                JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
                 JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id AND o.result IN ('hit','miss')
                 JOIN players p ON p.id=mes.player_id
                 JOIN games g ON g.id=mes.game_id
@@ -575,7 +577,8 @@ def _prospective_rows() -> list[dict[str, Any]]:
                 LEFT JOIN game_source_links gsl ON gsl.odds_game_id=mes.game_id AND gsl.deleted_at IS NULL
                 LEFT JOIN games eg ON eg.id=gsl.espn_game_id
                 WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
-                  AND mes.pregame_eligible=1 AND mes.model_version=?
+                  AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
+                  AND mes.model_version=?
                 ORDER BY mes.game_date,mes.game_id,mes.player_id,mes.prop_type
                 """,
                 (ACTIVE_VERSION,),
@@ -666,7 +669,7 @@ def prospective_reliability() -> dict[str, Any]:
         ],
         "warnings": [
             "Market consensus is a benchmark only and does not affect production picks.",
-            "Only prospective, pre-tip, T-60-qualified, cluster-primary rows are included.",
+            "Only immutable prospective, pre-tip, T-60-qualified, cluster-primary rows are included.",
             *(
                 [f"{legacy_provenance} prospective rows predate v0.9.7 capture provenance; their original prop sync is used for market coverage."]
                 if legacy_provenance else []

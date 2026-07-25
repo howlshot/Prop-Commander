@@ -20,7 +20,7 @@ CONVICTION_BUCKETS = [("<45", None, 45), ("45-57", 45, 58), ("58-69", 58, 70), (
 CORROBORATION_BUCKETS = [("<40", None, 40), ("40-59", 40, 60), ("60-74", 60, 75), ("75+", 75, None)]
 
 
-def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+def _legacy_graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     filters = filters or {}
     clauses: list[str] = []
     params: list[Any] = []
@@ -79,6 +79,66 @@ def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
                 LEFT JOIN watchlist_items wi ON wi.prop_snapshot_id = pps.id
                 {where}
                 ORDER BY o.graded_at DESC, gr.id DESC
+                """,
+                params,
+            ).fetchall()
+        )
+
+
+def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Return immutable prospective T-60 decisions for actual model reporting."""
+    filters = filters or {}
+    clauses = [
+        "mes.sample_mode='prospective'",
+        "mes.t60_qualified=1",
+        "mes.pregame_eligible=1",
+        "mes.prediction_decision_id IS NOT NULL",
+        "o.result IN ('hit','miss')",
+    ]
+    params: list[Any] = []
+    mapping = {
+        "market_type": "mes.prop_type",
+        "recommendation": "COALESCE(pd.label,r.label)",
+        "readiness": "wi.created_from_readiness_status",
+        "model_version": "mes.model_version",
+    }
+    for key, column in mapping.items():
+        if filters.get(key):
+            clauses.append(f"{column}=?")
+            params.append(filters[key])
+    if filters.get("date_from"):
+        clauses.append("o.graded_at>=?")
+        params.append(filters["date_from"])
+    if filters.get("date_to"):
+        clauses.append("o.graded_at<=?")
+        params.append(filters["date_to"])
+    where = " AND ".join(clauses)
+    with connect() as conn:
+        return rows_to_dicts(
+            conn.execute(
+                f"""
+                SELECT gr.id AS graded_result_id,gr.hit,gr.projection_error,
+                  ABS(gr.projection_error) AS absolute_error,o.actual_value,o.result,o.graded_at,
+                  pps.id AS prop_snapshot_id,mes.game_id,mes.player_id,mes.prop_type,
+                  pps.bookmaker,pps.line_value,pps.over_price,pps.under_price,
+                  mes.model_version,COALESCE(pd.confidence,pp.confidence) AS confidence,
+                  pp.projected_mean,pp.probability_more,pp.probability_less,pp.prob_over,pp.prob_under,
+                  COALESCE(pd.label,r.label) AS label,COALESCE(pd.side,r.side) AS side,
+                  wi.created_from_readiness_status AS readiness_status,
+                  mes.game_date,mes.distance_seconds,mes.context_review_status,
+                  mes.availability_status,mes.availability_source,mes.availability_freshness,
+                  mes.availability_policy_default,mes.selection_method,mes.prediction_decision_id
+                FROM model_evaluation_samples mes
+                JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
+                JOIN prop_projections pp ON pp.id=mes.projection_id
+                JOIN recommendations r ON r.id=mes.recommendation_id
+                LEFT JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
+                JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id
+                JOIN graded_results gr
+                  ON gr.outcome_id=o.id AND gr.recommendation_id=mes.recommendation_id
+                LEFT JOIN watchlist_items wi ON wi.prop_snapshot_id=pps.id
+                WHERE {where}
+                ORDER BY o.graded_at DESC,gr.id DESC
                 """,
                 params,
             ).fetchall()
@@ -210,6 +270,7 @@ def _segment(rows: list[dict[str, Any]], key: str, min_count: int = 10) -> list[
 
 def calibration(filters: dict[str, Any] | None = None) -> dict[str, Any]:
     rows = _graded_rows(filters)
+    historical_rows = _legacy_graded_rows(filters)
     min_count = int((filters or {}).get("min_count") or 10)
     return {
         "summary": _metric(rows, min_count=min_count),
@@ -219,12 +280,20 @@ def calibration(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_readiness": _segment(rows, "readiness_status", min_count=min_count),
         "by_market_type": _segment(rows, "prop_type", min_count=min_count),
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
-        "warnings": ["Treat calibration as directional until each bucket has a meaningful sample."],
+        "evaluation_mode": "frozen_prospective_t60",
+        "historical_graded_count": len({row.get("graded_result_id") for row in historical_rows}),
+        "excluded_historical_count": max(0, len({row.get("graded_result_id") for row in historical_rows}) - len(rows)),
+        "game_date_count": len({row.get("game_date") for row in rows if row.get("game_date")}),
+        "warnings": [
+            "Only frozen prospective T-60 decisions are included.",
+            "Treat calibration as directional until each bucket has a meaningful number of game dates.",
+        ],
     }
 
 
 def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
     rows = _graded_rows(filters)
+    historical_rows = _legacy_graded_rows(filters)
     min_count = int((filters or {}).get("min_count") or 10)
     return {
         "summary": _metric(rows, min_count=min_count),
@@ -233,14 +302,22 @@ def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_market_type": _segment(rows, "prop_type", min_count=min_count),
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
         "by_side": _segment(rows, "side", min_count=min_count),
+        "evaluation_mode": "frozen_prospective_t60",
+        "historical_graded_count": len({row.get("graded_result_id") for row in historical_rows}),
+        "excluded_historical_count": max(0, len({row.get("graded_result_id") for row in historical_rows}) - len(rows)),
+        "game_date_count": len({row.get("game_date") for row in rows if row.get("game_date")}),
+        "warnings": ["Only frozen prospective T-60 decisions are included."],
     }
 
 
 def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     filters = filters or {}
     clauses = [
+        "mes.sample_mode='prospective'",
+        "mes.t60_qualified=1",
+        "mes.pregame_eligible=1",
+        "mes.prediction_decision_id IS NOT NULL",
         "o.result IN ('hit', 'miss')",
-        "datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)",
     ]
     params: list[Any] = []
     if filters.get("market_type"):
@@ -286,13 +363,14 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
                   pp.evidence_json,
                   r.side,
                   gsl.espn_game_id
-                FROM graded_results gr
-                JOIN outcomes o ON o.id = gr.outcome_id
-                JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
-                JOIN games g ON g.id = pps.game_id
+                FROM model_evaluation_samples mes
+                JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
+                JOIN prop_projections pp ON pp.id=mes.projection_id
+                JOIN recommendations r ON r.id=mes.recommendation_id
+                JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id
+                JOIN graded_results gr
+                  ON gr.outcome_id=o.id AND gr.recommendation_id=mes.recommendation_id
                 LEFT JOIN players ON players.id = pps.player_id
-                LEFT JOIN recommendations r ON r.id = gr.recommendation_id
-                LEFT JOIN prop_projections pp ON pp.id = r.projection_id
                 LEFT JOIN game_source_links gsl ON gsl.odds_game_id = pps.game_id AND gsl.deleted_at IS NULL
                 WHERE {where}
                 ORDER BY o.graded_at DESC, gr.id DESC
@@ -647,8 +725,11 @@ def projection_diagnostics(filters: dict[str, Any] | None = None) -> dict[str, A
 def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
     filters = filters or {}
     clauses = [
+        "mes.sample_mode = 'prospective'",
+        "mes.t60_qualified = 1",
+        "mes.pregame_eligible = 1",
+        "mes.prediction_decision_id IS NOT NULL",
         "o.result IN ('hit', 'miss')",
-        "datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(g.commence_time)",
     ]
     params: list[Any] = []
     if filters.get("market_type"):
@@ -671,87 +752,64 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         rows = rows_to_dicts(
             conn.execute(
                 f"""
-                WITH latest_calibration AS (
-                  SELECT MAX(id) AS id, prop_snapshot_id
-                  FROM calibration_snapshots
-                  GROUP BY prop_snapshot_id
-                ),
-                latest_conviction AS (
-                  SELECT MAX(id) AS id, prop_snapshot_id
-                  FROM prop_conviction_snapshots
-                  GROUP BY prop_snapshot_id
-                ),
-                joined AS (
-                  SELECT
-                    gr.id AS graded_result_id,
-                    gr.hit,
-                    gr.projection_error,
-                    ABS(gr.projection_error) AS absolute_error,
-                    o.actual_value,
-                    o.result,
-                    o.graded_at,
-                    pps.id AS prop_snapshot_id,
-                    pps.game_id,
-                    COALESCE(g.game_date, SUBSTR(g.commence_time, 1, 10), SUBSTR(o.graded_at, 1, 10)) AS game_date,
-                    pps.player_id,
-                    pps.prop_type,
-                    pps.bookmaker,
-                    pps.line_value,
-                    pps.over_price,
-                    pps.under_price,
-                    pp.model_version,
-                    pp.confidence,
-                    pp.projected_mean,
-                    pp.probability_more,
-                    pp.probability_less,
-                    pp.prob_over,
-                    pp.prob_under,
-                    r.label,
-                    r.side,
-                    cs.calibrated_label,
-                    cs.calibrated_confidence,
-                    cs.original_label AS calibration_original_label,
-                    cs.original_confidence AS calibration_original_confidence,
-                    cs.payload_json AS calibration_payload_json,
-                    pcs.readiness_status,
-                    pcs.availability_status,
-                    pcs.availability_source,
-                    pcs.availability_freshness,
-                    pcs.availability_policy_default,
-                    ROW_NUMBER() OVER (
-                      PARTITION BY pps.game_id, pps.player_id, pps.prop_type
-                      ORDER BY
-                        CASE COALESCE(cs.calibrated_label, r.label)
-                          WHEN 'PLAY' THEN 1 WHEN 'LEAN' THEN 2 WHEN 'PASS' THEN 3 WHEN 'AVOID' THEN 4 ELSE 5 END,
-                        COALESCE(cs.calibrated_confidence, pp.confidence, 0) DESC,
-                        CASE r.side
-                          WHEN 'MORE' THEN COALESCE(pp.probability_more, pp.prob_over, 0)
-                          WHEN 'LESS' THEN COALESCE(pp.probability_less, pp.prob_under, 0)
-                          ELSE 0 END DESC,
-                        pps.id DESC
-                    ) AS rn
-                  FROM graded_results gr
-                  JOIN outcomes o ON o.id = gr.outcome_id
-                  JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
-                  JOIN games g ON g.id = pps.game_id
-                  LEFT JOIN recommendations r ON r.id = gr.recommendation_id
-                  LEFT JOIN prop_projections pp ON pp.id = r.projection_id
-                  LEFT JOIN latest_calibration lc ON lc.prop_snapshot_id = pps.id
-                  LEFT JOIN calibration_snapshots cs ON cs.id = lc.id
-                  LEFT JOIN latest_conviction lcv ON lcv.prop_snapshot_id = pps.id
-                  LEFT JOIN prop_conviction_snapshots pcs ON pcs.id = lcv.id
-                  WHERE {where}
-                )
-                SELECT *
-                FROM joined
-                WHERE rn = 1
+                SELECT
+                  gr.id AS graded_result_id,
+                  gr.hit,
+                  gr.projection_error,
+                  ABS(gr.projection_error) AS absolute_error,
+                  o.actual_value,
+                  o.result,
+                  o.graded_at,
+                  pps.id AS prop_snapshot_id,
+                  mes.game_id,
+                  mes.game_date,
+                  mes.player_id,
+                  mes.prop_type,
+                  pps.bookmaker,
+                  pps.line_value,
+                  pps.over_price,
+                  pps.under_price,
+                  pp.model_version,
+                  COALESCE(pd.confidence,pp.confidence) AS confidence,
+                  pp.projected_mean,
+                  pp.probability_more,
+                  pp.probability_less,
+                  pp.prob_over,
+                  pp.prob_under,
+                  COALESCE(pd.label,r.label) AS label,
+                  COALESCE(pd.side,r.side) AS side,
+                  COALESCE(pd.label,r.label) AS calibrated_label,
+                  COALESCE(pd.confidence,pp.confidence) AS calibrated_confidence,
+                  pd.raw_label AS calibration_original_label,
+                  pd.raw_confidence AS calibration_original_confidence,
+                  pd.calibration_json AS calibration_payload_json,
+                  NULL AS readiness_status,
+                  mes.availability_status,
+                  mes.availability_source,
+                  mes.availability_freshness,
+                  mes.availability_policy_default,
+                  mes.context_review_status,
+                  mes.distance_seconds,
+                  mes.decision_time,
+                  mes.selection_method,
+                  mes.prediction_decision_id,
+                  mes.decision_snapshot_json
+                FROM model_evaluation_samples mes
+                JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
+                JOIN prop_projections pp ON pp.id=mes.projection_id
+                JOIN recommendations r ON r.id=mes.recommendation_id
+                JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
+                JOIN outcomes o ON o.prop_snapshot_id=mes.prop_snapshot_id
+                JOIN graded_results gr
+                  ON gr.outcome_id=o.id AND gr.recommendation_id=mes.recommendation_id
+                WHERE {where}
                 ORDER BY graded_at DESC, graded_result_id DESC
                 """,
                 params,
             ).fetchall()
         )
     min_count = int(filters.get("min_count") or 10)
-    raw_rows = _graded_rows(filters)
+    raw_rows = _legacy_graded_rows(filters)
     calibrated_rows = []
     for row in rows:
         next_row = dict(row)
@@ -837,7 +895,12 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
                 + [cap.get("reason", "") for cap in payload.get("caps") or [] if isinstance(cap, dict)]
             )
         )
-        next_row["context_status_segment"] = "warning" if any(token in messages.lower() for token in ["hermes", "context", "role-shift"]) else "clean"
+        stored_context_status = str(next_row.get("context_review_status") or "missing").lower()
+        next_row["context_status_segment"] = (
+            stored_context_status
+            if stored_context_status in {"clean", "warning", "needs_review", "stale", "missing"}
+            else "warning" if any(token in messages.lower() for token in ["hermes", "context", "role-shift"]) else "missing"
+        )
         calibrated_rows.append(next_row)
     cluster_best: dict[tuple[int, int, str], dict[str, Any]] = {}
     for row in calibrated_rows:
@@ -864,7 +927,7 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         "duplicate_reduction": len(raw_rows) - len(rows),
         "game_date_count": len(game_dates),
         "game_dates": game_dates,
-        "evaluation_mode": "counterfactual_current_rules" if filters.get("counterfactual") else "stored_at_prediction_time",
+        "evaluation_mode": "counterfactual_current_rules" if filters.get("counterfactual") else "frozen_prospective_t60",
         "by_recommendation": _segment(calibrated_rows, "effective_label", min_count=min_count),
         "by_raw_recommendation": _segment(calibrated_rows, "raw_label", min_count=min_count),
         "by_calibration_transition": _segment(calibrated_rows, "calibration_transition", min_count=min_count),
@@ -877,9 +940,9 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         "by_model_version": _segment(calibrated_rows, "model_version", min_count=min_count),
         "by_side": _segment(calibrated_rows, "side", min_count=min_count),
         "warnings": [
-            "Grouped performance uses one selected offer per game/player/market to avoid sportsbook duplicate inflation.",
+            "Grouped performance uses the frozen prospective T-60 decision selected before tip for each game/player/market.",
             "Multiple player markets from the same game remain correlated; game-date count is reported beside row count.",
-            "Calibrated segments use stored calibration snapshots when available; older rows may still reflect raw labels.",
+            "Dashboard/evidence recalculations are excluded; older samples without immutable decision rows are reported as legacy coverage but excluded here.",
         ],
     }
 
@@ -1072,6 +1135,11 @@ def conviction_analytics() -> dict[str, Any]:
         }
     )
     return {
+        "evaluation_policy": {
+            "ranking_eligible": False,
+            "mode": "historical_dynamic_snapshots",
+            "reason": "Conviction snapshots may reflect context observed after the original decision time.",
+        },
         "summary": summary,
         "by_conviction_label": _conviction_segment(rows, "conviction_label"),
         "by_conviction_bucket": _conviction_bucket(rows, CONVICTION_BUCKETS, "conviction_score"),
@@ -1082,6 +1150,7 @@ def conviction_analytics() -> dict[str, Any]:
         "warnings": [
             "Conviction analytics only include props with stored conviction snapshots.",
             "Historical rows may be current-context snapshots unless captured at decision time.",
+            "Conviction is descriptive only and is excluded from automatic candidate and cluster ranking.",
             "Availability-source segmentation starts with v0.7.3; older conviction snapshots are reported as missing coverage.",
             "Treat buckets as directional until sample sizes are meaningful.",
         ],
@@ -1116,7 +1185,8 @@ def model_quality_status() -> dict[str, Any]:
 
 
 def probability_coverage(filters: dict[str, Any] | None = None) -> dict[str, Any]:
-    rows = _graded_rows(filters)
+    rows = _legacy_graded_rows(filters)
+    eligible_rows = _graded_rows(filters)
     reasons: dict[str, int] = {}
     examples: list[dict[str, Any]] = []
     with_probability = 0
@@ -1141,12 +1211,18 @@ def probability_coverage(filters: dict[str, Any] | None = None) -> dict[str, Any
     return {
         "summary": {
             "graded_rows": total,
+            "calibration_eligible_rows": len(eligible_rows),
+            "excluded_from_calibration": max(0, total - len(eligible_rows)),
             "with_probability": with_probability,
             "missing_probability": total - with_probability,
             "coverage_rate": (with_probability / total) if total else 0.0,
         },
         "missing_reasons": [{"reason": key, "count": value} for key, value in sorted(reasons.items(), key=lambda item: item[1], reverse=True)],
         "examples": examples,
+        "evaluation_mode": "all_historical_coverage_with_frozen_t60_eligibility",
+        "warnings": [
+            "Probability coverage includes all stored graded rows; only immutable prospective T-60 decisions are calibration-eligible."
+        ],
     }
 
 

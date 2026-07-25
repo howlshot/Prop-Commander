@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..db import connect, rows_to_dicts
+from .board_sources import board_source_status
 from .odds_providers import BovadaExperimentalProvider, TheOddsApiProvider
 
 
@@ -27,7 +28,9 @@ def _overlap() -> dict[str, Any]:
             """
             SELECT COUNT(DISTINCT spo.prop_type)
             FROM supplemental_prop_offers spo
-            WHERE spo.prop_type IN (SELECT DISTINCT prop_type FROM player_prop_snapshots)
+            WHERE spo.prop_type IN (
+              SELECT DISTINCT prop_type FROM player_prop_snapshots WHERE source='the_odds_api'
+            )
             """
         ).fetchone()[0]
         offer_overlap = conn.execute(
@@ -42,6 +45,7 @@ def _overlap() -> dict[str, Any]:
                 WHERE pps.game_id = spo.game_id
                   AND pps.player_id = spo.player_id
                   AND pps.prop_type = spo.prop_type
+                  AND pps.source = 'the_odds_api'
               )
             """
         ).fetchone()[0]
@@ -80,6 +84,7 @@ def _overlap() -> dict[str, Any]:
                   ON pps.game_id = spo.game_id
                  AND pps.player_id = spo.player_id
                  AND pps.prop_type = spo.prop_type
+                 AND pps.source = 'the_odds_api'
                 LEFT JOIN players p ON p.id = spo.player_id
                 WHERE spo.line_value IS NOT NULL
                   AND pps.line_value IS NOT NULL
@@ -102,15 +107,17 @@ def _overlap() -> dict[str, Any]:
 def source_coverage() -> dict[str, Any]:
     trusted = TheOddsApiProvider().coverage()
     bovada = BovadaExperimentalProvider().coverage()
+    board_source = board_source_status()
     return {
         "sources": [trusted, bovada],
         "overlap": _overlap(),
         "policy": {
             "trusted_primary": "the_odds_api",
-            "supplemental_affects_board": False,
+            "supplemental_affects_board": bool(board_source.get("provisional")),
+            "active_board_source": board_source,
             "notes": [
-                "Experimental sources are stored separately from player_prop_snapshots.",
-                "Supplemental rows must be promoted explicitly in a future version before affecting projections.",
+                "Experimental offers remain isolated until an owner explicitly activates a manual fallback.",
+                "Fallback projections are provisional and excluded from trusted grading and model learning.",
             ],
         },
     }

@@ -297,16 +297,19 @@ def _role_filtered_values(team_id: int, role: str, stat_key: str, limit_games: i
 
 @lru_cache(maxsize=4096)
 def _role_filtered_values_cached(db_key: str, team_id: int, role: str, stat_key: str, limit_games: int | None = None, as_of: str | None = None) -> tuple[float, ...]:
-    values: list[float] = []
-    role_cache: dict[int, str] = {}
+    values_by_game: dict[int, float] = {}
+    role_cache: dict[tuple[int, str | None], str] = {}
     for raw in _logs_allowed_by_team_cached(db_key, team_id, limit_games=limit_games, as_of=as_of):
         row = dict(raw)
         pid = int(row["player_id"])
-        if pid not in role_cache:
-            role_cache[pid] = classify_player_role(pid, as_of=as_of)["role"]
-        if role_cache[pid] == role:
-            values.append(float(stat_value(row, stat_key)))
-    return tuple(values)
+        game_date = str(row.get("game_date") or "")[:10] or None
+        role_key = (pid, game_date)
+        if role_key not in role_cache:
+            role_cache[role_key] = classify_player_role(pid, as_of=game_date)["role"]
+        if role_cache[role_key] == role and row.get("game_id") is not None:
+            game_id = int(row["game_id"])
+            values_by_game[game_id] = values_by_game.get(game_id, 0.0) + float(stat_value(row, stat_key))
+    return tuple(values_by_game.values())
 
 
 def _league_distribution(role: str, stat_key: str, as_of: str | None = None) -> list[dict[str, Any]]:

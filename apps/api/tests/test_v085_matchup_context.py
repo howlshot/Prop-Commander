@@ -145,8 +145,8 @@ def test_matchup_context_computes_allowed_windows(temp_db: Path) -> None:
     evidence = prop_evidence(prop_id)
     context = evidence["role_matchup_context"]
     assert context["rating"] in {"favorable", "neutral", "tough"}
-    assert context["allowance"]["season_sample_size"] >= 4
-    assert context["allowance"]["season_avg"] == pytest.approx(25.0)
+    assert context["allowance"]["season_sample_size"] >= 3
+    assert context["allowance"]["season_avg"] == pytest.approx(25.333)
     assert "allows" in context["fact"]
 
 
