@@ -5,7 +5,7 @@ This document compares the current implementation against the original MVP and f
 - `Prop_Commander_MVP_Build_Plan.docx`
 - `WNBA_Prop_Lab_Full_Product_Plan.docx`
 
-Current implementation reference: v1.0 prediction reliability rebuild, with `player_history_v3` active and v3.1-v3.5/v4/v5 shadow evaluation available.
+Current implementation reference: v1.1 trustworthy prospective evaluation, with `player_history_v3` active and v3.1-v3.5/v4/v5 shadow evaluation available.
 
 ## Executive Summary
 
@@ -34,7 +34,7 @@ The biggest intentional change from the earlier roadmap is availability handling
 | Game environment | Spread, total, implied totals when available | Working | Stored from The Odds API game markets, surfaced in dashboard/evidence/readiness. |
 | Watchlist | Save props, track line movement and outcomes | Working | Exact offer and grouped watch support, event history, side-aware movement, readiness/availability changes. |
 | Grading/results | Grade final games and store outcomes | Working but data-dependent | Grading coverage depends on game reconciliation and matching/log coverage. |
-| Model Quality | Backtesting, calibration, CLV, performance analytics | Working but sample-dependent | Prediction-time decisions are immutable and only exact prospective T-60 samples train calibration or count toward activation. Usefulness still depends on more dates, grades, and closing proxies. |
+| Model Quality | Backtesting, calibration, CLV, performance analytics | Working but sample-dependent | Prediction-time decisions and evaluation selections are immutable. Only trusted, learning-eligible, cluster-primary T-60 samples train calibration or count toward activation. Probability/edge monotonicity is reported explicitly. |
 | Closing-line proxy / CLV | Measure whether lines beat close | Working but refresh-dependent | Proxy comes from stored snapshots; quality depends on refresh cadence. |
 | Supplemental sources | Free-first exploration of public sources | Implemented as experimental | Bovada coverage probe/capture is supplemental-only and disabled by default. It never mutates trusted board rows. |
 | Scheduler | Refresh/capture jobs and daily workflow | Removed by design | Background execution was removed in v0.9.1 after duplicate quota spend. Manual operations and historical run records remain. |
@@ -111,7 +111,7 @@ http://127.0.0.1:8000/dashboard
 
 ## Recommended Next Version
 
-Recommended next version: `v1.0 Prospective Reliability Collection`.
+Recommended next version: `v1.1 Prospective Reliability Collection`.
 
 Goal:
 
@@ -120,14 +120,15 @@ Goal:
 Key changes:
 
 - Run intentional T-60 core + context captures on game days.
-- Preserve exact prediction decisions and market consensus at capture time.
+- Preserve exact prediction decisions, source category, frozen cluster selection, context state, and market consensus at capture time.
 - Grade reconciled final games and report missing-log/identity exclusions explicitly.
-- Monitor paired v3/v5 MAE, Brier, log loss, market-family regressions, and date-bootstrap intervals.
+- Monitor paired v3/v3.2/v5 MAE, Brier, log loss, probability/edge monotonicity, market-family regressions, and date-bootstrap intervals.
 - Keep conviction descriptive and keep v5 shadow-only until every prospective gate passes.
 
 Acceptance criteria:
 
 - At least 200 paired prospective cluster-primary samples across 20 T-60 game dates.
+- A 50-sample / 5-date directional review is allowed but can never activate a model.
 - v5 paired MAE improves by at least 3% and Brier by at least `0.005` versus v3.
 - Log loss does not regress and no major market-family MAE regresses by more than 5%.
 - Date-bootstrap intervals and sportsbook baseline comparisons are visible.

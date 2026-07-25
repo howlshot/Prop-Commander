@@ -624,7 +624,7 @@ function OperatorPage() {
                 <input
                   type="checkbox"
                   checked={selectedT60Ids.has(game.game_id)}
-                  disabled={game.status !== "window_open"}
+                  disabled={!game.capture_eligible}
                   onChange={() => setSelectedT60Ids((current) => {
                     const next = new Set(current);
                     if (next.has(game.game_id)) next.delete(game.game_id); else next.add(game.game_id);
@@ -634,8 +634,13 @@ function OperatorPage() {
                 <span>
                   <strong>{game.matchup}</strong>
                   <small>{game.status.replace(/_/g, " ")} · {fmtTime(game.commence_time)}</small>
+                  <small>
+                    {game.estimated_credits} credits · {game.immutable_decision_count ?? 0} frozen decisions · {game.consensus_snapshot_count ?? 0} consensus rows
+                  </small>
                 </span>
-                <span className={`status-pill ${game.status === "window_open" ? "status-live" : ""}`}>{game.qualified_sample_count} samples</span>
+                <span className={`status-pill ${game.capture_eligible ? "status-live" : ""}`}>
+                  {game.duplicate_cooldown_warning ? "cooldown" : `${game.qualified_sample_count} samples`}
+                </span>
               </label>
             ))}
           </div>
@@ -3672,7 +3677,10 @@ function ModelQualityPage() {
   const prospectiveSummary = prospectiveReliability?.summary ?? {};
   const prospectiveModels = prospectiveReliability?.models ?? {};
   const prospectiveActive = prospectiveModels.active_v3 ?? {};
+  const prospectiveShadow = prospectiveModels.shadow_v3_2 ?? {};
   const prospectiveMarket = prospectiveModels.market_consensus ?? {};
+  const prospectiveEarlyReview = prospectiveReliability?.early_review;
+  const prospectiveActivation = prospectiveReliability?.activation;
   const v5Comparison = v5Validation?.comparison;
   const v5Active = v5Comparison?.active_v3 ?? {};
   const v5Shadow = v5Comparison?.shadow_v5 ?? {};
@@ -3719,9 +3727,53 @@ function ModelQualityPage() {
             <Stat label="Consensus cover" value={fmtPct(maybeNumber(prospectiveSummary.market_consensus_coverage_rate))} compact />
             <Stat label="v3 MAE" value={fmtNum(maybeNumber(prospectiveActive.mae), 3)} compact />
             <Stat label="v3 Brier" value={fmtNum(maybeNumber(prospectiveActive.brier), 3)} compact />
+            <Stat label="v3.2 MAE" value={fmtNum(maybeNumber(prospectiveShadow.mae), 3)} compact />
+            <Stat label="v3.2 Brier" value={fmtNum(maybeNumber(prospectiveShadow.brier), 3)} compact />
             <Stat label="Market MAE" value={fmtNum(maybeNumber(prospectiveMarket.mae), 3)} compact />
             <Stat label="Market Brier" value={fmtNum(maybeNumber(prospectiveMarket.brier), 3)} compact />
+            <Stat label="Early review" value={prospectiveEarlyReview?.ready ? "Ready" : "Collecting"} compact />
+            <Stat label="Activation" value={prospectiveActivation?.eligible ? "Gates pass" : "Blocked"} compact />
           </div>
+          <div className="mini-table-wrap mt-3">
+            <table className="mini-table quality-table">
+              <thead>
+                <tr><th>Probability</th><th>N</th><th>v3 hit</th><th>v3 Brier</th></tr>
+              </thead>
+              <tbody>
+                {(prospectiveReliability?.by_probability_bucket ?? []).map((row) => (
+                  <tr key={row.bucket}>
+                    <td>{row.bucket.replace(/_/g, " ")}</td>
+                    <td>{row.count}</td>
+                    <td>{fmtPct(maybeNumber(row.active_v3.hit_rate))}</td>
+                    <td>{fmtNum(maybeNumber(row.active_v3.brier), 3)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="mini-table-wrap mt-3">
+            <table className="mini-table quality-table">
+              <thead>
+                <tr><th>Model edge</th><th>N</th><th>v3 hit</th><th>v3 Brier</th></tr>
+              </thead>
+              <tbody>
+                {(prospectiveReliability?.by_edge_bucket ?? []).map((row) => (
+                  <tr key={row.bucket}>
+                    <td>{row.bucket.replace(/_/g, " ")}</td>
+                    <td>{row.count}</td>
+                    <td>{fmtPct(maybeNumber(row.active_v3.hit_rate))}</td>
+                    <td>{fmtNum(maybeNumber(row.active_v3.brier), 3)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {prospectiveEarlyReview && !prospectiveEarlyReview.ready && (
+            <Alert
+              tone="info"
+              text={`Directional review needs ${prospectiveEarlyReview.remaining_samples} more samples and ${prospectiveEarlyReview.remaining_game_dates} more game dates. It cannot activate a model.`}
+            />
+          )}
           <FactList title="Activation blockers" items={prospectiveReliability?.activation_blockers ?? []} />
           <FactList title="Capture notes" items={prospectiveReliability?.warnings ?? []} />
         </Panel>

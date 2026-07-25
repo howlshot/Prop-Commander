@@ -1077,42 +1077,29 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
         async with httpx.AsyncClient(timeout=30) as client:
             odds_url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events/{game['source_event_id']}/odds"
             props_inserted = 0
-            response = None
-            raw_id = None
-            if plan.player_markets:
+            game_odds_inserted = 0
+            requested_markets = tuple(dict.fromkeys((*plan.player_markets, *plan.game_markets)))
+            if requested_markets:
                 response = await client.get(
                     odds_url,
                     params={
                         "apiKey": settings.odds_api_key,
                         "regions": "us",
-                        "markets": ",".join(plan.player_markets),
+                        "markets": ",".join(requested_markets),
                         "oddsFormat": "american",
                         "dateFormat": "iso",
                     },
                 )
-                raw_id = _save_raw_response(sync_run_id, "event_odds", str(response.request.url), response)
-            game_odds_inserted = 0
-            game_odds_response = None
-            game_raw_id = None
-            if plan.game_markets:
-                game_odds_response = await client.get(
-                    odds_url,
-                    params={
-                        "apiKey": settings.odds_api_key,
-                        "regions": "us",
-                        "markets": ",".join(plan.game_markets),
-                        "oddsFormat": "american",
-                        "dateFormat": "iso",
-                    },
-                )
-                game_raw_id = _save_raw_response(sync_run_id, "event_game_odds", str(game_odds_response.request.url), game_odds_response)
-                if game_odds_response.status_code != 422:
-                    game_odds_response.raise_for_status()
-                    game_odds_inserted = _normalize_game_odds(game_odds_response.json(), game_raw_id, sync_run_id)
-            if response is not None:
+                response_type = "event_odds" if plan.player_markets else "event_game_odds"
+                raw_id = _save_raw_response(sync_run_id, response_type, str(response.request.url), response)
                 if response.status_code != 422:
                     response.raise_for_status()
-                    props_inserted = _normalize_event_odds(response.json(), raw_id, sync_run_id)
+                    payload = response.json()
+                    # Context must exist before projections are generated from this snapshot.
+                    if plan.game_markets:
+                        game_odds_inserted = _normalize_game_odds(payload, raw_id, sync_run_id)
+                    if plan.player_markets:
+                        props_inserted = _normalize_event_odds(payload, raw_id, sync_run_id)
         reconciliation = reconcile_games()
         quota = _sync_quota_summary(sync_run_id)
         _finish_sync_run(

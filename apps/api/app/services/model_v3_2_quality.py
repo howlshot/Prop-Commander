@@ -80,6 +80,7 @@ def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_
                     mcs.same_line_book_count AS consensus_same_line_book_count,
                     mcs.line_dispersion AS consensus_line_dispersion,
                     es.sample_mode, es.t60_qualified, es.eligibility_status,es.prediction_decision_id,
+                    es.learning_eligible,es.cluster_primary,
                     ROW_NUMBER() OVER (
                       PARTITION BY pps.game_id,pps.player_id,pps.prop_type
                       ORDER BY
@@ -120,6 +121,8 @@ def _evaluation_rows(game_date: str | None = None, shadow_version: str = SHADOW_
             row.get("sample_mode") == "prospective"
             and row.get("t60_qualified")
             and row.get("prediction_decision_id")
+            and row.get("learning_eligible")
+            and row.get("cluster_primary")
         )
         try:
             row["shadow_evidence"] = json.loads(str(row.get("shadow_evidence_json") or "{}"))

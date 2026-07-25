@@ -7,7 +7,11 @@ from typing import Any
 from ..db import connect, json_dumps, rows_to_dicts
 from .closing_lines import compute_closing_lines
 from .conviction_evaluation import conviction_evaluation_run
-from .evaluation_integrity import refresh_evaluation_provenance_for_sync, t60_capture_plan
+from .evaluation_integrity import (
+    evaluation_integrity_status,
+    refresh_evaluation_provenance_for_sync,
+    t60_capture_plan,
+)
 from .grading import grade_final_games
 from .hermes_agent import hermes_status
 from .model_quality import model_quality_status
@@ -148,7 +152,7 @@ def _next_action(
     board_summary = _board_summary(board)
     if not board_summary["markets"]:
         return "estimate_refresh"
-    if int(((evaluation_capture or {}).get("summary") or {}).get("window_open") or 0) > 0:
+    if (evaluation_capture or {}).get("eligible_game_ids"):
         return "capture_t60_core"
     latest_context = context.get("latestRun") or {}
     if not latest_context:
@@ -176,6 +180,7 @@ async def operator_slate() -> dict[str, Any]:
     scheduler = scheduler_status()
     quota = estimate_refresh({"market_mode": "core", "include_h2h": False})
     evaluation_capture = t60_capture_plan()
+    evaluation_integrity = evaluation_integrity_status()
     prospective = prospective_reliability()
     baseline = market_baseline_status()
     return {
@@ -201,6 +206,11 @@ async def operator_slate() -> dict[str, Any]:
             "prospective": prospective.get("summary") or {},
             "capture_quality": prospective.get("capture_quality") or {},
             "market_baseline": baseline.get("summary") or {},
+            "integrity": {
+                "source_categories": evaluation_integrity.get("source_categories") or [],
+                "immutable_decision_coverage": evaluation_integrity.get("immutable_decision_coverage") or {},
+                "calibration_eligible": evaluation_integrity.get("calibration_eligible"),
+            },
             "activation_blockers": prospective.get("activation_blockers") or [],
         },
         "scheduler": {

@@ -6,6 +6,7 @@ from typing import Any
 
 from ..config import get_settings
 from ..db import connect, json_dumps, row_to_dict, rows_to_dicts
+from .calibration import cluster_family
 from .queries import _latest_board_filter_state
 from .temporal import iso_timestamp, parse_timestamp
 
@@ -16,6 +17,35 @@ T60_CORE_MARKETS = ("player_points", "player_rebounds", "player_assists", "playe
 T60_GAME_MARKETS = ("spreads", "totals")
 T60_RECOMMENDED_START_MINUTES = 75
 T60_RECOMMENDED_END_MINUTES = 45
+
+
+def evaluation_source_category(
+    *,
+    source: Any,
+    sample_mode: str,
+    eligibility_status: str,
+) -> str:
+    source_value = str(source or "").lower()
+    if source_value == "bovada_experimental":
+        return "experimental_bovada_observational"
+    if sample_mode != "prospective":
+        return "retrospective"
+    if eligibility_status == "t60_qualified" and source_value == "the_odds_api":
+        return "trusted_prospective_t60"
+    if eligibility_status == "early_pregame" and source_value == "the_odds_api":
+        return "trusted_early_pregame"
+    if eligibility_status == "post_tip_ineligible":
+        return "posttip"
+    return "missing_time"
+
+
+def _source_trust(source: Any) -> str:
+    source_value = str(source or "").lower()
+    if source_value == "the_odds_api":
+        return "primary"
+    if source_value == "bovada_experimental":
+        return "experimental"
+    return "unknown"
 
 
 def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
@@ -93,7 +123,10 @@ def t60_capture_plan(
                 """
                 SELECT game_id, COUNT(*) AS sample_count, COUNT(DISTINCT prop_type) AS market_count,
                   MIN(distance_seconds) AS closest_distance_seconds,
-                  MAX(decision_time) AS latest_decision_time
+                  MAX(decision_time) AS latest_decision_time,
+                  SUM(CASE WHEN prediction_decision_id IS NOT NULL THEN 1 ELSE 0 END) AS immutable_decision_count,
+                  SUM(CASE WHEN market_consensus_snapshot_id IS NOT NULL THEN 1 ELSE 0 END) AS consensus_snapshot_count,
+                  SUM(CASE WHEN learning_eligible=1 THEN 1 ELSE 0 END) AS learning_eligible_count
                 FROM model_evaluation_samples
                 WHERE sample_mode='prospective' AND t60_qualified=1
                 GROUP BY game_id
@@ -129,6 +162,8 @@ def t60_capture_plan(
                 status = "missed"
         latest_core = parse_timestamp(game.get("latest_core_snapshot_at"))
         recent_age = int((current - latest_core).total_seconds() // 60) if latest_core else None
+        duplicate_cooldown_warning = bool(recent_age is not None and 0 <= recent_age < 10)
+        capture_eligible = status == "window_open" and not duplicate_cooldown_warning
         sample = samples.get(int(game["id"])) or {}
         rows.append(
             {
@@ -144,15 +179,19 @@ def t60_capture_plan(
                 "recommended_end": iso_timestamp(recommended_end) if recommended_end else None,
                 "latest_core_snapshot_at": game.get("latest_core_snapshot_at"),
                 "latest_core_snapshot_age_minutes": recent_age,
-                "duplicate_cooldown_warning": bool(recent_age is not None and recent_age < 10),
+                "duplicate_cooldown_warning": duplicate_cooldown_warning,
+                "capture_eligible": capture_eligible,
                 "qualified_sample_count": int(sample.get("sample_count") or 0),
                 "qualified_market_count": int(sample.get("market_count") or 0),
+                "immutable_decision_count": int(sample.get("immutable_decision_count") or 0),
+                "consensus_snapshot_count": int(sample.get("consensus_snapshot_count") or 0),
+                "learning_eligible_count": int(sample.get("learning_eligible_count") or 0),
                 "closest_distance_seconds": sample.get("closest_distance_seconds"),
                 "latest_decision_time": sample.get("latest_decision_time"),
                 "estimated_credits": len(T60_CORE_MARKETS) + (len(T60_GAME_MARKETS) if include_game_context else 0),
             }
         )
-    eligible = [row for row in rows if row["status"] == "window_open" and (not selected or row["game_id"] in selected)]
+    eligible = [row for row in rows if row["capture_eligible"] and (not selected or row["game_id"] in selected)]
     return {
         "generated_at": iso_timestamp(current),
         "latest_board_sync_run_id": latest.get("id"),
@@ -173,8 +212,17 @@ def t60_capture_plan(
             "cancelled": sum(row["status"] == "cancelled" for row in rows),
         },
         "warnings": [
-            "Only games inside the T-60 qualification window can be captured by this step."
-        ] if selected and any(row["selected"] and row["status"] != "window_open" for row in rows) else [],
+            *(
+                ["Only games inside the T-60 qualification window can be captured by this step."]
+                if selected and any(row["selected"] and row["status"] != "window_open" for row in rows)
+                else []
+            ),
+            *(
+                ["A selected game was skipped because a core snapshot was captured within the 10-minute duplicate cooldown."]
+                if selected and any(row["selected"] and row["duplicate_cooldown_warning"] for row in rows)
+                else []
+            ),
+        ],
     }
 
 
@@ -294,6 +342,65 @@ def _capture_provenance(row: dict[str, Any], decision: datetime, start: datetime
     }
 
 
+def _refresh_cluster_primary(
+    conn: Any,
+    *,
+    sample_mode: str,
+    game_id: int,
+    player_id: int,
+    model_version: str,
+) -> None:
+    rows = rows_to_dicts(
+        conn.execute(
+            """
+            SELECT mes.*,pd.model_market_edge,pd.side,pd.confidence,
+              pd.probability_more,pd.probability_less
+            FROM model_evaluation_samples mes
+            LEFT JOIN prediction_decisions pd ON pd.id=mes.prediction_decision_id
+            WHERE mes.policy=? AND mes.sample_mode=? AND mes.game_id=?
+              AND mes.player_id=? AND mes.model_version=?
+            ORDER BY mes.id
+            """,
+            (EVALUATION_POLICY, sample_mode, game_id, player_id, model_version),
+        ).fetchall()
+    )
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for candidate in rows:
+        family = cluster_family(candidate.get("prop_type"))
+        candidate["cluster_family"] = family
+        grouped.setdefault(family, []).append(candidate)
+
+    for family, candidates in grouped.items():
+        def score(candidate: dict[str, Any]) -> tuple[float, float, float, int]:
+            side = str(candidate.get("side") or "MORE").upper()
+            selected_probability = candidate.get("probability_less" if side == "LESS" else "probability_more")
+            return (
+                float(candidate.get("model_market_edge") or -1.0),
+                float(selected_probability or 0.0),
+                float(candidate.get("confidence") or 0.0),
+                -int(candidate["id"]),
+            )
+
+        primary_id = int(max(candidates, key=score)["id"])
+        for candidate in candidates:
+            primary = int(candidate["id"]) == primary_id
+            selection_snapshot = _json(candidate.get("selection_snapshot_json"), {})
+            selection_snapshot["cluster"] = {
+                "family": family,
+                "primary": primary,
+                "selection_policy": "highest_frozen_edge_probability_confidence",
+            }
+            conn.execute(
+                """
+                UPDATE model_evaluation_samples
+                SET cluster_family=?,cluster_primary=?,selection_snapshot_json=?,
+                  updated_at=CURRENT_TIMESTAMP
+                WHERE id=?
+                """,
+                (family, 1 if primary else 0, json_dumps(selection_snapshot), candidate["id"]),
+            )
+
+
 def record_evaluation_candidate(
     *,
     prop_snapshot_id: int,
@@ -311,8 +418,13 @@ def record_evaluation_candidate(
                   pp.context_snapshot_json,pp.evidence_json,pp.projected_mean,
                   pp.probability_more,pp.probability_less,pp.prob_over,pp.prob_under,pp.confidence,
                   r.label AS recommendation_label,r.side AS recommendation_side,
-                  pd.id AS prediction_decision_id,pd.decision_snapshot_json,
+                  pd.id AS prediction_decision_id,pd.decision_key,pd.decision_snapshot_json,
                   mcs.id AS market_consensus_snapshot_id,
+                  sv32.projected_mean AS v32_projected_mean,
+                  sv32.probability_more AS v32_probability_more,
+                  sv32.probability_less AS v32_probability_less,
+                  sv32.label AS v32_label,sv32.side AS v32_side,
+                  sv32.evidence_json AS v32_evidence_json,
                   g.commence_time, g.game_date,
                   ssr.sync_type, ssr.market_mode, ssr.metadata_json AS sync_metadata_json
                 FROM player_prop_snapshots pps
@@ -322,6 +434,11 @@ def record_evaluation_candidate(
                   ON pd.prop_snapshot_id=pps.id AND pd.projection_id=pp.id AND pd.recommendation_id=r.id
                 LEFT JOIN market_consensus_snapshots mcs
                   ON mcs.main_prop_snapshot_id=pps.id AND mcs.source_sync_run_id=pps.sync_run_id
+                LEFT JOIN shadow_projection_snapshots sv32 ON sv32.id=(
+                  SELECT MAX(candidate.id) FROM shadow_projection_snapshots candidate
+                  WHERE candidate.prop_snapshot_id=pps.id
+                    AND candidate.model_version='player_history_v3_2'
+                )
                 JOIN games g ON g.id = pps.game_id
                 LEFT JOIN source_sync_runs ssr ON ssr.id=pps.sync_run_id
                 WHERE pps.id = ?
@@ -341,6 +458,12 @@ def record_evaluation_candidate(
     target = start - timedelta(minutes=60)
     distance = int(classification["distance_seconds"] or 0)
     provenance = _capture_provenance(row, decision, start)
+    source_category = evaluation_source_category(
+        source=row.get("source"),
+        sample_mode=sample_mode,
+        eligibility_status=classification["eligibility_status"],
+    )
+    source_trust = _source_trust(row.get("source"))
     decision_snapshot = _json(row.get("decision_snapshot_json"), {})
     if not decision_snapshot:
         evidence = _json(row.get("evidence_json"), {})
@@ -367,6 +490,54 @@ def record_evaluation_candidate(
             },
             "calibration": evidence.get("calibration") or {},
         }
+    learning_eligible = bool(
+        source_category == "trusted_prospective_t60"
+        and row.get("prediction_decision_id")
+    )
+    selection_snapshot = {
+        "schema_version": "prospective_evaluation_selection_v1",
+        "decision_key": row.get("decision_key"),
+        "source_category": source_category,
+        "source_trust": source_trust,
+        "learning_eligible": learning_eligible,
+        "capture": {
+            "policy": EVALUATION_POLICY,
+            "sample_mode": sample_mode,
+            "eligibility_status": classification["eligibility_status"],
+            "target_time": iso_timestamp(target),
+            "decision_time": iso_timestamp(decision),
+            "distance_seconds": distance,
+            "minutes_to_tip": provenance["minutes_to_tip"],
+            "source_sync_run_id": provenance["source_sync_run_id"],
+            "selection_method": selection_method,
+        },
+        "prediction_decision": decision_snapshot,
+        "shadow_v3_2": {
+            "model_version": "player_history_v3_2",
+            "projected_mean": row.get("v32_projected_mean"),
+            "probability_more": row.get("v32_probability_more"),
+            "probability_less": row.get("v32_probability_less"),
+            "label": row.get("v32_label"),
+            "side": row.get("v32_side"),
+            "evidence": _json(row.get("v32_evidence_json"), {}),
+        } if row.get("v32_projected_mean") is not None else None,
+        "market_consensus_snapshot_id": row.get("market_consensus_snapshot_id"),
+        "context": {
+            "context_run_id": provenance["context_run_id"],
+            "status": provenance["context_review_status"],
+            "availability_status": provenance["availability_status"],
+            "availability_source": provenance["availability_source"],
+            "availability_freshness": provenance["availability_freshness"],
+            "availability_policy_default": bool(provenance["availability_policy_default"]),
+            "hermes_reviewed": bool(provenance["hermes_reviewed"]),
+            "game_context": _json(provenance["game_context_snapshot_json"], {}),
+        },
+        "cluster": {
+            "family": cluster_family(row.get("prop_type")),
+            "primary": True,
+            "selection_policy": "highest_frozen_edge_probability_confidence",
+        },
+    }
     values = (
         EVALUATION_POLICY,
         sample_mode,
@@ -403,6 +574,12 @@ def record_evaluation_candidate(
         row.get("prediction_decision_id"),
         json_dumps(decision_snapshot),
         row.get("market_consensus_snapshot_id"),
+        source_category,
+        source_trust,
+        1 if learning_eligible else 0,
+        cluster_family(row.get("prop_type")),
+        1,
+        json_dumps(selection_snapshot),
     )
     with connect() as conn:
         existing = row_to_dict(
@@ -436,8 +613,9 @@ def record_evaluation_candidate(
               availability_status, availability_source, availability_freshness,
               availability_policy_default, hermes_reviewed, bookmaker_count, offer_count,
               game_context_snapshot_json, capture_metadata_json,prediction_decision_id,
-              decision_snapshot_json,market_consensus_snapshot_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              decision_snapshot_json,market_consensus_snapshot_id,evaluation_source_category,
+              source_trust,learning_eligible,cluster_family,cluster_primary,selection_snapshot_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(policy, sample_mode, game_id, player_id, prop_type, model_version)
             DO UPDATE SET
               prop_snapshot_id=excluded.prop_snapshot_id,
@@ -469,9 +647,22 @@ def record_evaluation_candidate(
               prediction_decision_id=excluded.prediction_decision_id,
               decision_snapshot_json=excluded.decision_snapshot_json,
               market_consensus_snapshot_id=excluded.market_consensus_snapshot_id,
+              evaluation_source_category=excluded.evaluation_source_category,
+              source_trust=excluded.source_trust,
+              learning_eligible=excluded.learning_eligible,
+              cluster_family=excluded.cluster_family,
+              cluster_primary=excluded.cluster_primary,
+              selection_snapshot_json=excluded.selection_snapshot_json,
               updated_at=CURRENT_TIMESTAMP
             """,
             values,
+        )
+        _refresh_cluster_primary(
+            conn,
+            sample_mode=sample_mode,
+            game_id=int(row["game_id"]),
+            player_id=int(row["player_id"]),
+            model_version=str(row["model_version"]),
         )
         return row_to_dict(
             conn.execute(
@@ -535,7 +726,7 @@ def refresh_evaluation_provenance_for_sync(
                 f"""
                 SELECT pps.*,pp.context_snapshot_json,g.commence_time,
                   ssr.sync_type,ssr.market_mode,ssr.metadata_json AS sync_metadata_json,
-                  mes.id AS evaluation_sample_id,mes.decision_time
+                  mes.id AS evaluation_sample_id,mes.decision_time,mes.selection_snapshot_json
                 FROM model_evaluation_samples mes
                 JOIN player_prop_snapshots pps ON pps.id=mes.prop_snapshot_id
                 JOIN prop_projections pp ON pp.id=mes.projection_id
@@ -556,6 +747,18 @@ def refresh_evaluation_provenance_for_sync(
         metadata = _json(provenance["capture_metadata_json"], {})
         if capture_source:
             metadata["capture_source"] = capture_source
+        selection_snapshot = _json(row.get("selection_snapshot_json"), {})
+        selection_snapshot["context"] = {
+            "context_run_id": provenance["context_run_id"],
+            "status": provenance["context_review_status"],
+            "availability_status": provenance["availability_status"],
+            "availability_source": provenance["availability_source"],
+            "availability_freshness": provenance["availability_freshness"],
+            "availability_policy_default": bool(provenance["availability_policy_default"]),
+            "hermes_reviewed": bool(provenance["hermes_reviewed"]),
+            "game_context": _json(provenance["game_context_snapshot_json"], {}),
+        }
+        selection_snapshot.setdefault("capture", {})["capture_source"] = capture_source
         with connect() as conn:
             conn.execute(
                 """
@@ -563,7 +766,8 @@ def refresh_evaluation_provenance_for_sync(
                   minutes_to_tip=?,source_sync_run_id=?,context_run_id=?,context_review_status=?,
                   availability_status=?,availability_source=?,availability_freshness=?,
                   availability_policy_default=?,hermes_reviewed=?,bookmaker_count=?,offer_count=?,
-                  game_context_snapshot_json=?,capture_metadata_json=?,updated_at=CURRENT_TIMESTAMP
+                  game_context_snapshot_json=?,capture_metadata_json=?,selection_snapshot_json=?,
+                  updated_at=CURRENT_TIMESTAMP
                 WHERE id=?
                 """,
                 (
@@ -572,7 +776,8 @@ def refresh_evaluation_provenance_for_sync(
                     provenance["availability_source"], provenance["availability_freshness"],
                     provenance["availability_policy_default"], provenance["hermes_reviewed"],
                     provenance["bookmaker_count"], provenance["offer_count"],
-                    provenance["game_context_snapshot_json"], json_dumps(metadata), row["evaluation_sample_id"],
+                    provenance["game_context_snapshot_json"], json_dumps(metadata),
+                    json_dumps(selection_snapshot), row["evaluation_sample_id"],
                 ),
             )
         updated += 1
@@ -671,7 +876,9 @@ def evaluation_integrity_status() -> dict[str, Any]:
                 SELECT COUNT(*) AS total,
                   SUM(CASE WHEN prediction_decision_id IS NOT NULL THEN 1 ELSE 0 END) AS immutable_decision_rows,
                   SUM(CASE WHEN decision_snapshot_json IS NOT NULL AND decision_snapshot_json<>'{}' THEN 1 ELSE 0 END) AS frozen_payload_rows,
-                  SUM(CASE WHEN market_consensus_snapshot_id IS NOT NULL THEN 1 ELSE 0 END) AS market_consensus_rows
+                  SUM(CASE WHEN market_consensus_snapshot_id IS NOT NULL THEN 1 ELSE 0 END) AS market_consensus_rows,
+                  SUM(CASE WHEN learning_eligible=1 THEN 1 ELSE 0 END) AS learning_eligible_rows,
+                  SUM(CASE WHEN cluster_primary=1 THEN 1 ELSE 0 END) AS cluster_primary_rows
                 FROM model_evaluation_samples
                 WHERE sample_mode='prospective' AND t60_qualified=1
                 """
@@ -684,6 +891,17 @@ def evaluation_integrity_status() -> dict[str, Any]:
                 FROM player_prop_snapshots pps
                 JOIN games g ON g.id=pps.game_id
                 WHERE pps.source='the_odds_api'
+                """
+            ).fetchall()
+        )
+        source_categories = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT evaluation_source_category,source_trust,learning_eligible,
+                  COUNT(*) AS count,COUNT(DISTINCT game_date) AS game_date_count
+                FROM model_evaluation_samples
+                GROUP BY evaluation_source_category,source_trust,learning_eligible
+                ORDER BY evaluation_source_category,source_trust,learning_eligible DESC
                 """
             ).fetchall()
         )
@@ -710,6 +928,7 @@ def evaluation_integrity_status() -> dict[str, Any]:
         "projection_provenance": provenance,
         "active_calibration_profiles": profiles,
         "immutable_decision_coverage": decision_coverage,
+        "source_categories": source_categories,
         "prospective_game_date_count": prospective_dates,
         "calibration_eligible": prospective_dates >= 20 and immutable_count >= 200,
         "warnings": warnings,

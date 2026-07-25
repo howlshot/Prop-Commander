@@ -642,8 +642,12 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           prop_snapshot_id INTEGER NOT NULL UNIQUE,
           projection_id INTEGER NOT NULL,
           recommendation_id INTEGER NOT NULL,
+          decision_key TEXT,
           model_version TEXT NOT NULL,
           decision_time TEXT NOT NULL,
+          source TEXT,
+          source_trust TEXT,
+          source_sync_run_id INTEGER,
           raw_label TEXT,
           raw_side TEXT,
           raw_confidence INTEGER,
@@ -897,8 +901,48 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "prediction_decision_id INTEGER",
         "decision_snapshot_json TEXT NOT NULL DEFAULT '{}'",
         "market_consensus_snapshot_id INTEGER",
+        "evaluation_source_category TEXT NOT NULL DEFAULT 'retrospective'",
+        "source_trust TEXT NOT NULL DEFAULT 'unknown'",
+        "learning_eligible INTEGER NOT NULL DEFAULT 0",
+        "cluster_family TEXT",
+        "cluster_primary INTEGER NOT NULL DEFAULT 0",
+        "selection_snapshot_json TEXT NOT NULL DEFAULT '{}'",
     ):
         _add_column(conn, "model_evaluation_samples", definition)
+    conn.execute(
+        """
+        UPDATE model_evaluation_samples
+        SET source_trust=CASE
+              WHEN (SELECT source FROM player_prop_snapshots WHERE id=model_evaluation_samples.prop_snapshot_id)='the_odds_api'
+                THEN 'primary'
+              WHEN (SELECT source FROM player_prop_snapshots WHERE id=model_evaluation_samples.prop_snapshot_id)='bovada_experimental'
+                THEN 'experimental'
+              ELSE 'unknown'
+            END,
+            evaluation_source_category=CASE
+              WHEN (SELECT source FROM player_prop_snapshots WHERE id=model_evaluation_samples.prop_snapshot_id)='bovada_experimental'
+                THEN 'experimental_bovada_observational'
+              WHEN sample_mode<>'prospective' THEN 'retrospective'
+              WHEN eligibility_status='t60_qualified'
+                AND (SELECT source FROM player_prop_snapshots WHERE id=model_evaluation_samples.prop_snapshot_id)='the_odds_api'
+                THEN 'trusted_prospective_t60'
+              WHEN eligibility_status='early_pregame'
+                AND (SELECT source FROM player_prop_snapshots WHERE id=model_evaluation_samples.prop_snapshot_id)='the_odds_api'
+                THEN 'trusted_early_pregame'
+              WHEN eligibility_status='post_tip_ineligible' THEN 'posttip'
+              ELSE 'missing_time'
+            END
+        WHERE learning_eligible=0
+        """
+    )
+
+    for definition in (
+        "decision_key TEXT",
+        "source TEXT",
+        "source_trust TEXT",
+        "source_sync_run_id INTEGER",
+    ):
+        _add_column(conn, "prediction_decisions", definition)
 
     conn.executescript(
         """
@@ -907,8 +951,12 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           prop_snapshot_id INTEGER NOT NULL UNIQUE,
           projection_id INTEGER NOT NULL,
           recommendation_id INTEGER NOT NULL,
+          decision_key TEXT,
           model_version TEXT NOT NULL,
           decision_time TEXT NOT NULL,
+          source TEXT,
+          source_trust TEXT,
+          source_sync_run_id INTEGER,
           raw_label TEXT,
           raw_side TEXT,
           raw_confidence INTEGER,
@@ -933,6 +981,12 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
           ON prediction_decisions(projection_id, recommendation_id);
         CREATE INDEX IF NOT EXISTS idx_prediction_decisions_time
           ON prediction_decisions(decision_time, model_version);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_prediction_decisions_key
+          ON prediction_decisions(decision_key) WHERE decision_key IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS idx_model_evaluation_learning
+          ON model_evaluation_samples(
+            learning_eligible, evaluation_source_category, cluster_primary, game_date
+          );
         """
     )
 
@@ -1923,6 +1977,15 @@ CREATE TABLE IF NOT EXISTS model_evaluation_samples (
   offer_count INTEGER NOT NULL DEFAULT 0,
   game_context_snapshot_json TEXT NOT NULL DEFAULT '{}',
   capture_metadata_json TEXT NOT NULL DEFAULT '{}',
+  prediction_decision_id INTEGER,
+  decision_snapshot_json TEXT NOT NULL DEFAULT '{}',
+  market_consensus_snapshot_id INTEGER,
+  evaluation_source_category TEXT NOT NULL DEFAULT 'retrospective',
+  source_trust TEXT NOT NULL DEFAULT 'unknown',
+  learning_eligible INTEGER NOT NULL DEFAULT 0,
+  cluster_family TEXT,
+  cluster_primary INTEGER NOT NULL DEFAULT 0,
+  selection_snapshot_json TEXT NOT NULL DEFAULT '{}',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(policy, sample_mode, game_id, player_id, prop_type, model_version),

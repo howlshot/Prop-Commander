@@ -159,7 +159,12 @@ def _current_board_game(player_id: int, commence_time: datetime) -> int:
             INSERT INTO player_prop_snapshots(source,bookmaker,game_id,player_id,prop_type,line_value,market_key,sync_run_id,ingested_at)
             VALUES ('the_odds_api','Book',?,?,'player_points',18.5,'player_points',?,?)
             """,
-            (int(game.lastrowid), player_id, int(sync.lastrowid), datetime.now(timezone.utc).isoformat()),
+            (
+                int(game.lastrowid),
+                player_id,
+                int(sync.lastrowid),
+                (datetime.now(timezone.utc) - timedelta(minutes=15)).isoformat(),
+            ),
         )
         return int(game.lastrowid)
 

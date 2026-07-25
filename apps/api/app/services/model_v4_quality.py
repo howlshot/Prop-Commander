@@ -97,6 +97,7 @@ def _comparison_rows() -> list[dict[str, Any]]:
                 WHERE o.actual_value IS NOT NULL
                   AND mes.sample_mode='prospective' AND mes.t60_qualified=1
                   AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
+                  AND mes.learning_eligible=1 AND mes.cluster_primary=1
                 """
             ).fetchall()
         )
@@ -161,6 +162,7 @@ def v4_validation() -> dict[str, Any]:
                   ON sp.prop_snapshot_id=mes.prop_snapshot_id AND sp.model_version=?
                 WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
                   AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
+                  AND mes.learning_eligible=1 AND mes.cluster_primary=1
                   AND o.actual_value IS NOT NULL
                 """,
                 (MODEL_VERSION,),

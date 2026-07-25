@@ -93,6 +93,8 @@ def _graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
         "mes.t60_qualified=1",
         "mes.pregame_eligible=1",
         "mes.prediction_decision_id IS NOT NULL",
+        "mes.learning_eligible=1",
+        "mes.cluster_primary=1",
         "o.result IN ('hit','miss')",
     ]
     params: list[Any] = []
@@ -317,6 +319,8 @@ def _diagnostic_rows(filters: dict[str, Any] | None = None) -> list[dict[str, An
         "mes.t60_qualified=1",
         "mes.pregame_eligible=1",
         "mes.prediction_decision_id IS NOT NULL",
+        "mes.learning_eligible=1",
+        "mes.cluster_primary=1",
         "o.result IN ('hit', 'miss')",
     ]
     params: list[Any] = []
@@ -729,6 +733,8 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         "mes.t60_qualified = 1",
         "mes.pregame_eligible = 1",
         "mes.prediction_decision_id IS NOT NULL",
+        "mes.learning_eligible = 1",
+        "mes.cluster_primary = 1",
         "o.result IN ('hit', 'miss')",
     ]
     params: list[Any] = []

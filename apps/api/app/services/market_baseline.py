@@ -406,6 +406,7 @@ def market_baseline_status() -> dict[str, Any]:
                  AND mcs.source_sync_run_id=COALESCE(mes.source_sync_run_id,pps.sync_run_id)
                 WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
                   AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
+                  AND mes.learning_eligible=1
                   AND mes.model_version=?
                 """,
                 (ACTIVE_VERSION,),
@@ -551,6 +552,7 @@ def _prospective_rows() -> list[dict[str, Any]]:
                   p.name AS player_name,g.commence_time,g.home_team,g.away_team,
                   pp.projected_mean AS active_mean,pd.probability_more AS active_more,
                   pd.probability_less AS active_less,pd.side AS active_side,pd.label AS active_label,
+                  pd.model_market_edge AS active_model_market_edge,pd.confidence AS active_confidence,
                   o.actual_value,o.result,mcs.median_line,mcs.consensus_probability_more,
                   mcs.consensus_probability_less,mcs.bookmaker_count AS consensus_bookmaker_count,
                   mcs.line_dispersion,sv32.projected_mean AS v32_mean,sv32.probability_more AS v32_more,
@@ -578,6 +580,7 @@ def _prospective_rows() -> list[dict[str, Any]]:
                 LEFT JOIN games eg ON eg.id=gsl.espn_game_id
                 WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
                   AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL
+                  AND mes.learning_eligible=1
                   AND mes.model_version=?
                 ORDER BY mes.game_date,mes.game_id,mes.player_id,mes.prop_type
                 """,
@@ -591,6 +594,9 @@ def _prospective_rows() -> list[dict[str, Any]]:
 
 
 def _cluster_primary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    frozen = [row for row in rows if bool(row.get("cluster_primary"))]
+    if frozen or not rows:
+        return frozen
     selected: dict[tuple[int, int, str], dict[str, Any]] = {}
     for row in rows:
         key = (int(row["game_id"]), int(row["player_id"]), str(row["cluster_family"]))
@@ -605,6 +611,67 @@ def _cluster_primary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if probability > current_probability:
             selected[key] = row
     return list(selected.values())
+
+
+def _bucket_rows(
+    rows: list[dict[str, Any]],
+    *,
+    value_getter: Any,
+    buckets: list[tuple[str, float | None, float | None]],
+) -> list[dict[str, Any]]:
+    result: list[dict[str, Any]] = []
+    for label, lower, upper in buckets:
+        selected = []
+        for row in rows:
+            value = value_getter(row)
+            if value is None:
+                continue
+            numeric = float(value)
+            if lower is not None and numeric < lower:
+                continue
+            if upper is not None and numeric >= upper:
+                continue
+            selected.append(row)
+        result.append(
+            {
+                "bucket": label,
+                "count": len(selected),
+                "active_v3": _model_metric(selected, "active"),
+                "shadow_v3_2": _model_metric(selected, "v32"),
+            }
+        )
+    return result
+
+
+def _selected_probability(row: dict[str, Any]) -> float | None:
+    side = str(row.get("active_side") or "MORE").upper()
+    value = row.get("active_less" if side == "LESS" else "active_more")
+    return float(value) if value is not None else None
+
+
+def _monotonicity(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    populated = [
+        row for row in rows
+        if int(row.get("count") or 0) >= 10
+        and (row.get("active_v3") or {}).get("hit_rate") is not None
+    ]
+    hit_rates = [float(row["active_v3"]["hit_rate"]) for row in populated]
+    briers = [
+        float(row["active_v3"]["brier"])
+        for row in populated
+        if row["active_v3"].get("brier") is not None
+    ]
+    return {
+        "eligible_bucket_count": len(populated),
+        "hit_rate_monotonic": len(hit_rates) >= 2 and all(
+            current <= following for current, following in zip(hit_rates, hit_rates[1:])
+        ),
+        "brier_non_worsening": len(briers) >= 2 and all(
+            current >= following for current, following in zip(briers, briers[1:])
+        ),
+        "minimum_bucket_count": 10,
+        "warning": None if len(populated) >= 3 else "At least three buckets with 10 samples are needed for a useful monotonicity check.",
+    }
 
 
 def prospective_reliability() -> dict[str, Any]:
@@ -634,6 +701,73 @@ def prospective_reliability() -> dict[str, Any]:
     ]
     covered = sum(row.get("median_line") is not None for row in rows)
     legacy_provenance = sum(row.get("source_sync_run_id") is None for row in rows)
+    probability_buckets = _bucket_rows(
+        rows,
+        value_getter=_selected_probability,
+        buckets=[
+            ("under_55", None, 0.55),
+            ("55_to_60", 0.55, 0.60),
+            ("60_to_65", 0.60, 0.65),
+            ("65_plus", 0.65, None),
+        ],
+    )
+    edge_buckets = _bucket_rows(
+        rows,
+        value_getter=lambda row: (
+            abs(float(row["active_model_market_edge"]))
+            if row.get("active_model_market_edge") is not None else None
+        ),
+        buckets=[
+            ("under_2_points", None, 0.02),
+            ("2_to_5_points", 0.02, 0.05),
+            ("5_to_8_points", 0.05, 0.08),
+            ("8_plus_points", 0.08, None),
+        ],
+    )
+    active_metric = _model_metric(rows, "active")
+    v32_metric = _model_metric(rows, "v32")
+    active_mae = active_metric.get("mae")
+    v32_mae = v32_metric.get("mae")
+    active_brier = active_metric.get("brier")
+    v32_brier = v32_metric.get("brier")
+    active_log_loss = active_metric.get("log_loss")
+    v32_log_loss = v32_metric.get("log_loss")
+    mae_improvement = (
+        (float(active_mae) - float(v32_mae)) / float(active_mae)
+        if active_mae not in {None, 0} and v32_mae is not None else None
+    )
+    brier_improvement = (
+        float(active_brier) - float(v32_brier)
+        if active_brier is not None and v32_brier is not None else None
+    )
+    major_regressions = []
+    for segment in by_market:
+        active_family_mae = (segment.get("active_v3") or {}).get("mae")
+        shadow_family_mae = (segment.get("shadow_v3_2") or {}).get("mae")
+        if active_family_mae in {None, 0} or shadow_family_mae is None:
+            continue
+        regression = (float(shadow_family_mae) - float(active_family_mae)) / float(active_family_mae)
+        if regression > 0.05:
+            major_regressions.append(
+                {
+                    "market_family": segment["market_family"],
+                    "mae_regression": round(regression, 6),
+                }
+            )
+    early_review_ready = len(rows) >= 50 and len(dates) >= 5
+    activation_gates = {
+        "prospective_samples_200": len(rows) >= 200,
+        "prospective_game_dates_20": len(dates) >= 20,
+        "v3_2_mae_improvement_3pct": mae_improvement is not None and mae_improvement >= 0.03,
+        "v3_2_brier_improvement_0_005": brier_improvement is not None and brier_improvement >= 0.005,
+        "v3_2_log_loss_non_regression": (
+            active_log_loss is not None
+            and v32_log_loss is not None
+            and float(v32_log_loss) <= float(active_log_loss)
+        ),
+        "major_market_mae_regression_under_5pct": not major_regressions,
+    }
+    activation_eligible = all(activation_gates.values())
     return {
         "summary": {
             "prospective_t60_count": len(rows),
@@ -649,13 +783,34 @@ def prospective_reliability() -> dict[str, Any]:
             "average_model_minus_market_line": round(mean(residuals), 6) if residuals else None,
         },
         "models": {
-            "active_v3": _model_metric(rows, "active"),
-            "shadow_v3_2": _model_metric(rows, "v32"),
+            "active_v3": active_metric,
+            "shadow_v3_2": v32_metric,
             "shadow_v3_4": _model_metric(rows, "v34"),
             "market_consensus": _consensus_metric(rows),
         },
         "by_market_family": by_market,
         "by_context_status": context_segments,
+        "by_probability_bucket": probability_buckets,
+        "by_edge_bucket": edge_buckets,
+        "probability_monotonicity": _monotonicity(probability_buckets),
+        "edge_monotonicity": _monotonicity(edge_buckets),
+        "early_review": {
+            "ready": early_review_ready,
+            "status": "ready_for_directional_review" if early_review_ready else "collecting",
+            "sample_target": 50,
+            "game_date_target": 5,
+            "remaining_samples": max(0, 50 - len(rows)),
+            "remaining_game_dates": max(0, 5 - len(dates)),
+            "activation_allowed": False,
+        },
+        "activation": {
+            "eligible": activation_eligible,
+            "gates": activation_gates,
+            "mae_improvement": round(mae_improvement, 6) if mae_improvement is not None else None,
+            "brier_improvement": round(brier_improvement, 6) if brier_improvement is not None else None,
+            "major_market_regressions": major_regressions,
+            "automatic_activation_available": False,
+        },
         "capture_quality": {
             "clean_context": sum(str(row.get("context_review_status")) == "clean" for row in rows),
             "stale_context": sum(str(row.get("context_review_status")) == "stale" for row in rows),
@@ -666,10 +821,24 @@ def prospective_reliability() -> dict[str, Any]:
         "activation_blockers": [
             *( [f"Need {200 - len(rows)} more prospective cluster-primary samples."] if len(rows) < 200 else [] ),
             *( [f"Need {20 - len(dates)} more prospective game dates."] if len(dates) < 20 else [] ),
+            *(
+                ["v3.2 has not yet improved paired MAE by at least 3%."]
+                if mae_improvement is None or mae_improvement < 0.03 else []
+            ),
+            *(
+                ["v3.2 has not yet improved paired Brier score by at least 0.005."]
+                if brier_improvement is None or brier_improvement < 0.005 else []
+            ),
+            *(
+                ["One or more major market families regress by more than 5% MAE."]
+                if major_regressions else []
+            ),
         ],
         "warnings": [
             "Market consensus is a benchmark only and does not affect production picks.",
-            "Only immutable prospective, pre-tip, T-60-qualified, cluster-primary rows are included.",
+            "Only immutable, learning-eligible, prospective T-60 rows with frozen cluster-primary selection are included.",
+            "The 50-sample / 5-date milestone is directional review only and can never activate a model.",
+            "No automatic model activation is available in this release.",
             *(
                 [f"{legacy_provenance} prospective rows predate v0.9.7 capture provenance; their original prop sync is used for market coverage."]
                 if legacy_provenance else []

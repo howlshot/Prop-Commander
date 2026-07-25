@@ -797,6 +797,37 @@ curl http://127.0.0.1:8000/api/model-quality/v3-v5-comparison
 
 The dry run uses stored SQLite logs only and writes neither artifacts nor database rows. Promotion consideration requires at least 200 paired prospective T-60 cluster-primary outcomes across 20 dates, a 3% MAE improvement, a `0.005` Brier improvement, non-regressing log loss, and no major market-family MAE regression above 5%. Until then, `player_history_v3` remains active.
 
+### v1.1 Trustworthy Prospective Evaluation
+
+The Operator `T-60 Core + Context` step is the canonical model-evaluation capture. It targets selected games only, requests points, rebounds, assists, threes, spreads, and totals, estimates six credits per game, requires explicit quota confirmation, and blocks duplicate captures inside a 10-minute cooldown.
+
+Each new trusted projection now freezes a stable decision key plus:
+
+- exact game, player, prop, book, line, prices, source, trust level, and sync run;
+- raw and calibrated labels, sides, probabilities, confidence, and model-versus-market edge;
+- readiness, conviction, availability, policy-default status, feature cutoff, and input hash.
+
+The matching evaluation sample freezes the same decision, its v3.2 shadow prediction, T-60 distance, context/Hermes state, market-consensus reference, and one deterministic `cluster_primary` choice. Evaluation sources are explicit:
+
+- `trusted_prospective_t60`
+- `trusted_early_pregame`
+- `experimental_bovada_observational`
+- `retrospective`
+- `posttip`
+
+Only learning-eligible trusted T-60 cluster-primary rows enter calibration, context-profile training, or activation evidence. Bovada, retrospective rows, early snapshots, post-tip rows, and legacy rows without frozen decisions remain visible but cannot promote a model.
+
+Model Quality now reports probability and model-edge buckets, monotonicity checks, and separate milestones. The first `50` samples across `5` game dates allow directional review only. Activation remains unavailable until at least `200` prospective samples across `20` dates pass the existing paired MAE, Brier, log-loss, and market-family gates.
+
+```bash
+curl http://127.0.0.1:8000/api/operator/slate
+curl -X POST http://127.0.0.1:8000/api/operator/run-step \
+  -H 'Content-Type: application/json' \
+  -d '{"step":"capture_t60_core","dry_run":true,"selected_game_ids":[],"include_game_context":true}'
+curl http://127.0.0.1:8000/api/model-quality/evaluation-integrity
+curl http://127.0.0.1:8000/api/model-quality/prospective-reliability
+```
+
 ### CLV Readiness
 
 CLV is only meaningful when graded or watched rows overlap stored closing proxies. Check readiness:

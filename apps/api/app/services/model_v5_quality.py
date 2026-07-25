@@ -30,7 +30,8 @@ def _json(value: Any, fallback: Any) -> Any:
 def _rows(*, prospective_only: bool = True) -> list[dict[str, Any]]:
     eligibility = (
         "AND mes.sample_mode='prospective' AND mes.t60_qualified=1 "
-        "AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL"
+        "AND mes.pregame_eligible=1 AND mes.prediction_decision_id IS NOT NULL "
+        "AND mes.learning_eligible=1 AND mes.cluster_primary=1"
         if prospective_only else ""
     )
     with connect() as conn:

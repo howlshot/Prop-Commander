@@ -1067,6 +1067,37 @@ export type ProspectiveReliability = {
   models: Record<string, Record<string, number | null>>;
   by_market_family: Array<Record<string, unknown>>;
   by_context_status: Array<Record<string, unknown>>;
+  by_probability_bucket?: Array<{
+    bucket: string;
+    count: number;
+    active_v3: Record<string, number | null>;
+    shadow_v3_2: Record<string, number | null>;
+  }>;
+  by_edge_bucket?: Array<{
+    bucket: string;
+    count: number;
+    active_v3: Record<string, number | null>;
+    shadow_v3_2: Record<string, number | null>;
+  }>;
+  probability_monotonicity?: Record<string, boolean | number | string | null>;
+  edge_monotonicity?: Record<string, boolean | number | string | null>;
+  early_review?: {
+    ready: boolean;
+    status: string;
+    sample_target: number;
+    game_date_target: number;
+    remaining_samples: number;
+    remaining_game_dates: number;
+    activation_allowed: false;
+  };
+  activation?: {
+    eligible: boolean;
+    gates: Record<string, boolean>;
+    mae_improvement: number | null;
+    brier_improvement: number | null;
+    major_market_regressions: Array<Record<string, unknown>>;
+    automatic_activation_available: false;
+  };
   capture_quality: Record<string, number | null>;
   activation_blockers: string[];
   warnings: string[];
@@ -1305,7 +1336,12 @@ export type OperatorSlate = {
       recommended_start: string | null;
       recommended_end: string | null;
       duplicate_cooldown_warning: boolean;
+      capture_eligible?: boolean;
       qualified_sample_count: number;
+      qualified_market_count?: number;
+      immutable_decision_count?: number;
+      consensus_snapshot_count?: number;
+      learning_eligible_count?: number;
       estimated_credits: number;
     }>;
     eligible_game_ids: number[];
@@ -1320,6 +1356,11 @@ export type OperatorSlate = {
     prospective: Record<string, number | null>;
     capture_quality: Record<string, number | null>;
     market_baseline: Record<string, number | string | null>;
+    integrity?: {
+      source_categories: Array<Record<string, number | string | null>>;
+      immutable_decision_coverage: Record<string, number | null>;
+      calibration_eligible: boolean;
+    };
     activation_blockers: string[];
   };
   scheduler?: Record<string, unknown>;

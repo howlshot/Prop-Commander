@@ -63,6 +63,8 @@ def _training_rows(model_version: str) -> list[dict[str, Any]]:
                   AND mes.t60_qualified=1
                   AND mes.pregame_eligible=1
                   AND mes.prediction_decision_id IS NOT NULL
+                  AND mes.learning_eligible=1
+                  AND mes.cluster_primary=1
                   AND gr.hit IN (0, 1)
                 """,
                 (model_version,),
