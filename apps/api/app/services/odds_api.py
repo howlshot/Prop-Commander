@@ -26,6 +26,7 @@ from .projection_v3_4 import project_prop_v3_4, store_v3_4_shadow
 from .projection_v3_5 import project_prop_v3_5, store_v3_5_shadow
 from .projection_v5 import project_v5_shadow, store_v5_shadow
 from .projection_v4 import project_v4_shadow, store_v4_shadow
+from .credit_budget import assess_spend
 from .queries import latest_sync, odds_quota_state
 from .temporal import projection_cutoff
 
@@ -225,6 +226,14 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         warnings.append(f"Estimated refresh would leave fewer than {settings.odds_min_requests_remaining} credits.")
     if options.market_mode == "all" and not settings.odds_allow_all_mode and not options.force:
         warnings.append("Use force=true to run all mode manually.")
+    # State what the spend costs the month's evidence budget before it happens.
+    budget = assess_spend(
+        estimated_credits=total,
+        sync_type=plan.market_mode,
+        is_capture=bool(plan.target_event_ids),
+        include_game_context=bool(plan.game_markets),
+    )
+    warnings.extend(budget.get("warnings") or [])
     return {
         "market_mode": plan.market_mode,
         "event_count": event_count_int,
@@ -237,6 +246,7 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         "latest_requests_remaining": remaining,
         "latest_requests_used": used,
         "quota": quota,
+        "budget": budget,
         "quota_safe": not any("exceeds" in warning or "fewer than" in warning or "force=true" in warning for warning in warnings),
         "warnings": list(dict.fromkeys(warnings)),
         "no_op": bool(plan.no_op_reason),

@@ -222,6 +222,19 @@ def game_context(game_id: int, player_team_name: str | None = None, as_of: str |
                 params,
             ).fetchall()
         )
+    # ESPN's free pickcenter relays one book's number. If the paid feed has real
+    # lines for this game, mixing the two would median that book against itself, so
+    # the free fallback is used only when nothing trusted is available.
+    from .espn_game_odds import espn_context_bookmaker_id
+
+    fallback_bookmaker_id = espn_context_bookmaker_id()
+    context_source = "the_odds_api"
+    if fallback_bookmaker_id is not None:
+        trusted_rows = [row for row in rows if row.get("bookmaker_id") != fallback_bookmaker_id]
+        if trusted_rows:
+            rows = trusted_rows
+        elif rows:
+            context_source = "espn_pickcenter"
     home_team = str((game or {}).get("home_team") or "")
     away_team = str((game or {}).get("away_team") or "")
     home_spreads: list[float] = []
@@ -281,6 +294,8 @@ def game_context(game_id: int, player_team_name: str | None = None, as_of: str |
         "team_implied_total": team_implied,
         "opponent_implied_total": opponent_implied,
         "book_count": len({book for book in [*spread_bookmakers, *total_bookmakers] if book is not None}),
+        "context_source": context_source,
+        "context_is_fallback": context_source != "the_odds_api",
         "source_updated_at": latest_update,
         "missing": missing,
         "home_away": home_away,

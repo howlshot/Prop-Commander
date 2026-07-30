@@ -80,6 +80,8 @@ from ..services.model_v3_3_quality import game_environment_reliability, v3_3_val
 from ..services.model_v3_4_quality import game_shock_reliability, v3_4_validation
 from ..services.model_v3_5_quality import rebound_price_reliability, v3_5_validation
 from ..services.model_v5_quality import v3_v5_comparison, v5_validation
+from ..services.credit_budget import credit_budget_status
+from ..services.espn_game_odds import refresh_espn_game_context
 from ..services.minutes_absence import minutes_absence_backtest
 from ..services.rate_backtest import rate_backtest
 from ..services.probability_calibration import (
@@ -1418,6 +1420,17 @@ async def get_model_quality_rate_backtest(min_prior_games: int = 8) -> dict[str,
 @router.get("/model-quality/minutes-absence-backtest")
 async def get_model_quality_minutes_absence_backtest() -> dict[str, Any]:
     return minutes_absence_backtest()
+
+
+@router.get("/odds/credit-budget")
+async def get_odds_credit_budget() -> dict[str, Any]:
+    return credit_budget_status()
+
+
+@router.post("/context/refresh-game-odds")
+async def post_context_refresh_game_odds(days_ahead: int = 1) -> dict[str, Any]:
+    """Free spread and total from ESPN. Spends no Odds API credits."""
+    return await refresh_espn_game_context(days_ahead=max(0, days_ahead))
 
 
 @router.get("/model-quality/market-baseline")
