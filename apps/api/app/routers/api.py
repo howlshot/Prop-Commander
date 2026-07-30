@@ -26,7 +26,12 @@ from ..services.espn import refresh_recent
 from ..services.game_reconciliation import reconcile_games
 from ..services.grading import grade_final_games
 from ..services.grading_audit import grading_coverage
-from ..services.evaluation_integrity import evaluation_integrity_status, rebuild_evaluation_samples
+from ..services.evaluation_integrity import (
+    capture_readiness_status,
+    capture_self_check,
+    evaluation_integrity_status,
+    rebuild_evaluation_samples,
+)
 from ..services.hermes_agent import hermes_status, run_hermes_context_review
 from ..services.hermes_edge_analysis import list_edge_analyses, run_edge_analysis
 from ..services.injuries import (
@@ -64,6 +69,7 @@ from ..services.model_quality import (
     model_quality_status,
     performance,
     probability_coverage,
+    production_skill_check,
     projection_diagnostics,
 )
 from ..services.conviction_evaluation import conviction_evaluation_run
@@ -74,6 +80,7 @@ from ..services.model_v3_3_quality import game_environment_reliability, v3_3_val
 from ..services.model_v3_4_quality import game_shock_reliability, v3_4_validation
 from ..services.model_v3_5_quality import rebound_price_reliability, v3_5_validation
 from ..services.model_v5_quality import v3_v5_comparison, v5_validation
+from ..services.rate_backtest import rate_backtest
 from ..services.probability_calibration import (
     model_comparison,
     probability_calibration_status,
@@ -1385,6 +1392,26 @@ async def get_context_adjustments(model_version: str = Query("player_history_v3"
 @router.get("/model-quality/evaluation-integrity")
 async def get_model_quality_evaluation_integrity() -> dict[str, Any]:
     return evaluation_integrity_status()
+
+
+@router.get("/model-quality/capture-self-check")
+async def get_model_quality_capture_self_check(sync_run_id: int | None = None) -> dict[str, Any]:
+    return capture_self_check(sync_run_id)
+
+
+@router.get("/model-quality/capture-readiness")
+async def get_model_quality_capture_readiness() -> dict[str, Any]:
+    return capture_readiness_status()
+
+
+@router.get("/model-quality/production-skill")
+async def get_model_quality_production_skill() -> dict[str, Any]:
+    return production_skill_check()
+
+
+@router.get("/model-quality/rate-backtest")
+async def get_model_quality_rate_backtest(min_prior_games: int = 8) -> dict[str, Any]:
+    return rate_backtest(min_prior_games=max(1, min_prior_games))
 
 
 @router.get("/model-quality/market-baseline")
