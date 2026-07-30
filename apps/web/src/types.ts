@@ -532,7 +532,10 @@ export type GroupedDashboardData = {
     today_games: number;
     tomorrow_games: number;
     later_games: number;
+    past_games?: number;
+    upcoming_games?: number;
   };
+  board_staleness?: BoardStaleness;
   games: Array<Record<string, unknown>>;
   matchups: MatchupSummary[];
   markets: GroupedMarket[];
@@ -806,6 +809,12 @@ export type InjuryStatusData = {
   freshnessSummary?: Record<string, number>;
   manualStatuses?: number;
   currentStatuses?: InjuryStatusRow[];
+  health?: "healthy" | "stale" | "failing" | "never_run";
+  healthy?: boolean;
+  freshStatusCount?: number;
+  entriesParsed?: number | null;
+  unmatched?: Array<{ player_name?: string | null; team_name?: string | null; status?: string | null }>;
+  warnings?: string[];
 };
 
 export type AvailabilityReviewQueue = {
@@ -1321,6 +1330,17 @@ export type OperatorSlate = {
   watchlist: Record<string, number | string | null>;
   model_quality: Record<string, unknown>;
   quota: OddsRefreshEstimate;
+  board_staleness?: BoardStaleness;
+  availability_health?: {
+    source?: string | null;
+    health?: string | null;
+    healthy?: boolean | null;
+    freshStatusCount?: number | null;
+    playersCovered?: number | null;
+    entriesParsed?: number | null;
+    warnings?: string[];
+  };
+  capture_readiness?: CaptureReadiness;
   evaluation_capture?: {
     generated_at: string;
     latest_board_sync_run_id: number | null;
@@ -1481,6 +1501,7 @@ export type OddsRefreshEstimate = {
   estimated_total_credits: number;
   latest_requests_remaining: number | null;
   latest_requests_used: number | null;
+  quota?: OddsQuotaState;
   quota_safe: boolean;
   warnings: string[];
   no_op?: boolean;
@@ -1855,4 +1876,123 @@ export type WatchlistCreatePayload = {
   watched_side?: string | null;
   watched_bookmaker?: string | null;
   notes?: string | null;
+};
+
+export type BoardStaleness = {
+  level: "info" | "warning" | "danger";
+  status: "fresh" | "stale" | "slate_complete" | "unknown";
+  age_minutes: number | null;
+  past_games: number;
+  upcoming_games: number;
+  actionable: boolean;
+  message: string;
+};
+
+export type OddsQuotaState = {
+  remaining: number | null;
+  used: number | null;
+  source_sync_run_id: number | null;
+  source_sync_status: string | null;
+  observed_at: string | null;
+  exhausted: boolean;
+  warnings: string[];
+};
+
+/** Which evidence category a reported metric block was computed from. */
+export type EvidenceDescriptor = {
+  category: "prospective_t60" | "retrospective" | "legacy_unfiltered" | "counterfactual";
+  activation_eligible: boolean;
+  note: string;
+  sample_count?: number;
+};
+
+export type ProductionSkillCheck = {
+  evidence: EvidenceDescriptor;
+  model_version?: string;
+  count: number;
+  game_date_count?: number;
+  hit_rate?: number;
+  play_count?: number;
+  play_hit_rate?: number | null;
+  model?: { brier: number; log_loss: number };
+  market_no_vig?: { brier: number; log_loss: number };
+  coin_flip_baseline?: { brier: number; log_loss: number };
+  beats_coin_flip: boolean | null;
+  beats_market: boolean | null;
+  notice: string | null;
+  warnings: string[];
+};
+
+export type CaptureReadiness = {
+  chain_proven: boolean;
+  trusted_immutable_decisions: number;
+  prospective_t60_samples: number;
+  learning_eligible_samples: number;
+  learning_eligible_cluster_primary: number;
+  learning_eligible_game_dates: number;
+  required_samples: number;
+  required_game_dates: number;
+  samples_remaining: number;
+  game_dates_remaining: number;
+  message: string;
+};
+
+export type CaptureSelfCheckItem = {
+  check: string;
+  passed: boolean;
+  detail: string;
+  remediation: string | null;
+};
+
+export type CaptureSelfCheck = {
+  sync_run_id: number | null;
+  sync_run?: {
+    status?: string | null;
+    sync_type?: string | null;
+    market_mode?: string | null;
+    started_at?: string | null;
+    finished_at?: string | null;
+  };
+  status: "pass" | "fail" | "no_capture";
+  checks: CaptureSelfCheckItem[];
+  failed_checks?: string[];
+  counts: Record<string, number>;
+  duplicate_primary_groups?: Array<Record<string, unknown>>;
+  warnings: string[];
+};
+
+export type RateBacktestMethod = {
+  method: string;
+  label: string;
+  is_baseline: boolean;
+  by_stat: Record<string, number | null>;
+  mae: number | null;
+  sample: number;
+  delta_percent: number | null;
+  confidence_interval: { low: number | null; high: number | null; excludes_zero: boolean; samples: number } | null;
+  dates_improved: number | null;
+};
+
+export type RateBacktest = {
+  evidence: { category: string; activation_eligible: boolean; note: string; sample_count?: number };
+  sample: { rows: number; players: number; game_dates: number; min_prior_games: number };
+  baseline_method: string;
+  methods: RateBacktestMethod[];
+  best_candidate: RateBacktestMethod | null;
+  ceiling: {
+    oracle_mae: number | null;
+    baseline_mae: number | null;
+    estimable_share: number | null;
+    irreducible_share: number | null;
+    note: string;
+    by_stat: Record<string, { baseline_mae: number | null; oracle_mae: number | null }>;
+  };
+  window_weight_profiles: Array<{
+    game_count: number;
+    last_3_weight_share?: number;
+    last_5_weight_share?: number;
+    last_10_weight_share?: number;
+    effective_sample_size: number;
+  }>;
+  warnings: string[];
 };

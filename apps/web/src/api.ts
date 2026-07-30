@@ -43,6 +43,10 @@ import type {
   ReboundPriceReliability,
   MarketBaselineStatus,
   ProspectiveReliability,
+  ProductionSkillCheck,
+  CaptureReadiness,
+  CaptureSelfCheck,
+  RateBacktest,
   SlateReview,
   OddsRefreshEstimate,
   OddsRefreshPayload,
@@ -166,6 +170,11 @@ export const api = {
   modelQualityGameShockReliability: () => request<GameShockReliability>("/model-quality/game-shock-reliability"),
   modelQualityMarketBaseline: () => request<MarketBaselineStatus>("/model-quality/market-baseline"),
   modelQualityProspectiveReliability: () => request<ProspectiveReliability>("/model-quality/prospective-reliability"),
+  modelQualityProductionSkill: () => request<ProductionSkillCheck>("/model-quality/production-skill"),
+  modelQualityRateBacktest: () => request<RateBacktest>("/model-quality/rate-backtest"),
+  modelQualityCaptureReadiness: () => request<CaptureReadiness>("/model-quality/capture-readiness"),
+  modelQualityCaptureSelfCheck: (syncRunId?: number) =>
+    request<CaptureSelfCheck>(`/model-quality/capture-self-check${syncRunId ? `?sync_run_id=${syncRunId}` : ""}`),
   rebuildMarketBaseline: (dryRun = true) =>
     request<Record<string, unknown>>("/model-quality/market-baseline/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   modelQualitySlateReview: (gameDate: string) => request<SlateReview>(`/model-quality/slate-review?game_date=${encodeURIComponent(gameDate)}`),

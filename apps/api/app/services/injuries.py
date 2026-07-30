@@ -65,7 +65,9 @@ def normalize_status(value: str | None) -> str:
         return "available"
     if "probable" in text:
         return "probable"
-    if "questionable" in text or "game time" in text:
+    if "questionable" in text or "game time" in text or "day to day" in text:
+        # ESPN reports short-term absences as "Day-To-Day", which carries the same
+        # operational meaning as questionable: the player may or may not play.
         return "questionable"
     if "doubtful" in text:
         return "doubtful"
@@ -290,15 +292,31 @@ def upsert_status_snapshot(
     expires_at: str | None = None,
     note: str | None = None,
     status_scope: str | None = None,
+    player_id: int | None = None,
+    allow_create: bool = True,
 ) -> dict[str, Any]:
+    """Store an availability observation.
+
+    ``allow_create=False`` refuses to invent a player when the name does not match
+    anything already known. Automated feeds must use it: silently creating an
+    entity from a third-party injury row would corrupt identity and let a
+    fabricated player carry a status. Callers get an empty dict back and are
+    expected to surface the row for review instead.
+    """
     normalized_status = normalize_status(status)
     fetched_at = fetched_at or datetime.now(timezone.utc).isoformat()
     if source == "manual" and not expires_at and not report_date:
         base_time = parse_datetime(fetched_at) or datetime.now(timezone.utc)
         expires_at = (base_time.astimezone(timezone.utc) + timedelta(hours=24)).isoformat()
     team_id = ensure_team(source, None, team_name) if team_name else None
-    match = find_player_match(player_name, team_id=team_id)
-    player_id = match.get("player_id") if match.get("matched") else ensure_player(source, None, player_name, team_id=team_id)
+    if player_id is None:
+        match = find_player_match(player_name, team_id=team_id)
+        if match.get("matched"):
+            player_id = match.get("player_id")
+        elif allow_create:
+            player_id = ensure_player(source, None, player_name, team_id=team_id)
+        else:
+            return {}
     fresh = freshness_status(fetched_at, report_date, expires_at=expires_at)
     with connect() as conn:
         cur = conn.execute(
@@ -497,7 +515,21 @@ def expire_status_snapshot(status_id: int) -> dict[str, Any] | None:
     return row_to_dict(row)
 
 
-async def refresh_injuries() -> dict[str, Any]:
+async def refresh_injuries(source: str | None = None) -> dict[str, Any]:
+    """Refresh availability from the configured source.
+
+    ESPN is the default because the official WNBA page renders client-side and a
+    plain fetch of it yields no statuses at all.
+    """
+    selected = (source or get_settings().injury_source or "espn").lower()
+    if selected == "espn":
+        from .espn_injuries import refresh_espn_injuries
+
+        return await refresh_espn_injuries()
+    return await refresh_official_injury_report()
+
+
+async def refresh_official_injury_report() -> dict[str, Any]:
     settings = get_settings()
     url = settings.injury_report_url
     warnings: list[str] = []
@@ -536,8 +568,9 @@ async def refresh_injuries() -> dict[str, Any]:
         report_date=coverage.get("report_date"),
     )
     inserted = 0
+    unmatched: list[dict[str, Any]] = []
     for row in rows:
-        upsert_status_snapshot(
+        stored = upsert_status_snapshot(
             player_name=row["player_name"],
             team_name=row.get("team_name"),
             status=row["status"],
@@ -546,13 +579,28 @@ async def refresh_injuries() -> dict[str, Any]:
             report_date=coverage.get("report_date"),
             confidence=0.8,
             raw_payload=row,
+            allow_create=False,
         )
-        inserted += 1
+        if stored:
+            inserted += 1
+        else:
+            unmatched.append({"player_name": row["player_name"], "team_name": row.get("team_name")})
+    if not inserted:
+        # This path returned "warning" with zero statuses for six weeks while the
+        # page it scrapes rendered client-side. A fetch that produces no usable
+        # status is a failure, not a quiet success.
+        warnings.append(
+            "The official injury report produced no usable player statuses. The page is rendered "
+            "client-side, so a plain fetch cannot see it. Availability is not being updated."
+        )
     return {
         "source": "wnba_official",
         "report_id": report_id,
-        "status": "success" if inserted else "warning",
+        "status": "success" if inserted else "failed",
         "statuses_inserted": inserted,
+        "entries_parsed": len(rows),
+        "matched": inserted,
+        "unmatched": unmatched,
         "coverage": coverage,
         "warnings": warnings,
     }
@@ -791,9 +839,40 @@ def injuries_status() -> dict[str, Any]:
             expires_at=row.get("expires_at"),
             expired_at=row.get("expired_at"),
         )
+    summary = _report_summary(latest_report)
+    payload: dict[str, Any] = {}
+    if latest_report:
+        try:
+            payload = json.loads(latest_report.get("raw_payload_json") or "{}")
+        except json.JSONDecodeError:
+            payload = {}
+    fresh_statuses = sum(count for key, count in freshness_counts.items() if key == "fresh")
+    unmatched = payload.get("unmatched") or []
+    # A feed that silently returns nothing is the failure mode this pipeline already
+    # had for six weeks. Surface it as a health verdict rather than leaving the
+    # reader to notice that a count is zero.
+    health_warnings: list[str] = []
+    if not latest_report:
+        health = "never_run"
+        health_warnings.append("Availability has never been fetched. Every player is assumed available by policy.")
+    elif str(payload.get("status") or "") == "failed" or payload.get("error"):
+        health = "failing"
+        health_warnings.append(
+            f"The last availability refresh failed: {payload.get('error') or 'no usable statuses were parsed'}."
+        )
+    elif not fresh_statuses:
+        health = "stale"
+        health_warnings.append("No availability status is currently fresh; projections fall back to policy default.")
+    else:
+        health = "healthy"
+    if unmatched:
+        health_warnings.append(
+            f"{len(unmatched)} availability rows did not match a known player and were skipped rather than "
+            "creating new players. Resolve them in identity review."
+        )
     return {
-        "source": "wnba_official",
-        "latestReport": _report_summary(latest_report),
+        "source": get_settings().injury_source,
+        "latestReport": summary,
         "playersCovered": (covered or {}).get("players_covered", 0),
         "staleOrMissingCount": stale_missing,
         "statusCounts": counts,
@@ -801,6 +880,12 @@ def injuries_status() -> dict[str, Any]:
         "freshnessSummary": freshness_counts,
         "manualStatuses": (manual or {}).get("manual_statuses", 0),
         "currentStatuses": current,
+        "health": health,
+        "healthy": health == "healthy",
+        "freshStatusCount": fresh_statuses,
+        "unmatched": unmatched,
+        "entriesParsed": payload.get("entries_parsed"),
+        "warnings": health_warnings,
     }
 
 

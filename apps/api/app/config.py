@@ -68,6 +68,7 @@ class Settings:
     hermes_schedule_max_games: int
     hermes_review_before_tip_minutes: int
     injury_report_url: str
+    injury_source: str
     availability_default_policy: str
     context_freshness_minutes: int
 
@@ -123,6 +124,9 @@ def get_settings() -> Settings:
         hermes_schedule_max_games=int(os.getenv("HERMES_SCHEDULE_MAX_GAMES", "6") or "6"),
         hermes_review_before_tip_minutes=int(os.getenv("HERMES_REVIEW_BEFORE_TIP_MINUTES", "90") or "90"),
         injury_report_url=os.getenv("WNBA_INJURY_REPORT_URL", "https://www.wnba.com/wnba-injury-report"),
+        # ESPN by default: the official page renders client-side, so scraping it
+        # returns a shell with no statuses in it.
+        injury_source=os.getenv("INJURY_SOURCE", "espn").strip().lower(),
         availability_default_policy=os.getenv("AVAILABILITY_DEFAULT_POLICY", "assume_available_unless_listed"),
         context_freshness_minutes=int(os.getenv("CONTEXT_FRESHNESS_MINUTES", "180") or "180"),
     )

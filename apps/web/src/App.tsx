@@ -84,6 +84,11 @@ import type {
   SchedulerStatus,
   SourceCoverage,
   SourceValidation,
+  CaptureReadiness,
+  CaptureSelfCheck,
+  EvidenceDescriptor,
+  ProductionSkillCheck,
+  RateBacktest,
   WatchlistData,
   WatchlistHistory,
   WatchlistItem
@@ -121,9 +126,11 @@ function fmtMoney(value: number | null | undefined) {
   return value > 0 ? `+${value}` : String(value);
 }
 
+// Model-vs-market edge is a difference between two probabilities, so its unit is
+// percentage points. Labelling it "pts" reads as a stat total on a points market.
 function fmtEdgePoints(value: number | null | undefined) {
   if (value === null || value === undefined) return "-";
-  return `${value > 0 ? "+" : ""}${value.toFixed(1)} pts`;
+  return `${value > 0 ? "+" : ""}${value.toFixed(1)} pp`;
 }
 
 function chicagoDate(value = new Date()) {
@@ -665,8 +672,14 @@ function OperatorPage() {
             <Stat label="T-60 dates" value={String(asNumber(slate?.evaluation_quality?.prospective.game_date_count))} compact />
             <Stat label="Market cover" value={fmtPct(maybeNumber(slate?.evaluation_quality?.prospective.market_consensus_coverage_rate))} compact />
             <Stat label="Quota estimate" value={String(slate?.quota.estimated_total_credits ?? "-")} compact />
-            <Stat label="Quota left" value={asText(slate?.quota.latest_requests_remaining, "unknown")} compact />
+            <Stat label="Quota left" value={asText(slate?.quota.quota?.remaining, "unknown")} compact />
+            <Stat label="Learning evidence" value={String(asNumber(slate?.capture_readiness?.learning_eligible_cluster_primary))} compact />
+            <Stat label="Board" value={asText(slate?.board_staleness?.status, "unknown").replace(/_/g, " ")} compact />
+            <Stat label="Availability" value={asText(slate?.availability_health?.health, "unknown").replace(/_/g, " ")} compact />
           </div>
+          {slate?.capture_readiness && !slate.capture_readiness.chain_proven ? (
+            <Alert tone="warning" text={slate.capture_readiness.message} />
+          ) : null}
           <div className="operator-next">
             <strong>Recommended next action</strong>
             <span>{operatorStepDescription(nextAction)}</span>
@@ -821,7 +834,9 @@ function operatorStepShortLabel(step: string) {
     watch_clean_eval_candidates: "Watch",
     refresh_watchlist: "Watchlist",
     review_context_warnings: "Review",
-    review_board: "Review"
+    review_board: "Review",
+    refresh_board_slate_complete: "Refresh",
+    restore_odds_quota: "Quota"
   };
   return labels[step] ?? step.replace(/_/g, " ");
 }
@@ -840,7 +855,9 @@ function operatorStepDescription(step: string | null | undefined) {
     grade_finals: "Grade final games.",
     activate_model_quality: "Activate post-game Model Quality analytics.",
     review_context_warnings: "Review Hermes/context-warning edges manually.",
-    review_board: "Review board state and blockers."
+    review_board: "Review board state and blockers.",
+    refresh_board_slate_complete: "Every game on this board has started. Refresh to load a live slate before doing anything else.",
+    restore_odds_quota: "The Odds API quota is exhausted. Restore credits before any refresh or T-60 capture."
   };
   return descriptions[step ?? ""] ?? "Continue the daily slate workflow.";
 }
@@ -1294,8 +1311,14 @@ function Dashboard() {
   const boardFreshness = groupedData?.board_freshness;
   const boardWindow = groupedData?.board_window;
   const currentMarkets = boardFreshness?.player_markets?.map((market) => marketHelp(null, market).split(":")[0]).join(", ");
+  const boardStaleness = groupedData?.board_staleness;
   const boardWindowDetail = boardWindow
-    ? `${boardWindow.today_games} today · ${boardWindow.tomorrow_games} tomorrow${boardWindow.later_games ? ` · ${boardWindow.later_games} later` : ""}`
+    ? [
+        `${boardWindow.today_games} today`,
+        `${boardWindow.tomorrow_games} tomorrow`,
+        ...(boardWindow.later_games ? [`${boardWindow.later_games} later`] : []),
+        ...(boardWindow.past_games ? [`${boardWindow.past_games} already started`] : [])
+      ].join(" · ")
     : "Current board window";
   const nextReadyBlocker = asText(edgesNeedingReview[0]?.readiness?.reasons?.[0], "Clear identity, availability, and game-context blockers to create ready edges.");
 
@@ -1303,11 +1326,20 @@ function Dashboard() {
     <div className="space-y-5">
       <section className="hero-band">
         <div>
-          <div className="eyebrow">Current Board</div>
+          <div className="eyebrow">
+            {boardStaleness?.status === "slate_complete"
+              ? "Completed Slate"
+              : boardStaleness?.status === "stale"
+                ? "Stale Board"
+                : "Current Board"}
+          </div>
           <h1>WNBA prop board</h1>
           <p className="max-w-2xl text-sm text-white/65">
             {refreshModeLabel(boardFreshness?.market_mode)}: {currentMarkets || "stored player markets"}. Spreads and totals provide game context.
           </p>
+          {boardStaleness && boardStaleness.status !== "fresh" ? (
+            <p className="max-w-2xl text-sm text-amber-200/85">{boardStaleness.message}</p>
+          ) : null}
         </div>
         <div className="hero-actions">
           <div className="source-switcher" role="group" aria-label="Board data source">
@@ -3357,6 +3389,10 @@ function ModelQualityPage() {
   const [clvReadiness, setClvReadiness] = useState<ClvReadiness | null>(null);
   const [activation, setActivation] = useState<ModelQualityActivation | null>(null);
   const [evaluationRun, setEvaluationRun] = useState<ConvictionEvaluationRun | null>(null);
+  const [productionSkill, setProductionSkill] = useState<ProductionSkillCheck | null>(null);
+  const [captureReadiness, setCaptureReadiness] = useState<CaptureReadiness | null>(null);
+  const [captureSelfCheck, setCaptureSelfCheck] = useState<CaptureSelfCheck | null>(null);
+  const [rateBacktest, setRateBacktest] = useState<RateBacktest | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -3387,10 +3423,18 @@ function ModelQualityPage() {
       api.modelQualityProbabilityCoverage(),
       api.modelQualityClvReadiness()
     ]);
-    const [nextMarketBaseline, nextProspectiveReliability] = await Promise.all([
+    const [nextMarketBaseline, nextProspectiveReliability, nextProductionSkill, nextCaptureReadiness, nextCaptureSelfCheck, nextRateBacktest] = await Promise.all([
       api.modelQualityMarketBaseline(),
-      api.modelQualityProspectiveReliability()
+      api.modelQualityProspectiveReliability(),
+      api.modelQualityProductionSkill(),
+      api.modelQualityCaptureReadiness(),
+      api.modelQualityCaptureSelfCheck(),
+      api.modelQualityRateBacktest()
     ]);
+    setProductionSkill(nextProductionSkill);
+    setCaptureReadiness(nextCaptureReadiness);
+    setCaptureSelfCheck(nextCaptureSelfCheck);
+    setRateBacktest(nextRateBacktest);
     setCalibration(nextCalibration);
     setPerformance(nextPerformance);
     setGroupedPerformance(nextGroupedPerformance);
@@ -3688,6 +3732,8 @@ function ModelQualityPage() {
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
       {message && <Alert tone="warning" text={message} />}
+      {productionSkill?.notice && <Alert tone="danger" text={productionSkill.notice} />}
+      {captureReadiness && !captureReadiness.chain_proven && <Alert tone="warning" text={captureReadiness.message} />}
       {closingSummary.last_computed_at && <Alert tone="info" text={`Closing-line proxies last computed ${fmtDate(asText(closingSummary.last_computed_at))}. Metrics below use stored grades and closing snapshots.`} />}
       <section className="hero-band">
         <div>
@@ -3718,7 +3764,123 @@ function ModelQualityPage() {
         <Metric title="CLV cover" value={String(asNumber(summary.clv_available_count))} detail={`${fmtPct(summary.beat_closing_line_rate as number | null | undefined)} beat close`} icon={Activity} />
       </section>
       <section className="detail-grid">
+        <Panel title="Capture Chain Proof" icon={ShieldCheck}>
+          <EvidenceNote category="prospective_t60" />
+          <p className="panel-note">
+            Snapshot to projection to immutable decision to evaluation sample to learning-eligible cluster primary.
+            Every link must hold or a capture produces no usable evidence.
+          </p>
+          <div className="stat-grid mt-3">
+            <Stat label="Chain proven" value={captureReadiness?.chain_proven ? "Yes" : "No"} compact />
+            <Stat label="Trusted decisions" value={String(captureReadiness?.trusted_immutable_decisions ?? 0)} compact />
+            <Stat label="T-60 samples" value={String(captureReadiness?.prospective_t60_samples ?? 0)} compact />
+            <Stat label="Learning eligible" value={String(captureReadiness?.learning_eligible_cluster_primary ?? 0)} compact />
+            <Stat label="Samples to go" value={String(captureReadiness?.samples_remaining ?? 200)} compact />
+            <Stat label="Dates to go" value={String(captureReadiness?.game_dates_remaining ?? 20)} compact />
+          </div>
+          {captureSelfCheck ? (
+            <>
+              <h4 className="mt-4">
+                Last trusted capture{captureSelfCheck.sync_run_id ? ` (sync ${captureSelfCheck.sync_run_id})` : ""}:{" "}
+                {captureSelfCheck.status}
+              </h4>
+              <div className="summary-rows mt-2">
+                {captureSelfCheck.checks.map((check) => (
+                  <div className="summary-row" key={check.check}>
+                    <span>{check.check.replace(/_/g, " ")}</span>
+                    <strong className={check.passed ? "text-emerald-300" : "text-rose-300"}>
+                      {check.passed ? "pass" : "fail"}
+                    </strong>
+                  </div>
+                ))}
+              </div>
+              {captureSelfCheck.warnings.length ? (
+                <ul className="note-list mt-2">
+                  {captureSelfCheck.warnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          ) : null}
+        </Panel>
+        <Panel title="Production Skill Check" icon={Gauge}>
+          <EvidenceNote category="retrospective" />
+          <p className="panel-note">
+            Does the production model's probability beat a coin flip and the price it is betting into? Deduplicated to
+            one offer per game, player, and market.
+          </p>
+          <div className="stat-grid mt-3">
+            <Stat label="Rows" value={String(productionSkill?.count ?? 0)} compact />
+            <Stat label="Hit rate" value={fmtPct(productionSkill?.hit_rate)} compact />
+            <Stat label="Model Brier" value={fmtNum(productionSkill?.model?.brier, 4)} compact />
+            <Stat label="Market Brier" value={fmtNum(productionSkill?.market_no_vig?.brier, 4)} compact />
+            <Stat label="Coin flip Brier" value={fmtNum(productionSkill?.coin_flip_baseline?.brier, 4)} compact />
+            <Stat label="Model log loss" value={fmtNum(productionSkill?.model?.log_loss, 4)} compact />
+            <Stat label="Beats coin flip" value={productionSkill?.beats_coin_flip === null ? "-" : productionSkill?.beats_coin_flip ? "Yes" : "No"} compact />
+            <Stat label="Beats market" value={productionSkill?.beats_market === null ? "-" : productionSkill?.beats_market ? "Yes" : "No"} compact />
+            <Stat label="PLAY rows" value={String(productionSkill?.play_count ?? 0)} compact />
+            <Stat label="PLAY hit rate" value={fmtPct(productionSkill?.play_hit_rate)} compact />
+          </div>
+        </Panel>
+        <Panel title="Rate Projection Backtest" icon={BarChart3}>
+          <div className="evidence-note">
+            <span className="evidence-chip evidence-chip-muted">Component backtest</span>
+            <span>Walk-forward on stored ESPN logs. No market data, no API credits, and it cannot activate a model.</span>
+          </div>
+          <p className="panel-note">
+            The per-minute rate carries roughly three quarters of single-stat projection error, and unlike
+            model-versus-market it stays measurable without odds. Every estimator sees only games before the
+            target date; error is measured against actual minutes played to isolate the rate term.
+          </p>
+          <div className="stat-grid mt-3">
+            <Stat label="Rows" value={String(rateBacktest?.sample.rows ?? 0)} compact />
+            <Stat label="Players" value={String(rateBacktest?.sample.players ?? 0)} compact />
+            <Stat label="Game dates" value={String(rateBacktest?.sample.game_dates ?? 0)} compact />
+            <Stat label="Baseline MAE" value={fmtNum(rateBacktest?.ceiling.baseline_mae, 4)} compact />
+            <Stat label="Oracle MAE" value={fmtNum(rateBacktest?.ceiling.oracle_mae, 4)} compact />
+            <Stat label="Estimable" value={fmtPct(rateBacktest?.ceiling.estimable_share)} compact />
+          </div>
+          {rateBacktest?.ceiling.irreducible_share != null ? (
+            <Alert
+              tone="info"
+              text={`${fmtPct(rateBacktest.ceiling.irreducible_share)} of rate error is within-game randomness that no estimator can remove. That bounds how much any rate work can ever recover.`}
+            />
+          ) : null}
+          {rateBacktest?.methods.length ? (
+            <div className="mini-table-wrap mt-3">
+              <table className="mini-table">
+                <thead>
+                  <tr><th>Method</th><th>MAE</th><th>vs baseline</th><th>95% CI</th><th>Dates better</th></tr>
+                </thead>
+                <tbody>
+                  {rateBacktest.methods.map((row) => (
+                    <tr key={row.method}>
+                      <td>{row.label}</td>
+                      <td>{fmtNum(row.mae, 4)}</td>
+                      <td>{row.is_baseline ? "baseline" : row.delta_percent == null ? "-" : `${row.delta_percent > 0 ? "+" : ""}${row.delta_percent.toFixed(2)}%`}</td>
+                      <td>
+                        {row.confidence_interval?.low == null
+                          ? "-"
+                          : `${row.confidence_interval.low.toFixed(2)}% to ${row.confidence_interval.high?.toFixed(2)}%${row.confidence_interval.excludes_zero ? "" : " (spans 0)"}`}
+                      </td>
+                      <td>{row.dates_improved == null ? "-" : `${row.dates_improved}/${rateBacktest.sample.game_dates}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty-state">No player logs available for a backtest yet.</div>
+          )}
+          <ul className="note-list mt-3">
+            {(rateBacktest?.warnings ?? []).map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </Panel>
         <Panel title="Prospective T-60 Reliability" icon={History}>
+          <EvidenceNote category="prospective_t60" />
           <Alert tone="info" text="Only prospective, pre-tip, T-60-qualified, cluster-primary rows are compared. Market consensus is a benchmark and never changes picks." />
           <div className="stat-grid mt-3">
             <Stat label="Samples" value={String(asNumber(prospectiveSummary.prospective_t60_count))} compact />
@@ -4334,9 +4496,9 @@ function ResultsPage() {
       {error && <Alert tone="danger" text={error} />}
       <section className="hero-band">
         <div>
-          <div className="eyebrow">Calibration</div>
+          <div className="eyebrow">Grading Coverage</div>
           <h1>Results</h1>
-          <p>{data.grading.graded_count ?? 0} graded props tracked.</p>
+          <p>{data.grading.graded_count ?? 0} graded props tracked across every stored bookmaker offer.</p>
         </div>
         <div className="button-row">
           <Link className="ghost-button" to="/model-quality">
@@ -4349,9 +4511,17 @@ function ResultsPage() {
           </button>
         </div>
       </section>
+      <Alert
+        tone="warning"
+        text={
+          "These numbers are grading coverage, not model evidence. Every bookmaker offer on a market is counted " +
+          "separately and older model versions are included, so the same prediction appears several times. " +
+          "Model Quality reports the frozen prospective T-60 sample, which is why its graded count is different."
+        }
+      />
       <section className="metric-grid">
-        <Metric title="Graded" value={String(data.grading.graded_count ?? 0)} detail="Props with outcomes" icon={Trophy} />
-        <Metric title="Hit rate" value={fmtPct(data.grading.hit_rate)} detail="Hit/miss only" icon={ShieldCheck} />
+        <Metric title="Graded offers" value={String(data.grading.graded_count ?? 0)} detail="Includes duplicate books" icon={Trophy} />
+        <Metric title="Hit rate" value={fmtPct(data.grading.hit_rate)} detail="Coverage only, not skill" icon={ShieldCheck} />
         <Metric title="Avg error" value={fmtNum(data.grading.avg_projection_error)} detail="Absolute projection error" icon={Gauge} />
         <Metric title="Skipped" value={String(data.skipped?.skipped_count ?? 0)} detail="Needs link or player log" icon={Database} />
       </section>
@@ -4801,7 +4971,7 @@ function OddsRefreshModeCard({
       <div className="stat-grid readiness-grid">
         <Stat label="Default mode" value={asText(odds.default_market_mode, "core")} compact />
         <Stat label="Last mode" value={asText(odds.last_market_mode, "-")} compact />
-        <Stat label="Quota left" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.requests_remaining, "-")} compact />
+        <Stat label="Quota left" value={asText((odds.quota as Record<string, unknown> | undefined)?.remaining, "-")} compact />
         <Stat label="Last estimate" value={asText(odds.last_estimated_credits, "-")} compact />
         <Stat label="Last actual" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.actual_credits, "-")} compact />
         <Stat label="Untracked gap" value={asText((odds.last_sync as Record<string, unknown> | undefined)?.untracked_quota_gap, "0")} compact />
@@ -5016,6 +5186,19 @@ function DailyPrepCard({
   const sync = (data?.sync as Record<string, unknown> | undefined) ?? {};
   const game = (data?.game_context as Record<string, unknown> | undefined) ?? {};
   const watchlist = (data?.watchlist as Record<string, unknown> | undefined) ?? {};
+  // Without data every stat renders as 0, which reads as "nothing to prepare" and
+  // contradicts the current-board panel directly below it.
+  if (!data) {
+    return (
+      <section className="panel readiness-panel">
+        <div className="panel-heading">
+          <Sparkles size={18} />
+          <h2>Today's board prep</h2>
+        </div>
+        <div className="empty-state">Daily prep status has not loaded yet.</div>
+      </section>
+    );
+  }
   return (
     <section className="panel readiness-panel">
       <div className="panel-heading">
@@ -5953,21 +6136,36 @@ function AvailabilitySection({
         </button>
       </div>
       <div className="stat-grid readiness-grid">
+        <Stat label="Feed health" value={asText(injuries.health, "unknown").replace(/_/g, " ")} compact />
+        <Stat label="Source" value={asText(injuries.source, "-")} compact />
         <Stat label="Covered" value={String(injuries.playersCovered ?? 0)} compact />
+        <Stat label="Entries parsed" value={String(injuries.entriesParsed ?? "-")} compact />
         <Stat label="Manual" value={String(injuries.manualStatuses ?? 0)} compact />
         <Stat label="Review queue" value={String(reviewQueue?.summary?.needs_review ?? 0)} compact />
-        <Stat label="Fresh" value={String(injuries.freshnessSummary?.fresh ?? 0)} compact />
-        <Stat label="Stale/missing" value={String(injuries.staleOrMissingCount ?? 0)} compact />
-        <Stat label="Parser" value={parserStatus.replace(/_/g, " ")} compact />
-        <Stat label="Coverage conf" value={fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)} compact />
+        <Stat label="Fresh" value={String(injuries.freshStatusCount ?? injuries.freshnessSummary?.fresh ?? 0)} compact />
+        <Stat label="Unmatched" value={String(injuries.unmatched?.length ?? 0)} compact />
       </div>
-      {parserStatus === "unsafe_shape" && (
+      {/* A feed that returns nothing must never read as a healthy one. */}
+      {(injuries.warnings ?? []).map((warning) => (
+        <Alert key={warning} tone={injuries.health === "failing" || injuries.health === "never_run" ? "danger" : "warning"} text={warning} />
+      ))}
+      {injuries.unmatched?.length ? (
+        <div className="note">
+          Skipped without creating players:{" "}
+          {injuries.unmatched.map((row) => asText(row.player_name, "unknown")).join(", ")}.
+        </div>
+      ) : null}
+      {injuries.source !== "espn" && parserStatus === "unsafe_shape" && (
         <Alert tone="warning" text="Official injury page was fetched, but no player statuses passed roster and report-shape validation. Policy-default or explicit manual statuses remain visible." />
       )}
-      <div className="note">
-        Latest report coverage: {(reportCoverage.teams_covered as unknown[] | undefined)?.length ?? 0} teams, {(reportCoverage.games_covered as unknown[] | undefined)?.length ?? 0} games.
-        Parser {fmtNum(Number(reportCoverage.parser_confidence ?? 0), 2)}, coverage {fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)}.
-      </div>
+      {/* Report-shape coverage is specific to the scraped official report. Under a
+          structured feed it is always zero and reads as missing coverage. */}
+      {injuries.source !== "espn" && (
+        <div className="note">
+          Latest report coverage: {(reportCoverage.teams_covered as unknown[] | undefined)?.length ?? 0} teams, {(reportCoverage.games_covered as unknown[] | undefined)?.length ?? 0} games.
+          Parser {fmtNum(Number(reportCoverage.parser_confidence ?? 0), 2)}, coverage {fmtNum(Number(reportCoverage.coverage_confidence ?? 0), 2)}.
+        </div>
+      )}
       <div className="settings-grid">
         <div className="settings-form">
           <h3>Add manual status</h3>
@@ -6118,12 +6316,19 @@ function SummaryRows({ rows, labelKey }: { rows: Array<Record<string, unknown>>;
   if (!rows.length) return <div className="empty-state">No rows yet.</div>;
   return (
     <div className="summary-rows">
-      {rows.map((row) => (
-        <div className="summary-row" key={String(row[labelKey])}>
-          <span>{String(row[labelKey])}</span>
-          <strong>{row.hit_rate === undefined || row.hit_rate === null ? String(row.total ?? 0) : fmtPct(Number(row.hit_rate))}</strong>
-        </div>
-      ))}
+      {rows.map((row) => {
+        // A null hit rate means the rows were tracked but never graded. Rendering the
+        // raw count here reads as a percentage, so say what the number actually is.
+        const ungraded = row.hit_rate === undefined || row.hit_rate === null;
+        return (
+          <div className="summary-row" key={String(row[labelKey])}>
+            <span>{String(row[labelKey])}</span>
+            <strong>
+              {ungraded ? `${String(row.total ?? 0)} tracked, not graded` : fmtPct(Number(row.hit_rate))}
+            </strong>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -6389,6 +6594,42 @@ function Stat({ label, value, compact = false, help = "" }: { label: string; val
 function Alert({ tone, text }: { tone: string; text: string }) {
   const className = tone === "danger" ? "alert-danger" : tone === "info" || tone === "success" ? "alert-info" : "alert-warning";
   return <div className={`alert ${className}`}>{text}</div>;
+}
+
+const EVIDENCE_LABELS: Record<EvidenceDescriptor["category"], { label: string; tone: string; note: string }> = {
+  prospective_t60: {
+    label: "Prospective T-60",
+    tone: "evidence-chip-primary",
+    note: "Frozen, immutable, learning-eligible. The only evidence that can activate a model."
+  },
+  retrospective: {
+    label: "Retrospective",
+    tone: "evidence-chip-secondary",
+    note: "Paired after the fact. Directional only and can never activate a model."
+  },
+  legacy_unfiltered: {
+    label: "Legacy coverage",
+    tone: "evidence-chip-muted",
+    note: "Duplicated across bookmakers and model versions. Coverage tracking, not model evidence."
+  },
+  counterfactual: {
+    label: "Counterfactual",
+    tone: "evidence-chip-muted",
+    note: "Today's rules replayed over old rows. Not evidence that those rules work."
+  }
+};
+
+/** Names the evidence category a panel's numbers came from, so two panels showing
+ *  different totals for "graded" can never be read as contradicting each other. */
+function EvidenceNote({ category }: { category: EvidenceDescriptor["category"] }) {
+  const meta = EVIDENCE_LABELS[category];
+  if (!meta) return null;
+  return (
+    <div className="evidence-note">
+      <span className={`evidence-chip ${meta.tone}`}>{meta.label}</span>
+      <span>{meta.note}</span>
+    </div>
+  );
 }
 
 function LoadingBlock({ label }: { label: string }) {

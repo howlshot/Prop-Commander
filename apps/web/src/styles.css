@@ -1222,3 +1222,32 @@ tbody tr {
     min-height: 8rem;
   }
 }
+
+/* Evidence category labelling: every metric panel states which sample it came from. */
+.evidence-note {
+  @apply mb-3 flex flex-wrap items-center gap-2 text-xs text-white/50;
+}
+
+.evidence-chip {
+  @apply rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide;
+}
+
+.evidence-chip-primary {
+  @apply border-command-mint/40 bg-command-mint/10 text-command-mint;
+}
+
+.evidence-chip-secondary {
+  @apply border-amber-300/40 bg-amber-300/10 text-amber-200;
+}
+
+.evidence-chip-muted {
+  @apply border-white/15 bg-white/5 text-white/55;
+}
+
+.panel-note {
+  @apply text-xs text-white/55;
+}
+
+.note-list {
+  @apply list-disc space-y-1 pl-5 text-xs text-white/55;
+}
