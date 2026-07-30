@@ -26,7 +26,7 @@ from .projection_v3_4 import project_prop_v3_4, store_v3_4_shadow
 from .projection_v3_5 import project_prop_v3_5, store_v3_5_shadow
 from .projection_v5 import project_v5_shadow, store_v5_shadow
 from .projection_v4 import project_v4_shadow, store_v4_shadow
-from .queries import latest_sync
+from .queries import latest_sync, odds_quota_state
 from .temporal import projection_cutoff
 
 
@@ -210,9 +210,9 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     regions = ["us"]
     per_event = plan.market_count * len(regions)
     total = per_event * event_count_int
-    latest = latest_sync(SOURCE)
-    remaining = latest.get("requests_remaining") if latest else None
-    used = latest.get("requests_used") if latest else None
+    quota = odds_quota_state()
+    remaining = quota.get("remaining")
+    used = quota.get("used")
     settings = get_settings()
     warnings = list(plan.warnings)
     if plan.no_op_reason:
@@ -236,6 +236,7 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
         "estimated_total_credits": total,
         "latest_requests_remaining": remaining,
         "latest_requests_used": used,
+        "quota": quota,
         "quota_safe": not any("exceeds" in warning or "fewer than" in warning or "force=true" in warning for warning in warnings),
         "warnings": list(dict.fromkeys(warnings)),
         "no_op": bool(plan.no_op_reason),

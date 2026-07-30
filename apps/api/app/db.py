@@ -906,6 +906,7 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "learning_eligible INTEGER NOT NULL DEFAULT 0",
         "cluster_family TEXT",
         "cluster_primary INTEGER NOT NULL DEFAULT 0",
+        "cluster_primary_frozen_at TEXT",
         "selection_snapshot_json TEXT NOT NULL DEFAULT '{}'",
     ):
         _add_column(conn, "model_evaluation_samples", definition)

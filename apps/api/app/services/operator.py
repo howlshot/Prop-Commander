@@ -8,12 +8,15 @@ from ..db import connect, json_dumps, rows_to_dicts
 from .closing_lines import compute_closing_lines
 from .conviction_evaluation import conviction_evaluation_run
 from .evaluation_integrity import (
+    capture_readiness_status,
+    capture_self_check,
     evaluation_integrity_status,
     refresh_evaluation_provenance_for_sync,
     t60_capture_plan,
 )
 from .grading import grade_final_games
 from .hermes_agent import hermes_status
+from .injuries import injuries_status
 from .model_quality import model_quality_status
 from .model_quality_activation import activate_model_quality
 from .market_baseline import market_baseline_status, prospective_reliability
@@ -148,11 +151,23 @@ def _next_action(
     conviction: dict[str, Any],
     context: dict[str, Any],
     evaluation_capture: dict[str, Any] | None = None,
+    quota: dict[str, Any] | None = None,
 ) -> str:
     board_summary = _board_summary(board)
     if not board_summary["markets"]:
         return "estimate_refresh"
+    staleness = board.get("board_staleness") or {}
+    quota_state = (quota or {}).get("quota") or {}
+    # A board whose games have all tipped cannot be acted on. Refreshing context or
+    # capturing T-60 for a finished slate is wasted work, so say what is actually
+    # blocking instead of recommending a no-op.
+    if staleness.get("status") == "slate_complete":
+        if quota_state.get("exhausted"):
+            return "restore_odds_quota"
+        return "refresh_board_slate_complete"
     if (evaluation_capture or {}).get("eligible_game_ids"):
+        if quota_state.get("exhausted"):
+            return "restore_odds_quota"
         return "capture_t60_core"
     latest_context = context.get("latestRun") or {}
     if not latest_context:
@@ -179,6 +194,7 @@ async def operator_slate() -> dict[str, Any]:
     model_quality = model_quality_status()
     scheduler = scheduler_status()
     quota = estimate_refresh({"market_mode": "core", "include_h2h": False})
+    availability = injuries_status()
     evaluation_capture = t60_capture_plan()
     evaluation_integrity = evaluation_integrity_status()
     prospective = prospective_reliability()
@@ -218,14 +234,26 @@ async def operator_slate() -> dict[str, Any]:
             "freshness": scheduler.get("freshness") or {},
             "warnings": scheduler.get("warnings") or [],
         },
+        "board_staleness": board.get("board_staleness") or {},
+        "availability_health": {
+            key: availability.get(key)
+            for key in ("source", "health", "healthy", "freshStatusCount", "playersCovered", "entriesParsed", "warnings")
+        },
+        "capture_readiness": capture_readiness_status(),
         "recent_runs": _latest_operator_runs(),
-        "recommended_next_action": _next_action(board, watchlist, conviction, context, evaluation_capture),
+        "recommended_next_action": _next_action(board, watchlist, conviction, context, evaluation_capture, quota),
         "warnings": list(
             dict.fromkeys(
                 [
                     *(quota.get("warnings") or []),
+                    *((quota.get("quota") or {}).get("warnings") or []),
+                    *(
+                        [(board.get("board_staleness") or {}).get("message")]
+                        if (board.get("board_staleness") or {}).get("level") in {"warning", "danger"}
+                        else []
+                    ),
+                    *(availability.get("warnings") or []),
                     *(scheduler.get("warnings") or []),
-                    *(((board.get("alerts") or [{}])[0].get("message") for _ in [])),
                 ]
             )
         ),
@@ -277,14 +305,27 @@ async def _run_step(payload: dict[str, Any]) -> tuple[dict[str, Any], list[str]]
                     capture_source="operator_t60_core_context" if include_game_context else "operator_t60_core_props_only",
                 )
             results.append(result)
+        # Verify the capture actually produced learning evidence rather than
+        # reporting success purely because the HTTP calls returned.
+        self_checks = [
+            capture_self_check(int(result["sync_run_id"]))
+            for result in results
+            if result.get("sync_run_id")
+        ]
+        check_warnings = [warning for check in self_checks for warning in (check.get("warnings") or [])]
+        failed_checks = [check for check in self_checks if check.get("status") != "pass"]
         return {
-            "status": "success",
+            "status": "success" if not failed_checks else "warning",
             "captured_game_ids": eligible,
             "estimated_credits": plan.get("estimated_credits"),
             "actual_credits": sum(int(result.get("actual_credits") or 0) for result in results),
             "results": results,
+            "self_checks": self_checks,
+            "learning_eligible_captured": sum(
+                int((check.get("counts") or {}).get("learning_eligible") or 0) for check in self_checks
+            ),
             "after": t60_capture_plan(selected_game_ids=eligible, include_game_context=include_game_context),
-        }, []
+        }, list(dict.fromkeys(check_warnings))
 
     if step == "refresh_major_board":
         if dry_run:

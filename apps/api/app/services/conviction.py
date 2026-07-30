@@ -180,7 +180,10 @@ def _reason(label: str, market_vs_model: dict[str, Any], data_quality: dict[str,
     edge = market_vs_model.get("edge_percentage_points")
     support = corroboration.get("supporting_count", 0)
     conflict = corroboration.get("conflicting_count", 0)
-    return f"Model-vs-market edge {edge if edge is not None else 'n/a'} pts with {support} supporting and {conflict} conflicting signals."
+    return (
+        f"Model-vs-market edge {edge if edge is not None else 'n/a'} percentage points "
+        f"with {support} supporting and {conflict} conflicting signals."
+    )
 
 
 def store_conviction_snapshot(*, prop_snapshot_id: int, projection_id: int | None, recommendation_id: int | None, evidence: dict[str, Any], market_vs_model: dict[str, Any], corroboration: dict[str, Any], data_quality: dict[str, Any], conviction: dict[str, Any]) -> dict[str, Any]:

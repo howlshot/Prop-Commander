@@ -35,7 +35,16 @@ def test_operator_slate_aggregates_current_board_without_domain_writes(temp_db: 
     assert payload["conviction_evaluation"]["clean_candidate_count"] == 1
     assert payload["watchlist"]["active"] == 0
     assert payload["quota"]["market_mode"] == "core"
-    assert payload["recommended_next_action"] in {"refresh_context", "dry_run_conviction_eval", "watch_clean_eval_candidates"}
+    # The fixture slate tipped in the past, so v1.2 correctly refuses to recommend
+    # workflow steps that can only apply to a live slate.
+    assert payload["board_staleness"]["status"] == "slate_complete"
+    assert payload["recommended_next_action"] in {
+        "refresh_context",
+        "dry_run_conviction_eval",
+        "watch_clean_eval_candidates",
+        "refresh_board_slate_complete",
+        "restore_odds_quota",
+    }
     assert _operator_runs_count() == before_runs
 
 

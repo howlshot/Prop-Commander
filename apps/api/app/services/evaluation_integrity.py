@@ -12,11 +12,22 @@ from .temporal import iso_timestamp, parse_timestamp
 
 
 EVALUATION_POLICY = "t60"
-T60_WINDOW_SECONDS = 120 * 60
+# Qualification is T-60 +/- 30 minutes, i.e. a decision time in [T-90, T-30].
+# This comfortably contains the recommended T-75..T-45 capture band while keeping
+# the label honest; a wider window would let 3-hour-out and near-tip snapshots
+# share a bucket named "T-60".
+T60_WINDOW_SECONDS = 30 * 60
 T60_CORE_MARKETS = ("player_points", "player_rebounds", "player_assists", "player_threes")
 T60_GAME_MARKETS = ("spreads", "totals")
 T60_RECOMMENDED_START_MINUTES = 75
 T60_RECOMMENDED_END_MINUTES = 45
+T60_DISTANCE_BUCKETS: tuple[tuple[str, float, float | None], ...] = (
+    ("0-15 min from T-60", 0, 15),
+    ("15-30 min from T-60", 15, 30),
+    ("30-60 min from T-60", 30, 60),
+    ("60-120 min from T-60", 60, 120),
+    ("over 120 min from T-60", 120, None),
+)
 
 
 def evaluation_source_category(
@@ -148,8 +159,10 @@ def t60_capture_plan(
             status = "missing_time"
             window_start = window_end = recommended_start = recommended_end = None
         else:
+            # The capture window is exactly the qualification window, so a capture
+            # that the plan says is open can never land outside T-60 eligibility.
             window_start = start - timedelta(seconds=T60_WINDOW_SECONDS + 60 * 60)
-            window_end = start
+            window_end = start - timedelta(seconds=max(0, 60 * 60 - T60_WINDOW_SECONDS))
             recommended_start = start - timedelta(minutes=T60_RECOMMENDED_START_MINUTES)
             recommended_end = start - timedelta(minutes=T60_RECOMMENDED_END_MINUTES)
             if int(game["id"]) in samples:
@@ -342,6 +355,47 @@ def _capture_provenance(row: dict[str, Any], decision: datetime, start: datetime
     }
 
 
+CLUSTER_SELECTION_POLICY = "highest_frozen_edge_probability_confidence"
+# An edge of exactly 0.0 is a real, market-neutral value. It must never be
+# treated as "missing" and demoted below a genuinely negative edge.
+MISSING_EDGE_SENTINEL = -1e9
+
+
+def _optional_float(value: Any, missing: float) -> float:
+    if value is None:
+        return missing
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return missing
+
+
+def _cluster_score(candidate: dict[str, Any]) -> tuple[float, float, float, int]:
+    side = str(candidate.get("side") or "MORE").upper()
+    selected_probability = candidate.get("probability_less" if side == "LESS" else "probability_more")
+    return (
+        _optional_float(candidate.get("model_market_edge"), MISSING_EDGE_SENTINEL),
+        _optional_float(selected_probability, 0.0),
+        _optional_float(candidate.get("confidence"), 0.0),
+        -int(candidate["id"]),
+    )
+
+
+def _graded_snapshot_ids(conn: Any, candidates: list[dict[str, Any]]) -> set[int]:
+    snapshot_ids = [int(candidate["prop_snapshot_id"]) for candidate in candidates if candidate.get("prop_snapshot_id")]
+    if not snapshot_ids:
+        return set()
+    rows = conn.execute(
+        f"""
+        SELECT DISTINCT prop_snapshot_id FROM outcomes
+        WHERE prop_snapshot_id IN ({','.join('?' for _ in snapshot_ids)})
+          AND result IN ('hit','miss')
+        """,
+        snapshot_ids,
+    ).fetchall()
+    return {int(row[0]) for row in rows}
+
+
 def _refresh_cluster_primary(
     conn: Any,
     *,
@@ -371,33 +425,68 @@ def _refresh_cluster_primary(
         grouped.setdefault(family, []).append(candidate)
 
     for family, candidates in grouped.items():
-        def score(candidate: dict[str, Any]) -> tuple[float, float, float, int]:
-            side = str(candidate.get("side") or "MORE").upper()
-            selected_probability = candidate.get("probability_less" if side == "LESS" else "probability_more")
-            return (
-                float(candidate.get("model_market_edge") or -1.0),
-                float(selected_probability or 0.0),
-                float(candidate.get("confidence") or 0.0),
-                -int(candidate["id"]),
-            )
+        frozen_at = next(
+            (str(candidate["cluster_primary_frozen_at"]) for candidate in candidates if candidate.get("cluster_primary_frozen_at")),
+            None,
+        )
+        if frozen_at:
+            # The group has already been scored as learning evidence. Late arrivals
+            # are recorded but can never displace the primary that was evaluated.
+            for candidate in candidates:
+                if candidate.get("cluster_primary_frozen_at"):
+                    continue
+                selection_snapshot = _json(candidate.get("selection_snapshot_json"), {})
+                selection_snapshot["cluster"] = {
+                    "family": family,
+                    "primary": False,
+                    "selection_policy": CLUSTER_SELECTION_POLICY,
+                    "frozen_at": frozen_at,
+                    "reason": "Cluster primary was frozen when this group was graded; later samples cannot displace it.",
+                }
+                conn.execute(
+                    """
+                    UPDATE model_evaluation_samples
+                    SET cluster_family=?,cluster_primary=0,selection_snapshot_json=?,
+                      updated_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                    """,
+                    (family, json_dumps(selection_snapshot), candidate["id"]),
+                )
+            continue
 
-        primary_id = int(max(candidates, key=score)["id"])
+        graded_ids = _graded_snapshot_ids(conn, candidates)
+        if graded_ids:
+            # The group has been scored. Preserve whichever row was primary when it was
+            # graded rather than re-ranking it against samples that arrived afterwards.
+            graded = [
+                candidate
+                for candidate in candidates
+                if int(candidate.get("prop_snapshot_id") or 0) in graded_ids
+            ]
+            already_primary = [candidate for candidate in graded if int(candidate.get("cluster_primary") or 0) == 1]
+            primary_id = int(max(already_primary or graded, key=_cluster_score)["id"])
+            freeze_now = True
+        else:
+            primary_id = int(max(candidates, key=_cluster_score)["id"])
+            freeze_now = False
         for candidate in candidates:
             primary = int(candidate["id"]) == primary_id
             selection_snapshot = _json(candidate.get("selection_snapshot_json"), {})
             selection_snapshot["cluster"] = {
                 "family": family,
                 "primary": primary,
-                "selection_policy": "highest_frozen_edge_probability_confidence",
+                "selection_policy": CLUSTER_SELECTION_POLICY,
+                "frozen": bool(freeze_now),
             }
             conn.execute(
                 """
                 UPDATE model_evaluation_samples
                 SET cluster_family=?,cluster_primary=?,selection_snapshot_json=?,
+                  cluster_primary_frozen_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE cluster_primary_frozen_at END,
                   updated_at=CURRENT_TIMESTAMP
                 WHERE id=?
                 """,
-                (family, 1 if primary else 0, json_dumps(selection_snapshot), candidate["id"]),
+                (family, 1 if primary else 0, json_dumps(selection_snapshot), 1 if freeze_now else 0, candidate["id"]),
             )
 
 
@@ -811,6 +900,247 @@ def refresh_evaluation_context_provenance(game_ids: list[int] | None = None) -> 
     return {"updated": updated, "games": len(sync_rows)}
 
 
+def _check(name: str, passed: bool, detail: str, remediation: str | None = None) -> dict[str, Any]:
+    return {
+        "check": name,
+        "passed": bool(passed),
+        "detail": detail,
+        "remediation": None if passed else remediation,
+    }
+
+
+def capture_self_check(sync_run_id: int | None = None) -> dict[str, Any]:
+    """Verify a trusted capture actually produced usable learning evidence.
+
+    The v1.1 chain is snapshot -> projection -> immutable decision -> evaluation
+    sample -> learning-eligible cluster primary. Every link can fail silently: a
+    supplemental source is rejected at the sample stage, a missing decision row
+    leaves the sample legacy-only, and a non-primary sample is excluded from
+    activation evidence. This reports each link so a capture that produced nothing
+    usable cannot be mistaken for a successful one.
+    """
+    with connect() as conn:
+        if sync_run_id is None:
+            row = row_to_dict(
+                conn.execute(
+                    """
+                    SELECT sync_run_id FROM player_prop_snapshots
+                    WHERE source='the_odds_api' AND sync_run_id IS NOT NULL
+                    ORDER BY sync_run_id DESC LIMIT 1
+                    """
+                ).fetchone()
+            )
+            sync_run_id = int(row["sync_run_id"]) if row else None
+        if sync_run_id is None:
+            return {
+                "sync_run_id": None,
+                "status": "no_capture",
+                "checks": [
+                    _check(
+                        "trusted_capture_exists",
+                        False,
+                        "No trusted Odds API snapshot has ever been ingested.",
+                        "Run a trusted refresh or T-60 capture once Odds API credits are available.",
+                    )
+                ],
+                "counts": {},
+                "warnings": ["No trusted capture is available to verify."],
+            }
+        run = row_to_dict(
+            conn.execute("SELECT * FROM source_sync_runs WHERE id=?", (sync_run_id,)).fetchone()
+        ) or {}
+        counts = row_to_dict(
+            conn.execute(
+                """
+                SELECT
+                  (SELECT COUNT(*) FROM player_prop_snapshots
+                    WHERE sync_run_id=? AND source='the_odds_api') AS snapshots,
+                  (SELECT COUNT(*) FROM prop_projections pp
+                    JOIN player_prop_snapshots pps ON pps.id=pp.prop_snapshot_id
+                    WHERE pps.sync_run_id=? AND pps.source='the_odds_api') AS projections,
+                  (SELECT COUNT(*) FROM prediction_decisions pd
+                    JOIN player_prop_snapshots pps ON pps.id=pd.prop_snapshot_id
+                    WHERE pps.sync_run_id=? AND pps.source='the_odds_api') AS decisions,
+                  (SELECT COUNT(*) FROM market_consensus_snapshots
+                    WHERE source_sync_run_id=?) AS consensus_snapshots
+                """,
+                (sync_run_id, sync_run_id, sync_run_id, sync_run_id),
+            ).fetchone()
+        ) or {}
+        sample_counts = row_to_dict(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS samples,
+                  SUM(CASE WHEN t60_qualified=1 THEN 1 ELSE 0 END) AS t60_qualified,
+                  SUM(CASE WHEN prediction_decision_id IS NOT NULL THEN 1 ELSE 0 END) AS immutable_linked,
+                  SUM(CASE WHEN learning_eligible=1 THEN 1 ELSE 0 END) AS learning_eligible,
+                  SUM(CASE WHEN cluster_primary=1 THEN 1 ELSE 0 END) AS cluster_primary,
+                  SUM(CASE WHEN market_consensus_snapshot_id IS NOT NULL THEN 1 ELSE 0 END) AS consensus_linked,
+                  COUNT(DISTINCT game_date) AS game_dates
+                FROM model_evaluation_samples
+                WHERE source_sync_run_id=? AND sample_mode='prospective'
+                """,
+                (sync_run_id,),
+            ).fetchone()
+        ) or {}
+        duplicate_primaries = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT game_id,player_id,cluster_family,COUNT(*) AS primary_count
+                FROM model_evaluation_samples
+                WHERE source_sync_run_id=? AND sample_mode='prospective' AND cluster_primary=1
+                GROUP BY game_id,player_id,cluster_family,model_version
+                HAVING COUNT(*) > 1
+                """,
+                (sync_run_id,),
+            ).fetchall()
+        )
+
+    merged = {
+        "snapshots": int(counts.get("snapshots") or 0),
+        "projections": int(counts.get("projections") or 0),
+        "decisions": int(counts.get("decisions") or 0),
+        "consensus_snapshots": int(counts.get("consensus_snapshots") or 0),
+        "samples": int(sample_counts.get("samples") or 0),
+        "t60_qualified": int(sample_counts.get("t60_qualified") or 0),
+        "immutable_linked": int(sample_counts.get("immutable_linked") or 0),
+        "learning_eligible": int(sample_counts.get("learning_eligible") or 0),
+        "cluster_primary": int(sample_counts.get("cluster_primary") or 0),
+        "consensus_linked": int(sample_counts.get("consensus_linked") or 0),
+        "game_dates": int(sample_counts.get("game_dates") or 0),
+    }
+    checks = [
+        _check(
+            "trusted_snapshots_written",
+            merged["snapshots"] > 0,
+            f"{merged['snapshots']} trusted snapshots stored for sync run {sync_run_id}.",
+            "Confirm the refresh targeted The Odds API and that the bookmaker filter did not remove every offer.",
+        ),
+        _check(
+            "projections_written",
+            merged["projections"] > 0,
+            f"{merged['projections']} projections stored.",
+            "Check _insert_projection for errors; a projection failure blocks every downstream link.",
+        ),
+        _check(
+            "immutable_decisions_written",
+            merged["decisions"] > 0,
+            f"{merged['decisions']} immutable prediction decisions stored.",
+            "store_prediction_decision did not run. Without it no sample can ever be learning-eligible.",
+        ),
+        _check(
+            "evaluation_samples_created",
+            merged["samples"] > 0,
+            f"{merged['samples']} prospective evaluation samples created.",
+            "record_evaluation_candidate rejected every row. Verify the source is the_odds_api and the snapshot is pre-tip.",
+        ),
+        _check(
+            "t60_qualified_present",
+            merged["t60_qualified"] > 0,
+            f"{merged['t60_qualified']} samples fall inside the T-60 window.",
+            "Capture inside the recommended window; snapshots outside it are recorded as early pregame only.",
+        ),
+        _check(
+            "samples_linked_to_decisions",
+            merged["samples"] == 0 or merged["immutable_linked"] == merged["samples"],
+            f"{merged['immutable_linked']} of {merged['samples']} samples link to an immutable decision.",
+            "Samples exist without decision rows. They stay legacy-only and are excluded from activation evidence.",
+        ),
+        _check(
+            "learning_eligible_present",
+            merged["learning_eligible"] > 0,
+            f"{merged['learning_eligible']} samples are learning-eligible.",
+            "This capture produced no usable learning evidence. Do not count it toward the activation sample.",
+        ),
+        _check(
+            "cluster_primary_assigned",
+            merged["learning_eligible"] == 0 or merged["cluster_primary"] > 0,
+            f"{merged['cluster_primary']} samples are cluster primary.",
+            "No cluster primary was selected, so correlated markets cannot be deduplicated for evaluation.",
+        ),
+        _check(
+            "cluster_primary_unique",
+            not duplicate_primaries,
+            f"{len(duplicate_primaries)} cluster groups have more than one primary.",
+            "Duplicate primaries inflate the sample. Re-run cluster primary selection for the affected groups.",
+        ),
+        _check(
+            "market_consensus_captured",
+            merged["consensus_snapshots"] > 0,
+            f"{merged['consensus_snapshots']} market consensus snapshots stored.",
+            "Consensus is the evaluation benchmark. Without it model-vs-market cannot be scored for this capture.",
+        ),
+    ]
+    failed = [check for check in checks if not check["passed"]]
+    return {
+        "sync_run_id": sync_run_id,
+        "sync_run": {
+            "status": run.get("status"),
+            "sync_type": run.get("sync_type"),
+            "market_mode": run.get("market_mode"),
+            "started_at": run.get("started_at"),
+            "finished_at": run.get("finished_at"),
+        },
+        "status": "pass" if not failed else "fail",
+        "checks": checks,
+        "failed_checks": [check["check"] for check in failed],
+        "counts": merged,
+        "duplicate_primary_groups": duplicate_primaries,
+        "warnings": [check["remediation"] for check in failed if check["remediation"]],
+    }
+
+
+def capture_readiness_status() -> dict[str, Any]:
+    """Whether the trusted evaluation chain has ever produced learning evidence."""
+    with connect() as conn:
+        totals = row_to_dict(
+            conn.execute(
+                """
+                SELECT COUNT(*) AS prospective_samples,
+                  SUM(CASE WHEN learning_eligible=1 THEN 1 ELSE 0 END) AS learning_eligible,
+                  SUM(CASE WHEN learning_eligible=1 AND cluster_primary=1 THEN 1 ELSE 0 END) AS learning_primary,
+                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1 THEN game_date END) AS learning_dates
+                FROM model_evaluation_samples
+                WHERE sample_mode='prospective' AND t60_qualified=1
+                """
+            ).fetchone()
+        ) or {}
+        trusted_decisions = int(
+            conn.execute(
+                """
+                SELECT COUNT(*) FROM prediction_decisions pd
+                JOIN player_prop_snapshots pps ON pps.id=pd.prop_snapshot_id
+                WHERE pps.source='the_odds_api'
+                """
+            ).fetchone()[0]
+            or 0
+        )
+    learning_primary = int(totals.get("learning_primary") or 0)
+    learning_dates = int(totals.get("learning_dates") or 0)
+    chain_proven = learning_primary > 0
+    return {
+        "chain_proven": chain_proven,
+        "trusted_immutable_decisions": trusted_decisions,
+        "prospective_t60_samples": int(totals.get("prospective_samples") or 0),
+        "learning_eligible_samples": int(totals.get("learning_eligible") or 0),
+        "learning_eligible_cluster_primary": learning_primary,
+        "learning_eligible_game_dates": learning_dates,
+        "required_samples": 200,
+        "required_game_dates": 20,
+        "samples_remaining": max(0, 200 - learning_primary),
+        "game_dates_remaining": max(0, 20 - learning_dates),
+        "message": (
+            f"{learning_primary} of 200 learning-eligible cluster-primary samples across "
+            f"{learning_dates} of 20 game dates."
+            if chain_proven
+            else (
+                "The trusted capture chain has never produced a learning-eligible sample. "
+                "Verify it with a capture self-check before counting any evidence."
+            )
+        ),
+    }
+
+
 def rebuild_evaluation_samples(*, dry_run: bool = True, sample_mode: str = "retrospective") -> dict[str, Any]:
     with connect() as conn:
         rows = rows_to_dicts(
@@ -906,9 +1236,23 @@ def evaluation_integrity_status() -> dict[str, Any]:
             ).fetchall()
         )
     eligibility_counts = {key: 0 for key in ("t60_qualified", "early_pregame", "post_tip_ineligible", "missing_time")}
+    distance_histogram = [
+        {"label": label, "min_minutes": low, "max_minutes": high, "count": 0, "qualified_count": 0}
+        for label, low, high in T60_DISTANCE_BUCKETS
+    ]
     for row in snapshot_rows:
         classified = classify_evaluation_snapshot(row.get("ingested_at") or row.get("source_updated_at"), row.get("commence_time"))
         eligibility_counts[classified["eligibility_status"]] += 1
+        distance_seconds = classified.get("distance_seconds")
+        if distance_seconds is None or not classified["pregame_eligible"]:
+            continue
+        distance_minutes = float(distance_seconds) / 60.0
+        for bucket, (_, low, high) in zip(distance_histogram, T60_DISTANCE_BUCKETS):
+            if distance_minutes >= low and (high is None or distance_minutes < high):
+                bucket["count"] += 1
+                if classified["t60_qualified"]:
+                    bucket["qualified_count"] += 1
+                break
     prospective_dates = max((
         int(row.get("game_date_count") or 0)
         for row in samples
@@ -922,6 +1266,12 @@ def evaluation_integrity_status() -> dict[str, Any]:
         warnings.append("Legacy T-60 samples without immutable prediction decisions are excluded from calibration and activation evidence.")
     return {
         "policy": EVALUATION_POLICY,
+        "window_tolerance_minutes": int(T60_WINDOW_SECONDS // 60),
+        "window_description": (
+            f"T-60 +/- {int(T60_WINDOW_SECONDS // 60)} minutes "
+            f"(decision time between T-{60 + int(T60_WINDOW_SECONDS // 60)} and T-{max(0, 60 - int(T60_WINDOW_SECONDS // 60))})."
+        ),
+        "distance_histogram": distance_histogram,
         "samples": samples,
         "eligibility": eligibility_counts,
         "excluded_from_t60": eligibility_counts["early_pregame"] + eligibility_counts["post_tip_ineligible"] + eligibility_counts["missing_time"],

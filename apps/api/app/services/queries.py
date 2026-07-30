@@ -290,6 +290,7 @@ def _local_date(value: str | None, tz: ZoneInfo) -> str | None:
 
 def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_status: dict[str, Any] | None = None) -> dict[str, Any]:
     odds_sync = latest_sync("the_odds_api")
+    quota = odds_quota_state()
     stats_sync = latest_sync("espn")
     stats_metadata = _metadata(stats_sync)
     injury_status = injuries_status()
@@ -301,8 +302,9 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_st
             "sportKey": "basketball_wnba",
             "lastSync": odds_sync,
             "lastStatus": odds_sync.get("status") if odds_sync else None,
-            "requestsUsed": odds_sync.get("requests_used") if odds_sync else None,
-            "requestsRemaining": odds_sync.get("requests_remaining") if odds_sync else None,
+            "requestsUsed": quota.get("used"),
+            "requestsRemaining": quota.get("remaining"),
+            "quota": quota,
             "requestsLast": odds_sync.get("requests_last") if odds_sync else None,
             "lastMarketMode": odds_sync.get("market_mode") if odds_sync else None,
             "lastEstimatedCredits": odds_sync.get("estimated_credits") if odds_sync else None,
@@ -346,6 +348,109 @@ def settings_status(has_odds_key: bool, bridge_status: dict[str, Any], hermes_st
             "status": "unknown",
             "detail": "Hermes status was not checked.",
         },
+    }
+
+
+BOARD_STALE_WARNING_MINUTES = 12 * 60
+
+
+def _board_staleness(age_minutes: int | None, past_games: int, upcoming_games: int) -> dict[str, Any]:
+    """Describe whether the loaded board still represents an actionable slate."""
+    if age_minutes is None:
+        return {
+            "level": "warning",
+            "status": "unknown",
+            "age_minutes": None,
+            "past_games": past_games,
+            "upcoming_games": upcoming_games,
+            "actionable": False,
+            "message": "Board age is unknown. Refresh before acting on any edge.",
+        }
+    if upcoming_games == 0 and past_games:
+        return {
+            "level": "danger",
+            "status": "slate_complete",
+            "age_minutes": age_minutes,
+            "past_games": past_games,
+            "upcoming_games": 0,
+            "actionable": False,
+            "message": (
+                f"Every game on this board has already started. The board is {age_minutes // 60}h old "
+                "and is history, not a live slate. Refresh before acting."
+            ),
+        }
+    if age_minutes >= BOARD_STALE_WARNING_MINUTES:
+        return {
+            "level": "warning",
+            "status": "stale",
+            "age_minutes": age_minutes,
+            "past_games": past_games,
+            "upcoming_games": upcoming_games,
+            "actionable": upcoming_games > 0,
+            "message": f"Board data is {age_minutes // 60}h old. Lines and availability have very likely moved.",
+        }
+    return {
+        "level": "info",
+        "status": "fresh",
+        "age_minutes": age_minutes,
+        "past_games": past_games,
+        "upcoming_games": upcoming_games,
+        "actionable": upcoming_games > 0,
+        "message": f"Board data is {age_minutes} minutes old.",
+    }
+
+
+def odds_quota_state() -> dict[str, Any]:
+    """Single source of truth for remaining Odds API credits.
+
+    Callers used to disagree: one read the latest *successful* run and another read
+    the latest run of any status, so a failed run that exhausted the quota was
+    invisible on some surfaces. The most recent run that actually reported a
+    remaining count is authoritative regardless of its status.
+    """
+    with connect() as conn:
+        row = row_to_dict(
+            conn.execute(
+                """
+                SELECT id, status, started_at, finished_at, requests_used, requests_remaining, message
+                FROM source_sync_runs
+                WHERE source = 'the_odds_api' AND requests_remaining IS NOT NULL
+                ORDER BY id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        )
+    if not row:
+        return {
+            "remaining": None,
+            "used": None,
+            "source_sync_run_id": None,
+            "source_sync_status": None,
+            "observed_at": None,
+            "exhausted": False,
+            "warnings": ["No Odds API sync run has reported a remaining credit count yet."],
+        }
+    remaining = int(row["requests_remaining"])
+    warnings: list[str] = []
+    if remaining <= 0:
+        warnings.append("The Odds API quota is exhausted. No paid refresh or T-60 capture can run.")
+    elif remaining < get_settings().odds_min_requests_remaining:
+        warnings.append(
+            f"Only {remaining} Odds API credits remain, below the configured floor of "
+            f"{get_settings().odds_min_requests_remaining}."
+        )
+    if str(row.get("status")) == "failed":
+        warnings.append(
+            f"The most recent credit reading came from failed sync run {row['id']}. Check the run message before refreshing."
+        )
+    return {
+        "remaining": remaining,
+        "used": row.get("requests_used"),
+        "source_sync_run_id": row.get("id"),
+        "source_sync_status": row.get("status"),
+        "observed_at": row.get("finished_at") or row.get("started_at"),
+        "exhausted": remaining <= 0,
+        "warnings": warnings,
     }
 
 
@@ -1114,6 +1219,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     matchup_map: dict[int, dict[str, Any]] = {}
     for game in board["games"]:
         start_time = game.get("commence_time")
+        start_parsed = _parse_datetime(start_time)
         game_date = game.get("game_date") or _local_date(start_time, tz)
         local_date = _local_date(start_time, tz) or game_date
         matchup_map[int(game["id"])] = {
@@ -1133,6 +1239,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
             "low_confidence_match_count": 0,
             "is_today": local_date == now_date.isoformat(),
             "is_tomorrow": local_date == tomorrow_date.isoformat(),
+            "is_past": bool(start_parsed and start_parsed <= datetime.now(timezone.utc)),
         }
 
     for market in markets:
@@ -1226,13 +1333,26 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
     sync_age_minutes = int(max(0, (datetime.now(timezone.utc) - sync_time).total_seconds()) // 60) if sync_time else None
     metadata = _metadata(sync)
     local_dates = [matchup.get("game_date") for matchup in matchup_map.values() if matchup.get("game_date")]
+    past_games = sum(1 for matchup in matchup_map.values() if matchup.get("is_past"))
+    upcoming_games = len(matchup_map) - past_games
     board_window = {
         "start_date": min(local_dates) if local_dates else None,
         "end_date": max(local_dates) if local_dates else None,
-        "today_games": sum(1 for matchup in matchup_map.values() if matchup.get("is_today")),
+        "today_games": sum(1 for matchup in matchup_map.values() if matchup.get("is_today") and not matchup.get("is_past")),
         "tomorrow_games": sum(1 for matchup in matchup_map.values() if matchup.get("is_tomorrow")),
-        "later_games": sum(1 for matchup in matchup_map.values() if not matchup.get("is_today") and not matchup.get("is_tomorrow")),
+        # "later" used to absorb every game that was not today or tomorrow, so a
+        # finished slate was reported as upcoming. Past games are now counted apart.
+        "later_games": sum(
+            1
+            for matchup in matchup_map.values()
+            if not matchup.get("is_past") and not matchup.get("is_today") and not matchup.get("is_tomorrow")
+        ),
+        "past_games": past_games,
+        "upcoming_games": upcoming_games,
     }
+    # Surfaced through board_staleness so the board can render it beside the heading;
+    # it is deliberately not duplicated into alerts.
+    board_staleness = _board_staleness(sync_age_minutes, past_games, upcoming_games)
     board_freshness = {
         "sync_run_id": sync.get("id"),
         "sync_run_ids": board.get("sync_run_ids") or ([sync.get("id")] if sync.get("id") else []),
@@ -1245,7 +1365,7 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "event_count": len(board["games"]) if len(board.get("sync_run_ids") or []) > 1 else sync.get("event_count") or len(board["games"]),
         "offer_count": len(props),
         "requests_last": sync.get("requests_last"),
-        "requests_remaining": sync.get("requests_remaining"),
+        "requests_remaining": odds_quota_state().get("remaining"),
         "player_markets": sorted({str(prop.get("prop_type")) for prop in props if prop.get("prop_type")}),
         "source": (board.get("board_source") or {}).get("source"),
         "source_label": (board.get("board_source") or {}).get("label"),
@@ -1253,12 +1373,14 @@ def dashboard_grouped(include_secondary: bool = False) -> dict[str, Any]:
         "provisional": bool((board.get("board_source") or {}).get("provisional")),
         "learning_eligible": bool((board.get("board_source") or {}).get("learning_eligible", True)),
         "expires_at": (board.get("board_source") or {}).get("expires_at"),
+        "staleness": board_staleness,
     }
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "latest_odds_sync_run_id": board["sync"].get("id") if board.get("sync") else None,
         "board_source": board.get("board_source"),
         "board_freshness": board_freshness,
+        "board_staleness": board_staleness,
         "board_window": board_window,
         "games": board["games"],
         "matchups": list(matchup_map.values()),

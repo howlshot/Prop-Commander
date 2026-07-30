@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from functools import lru_cache
 from statistics import mean
 from typing import Any
@@ -12,6 +13,7 @@ from .closing_lines import closing_lines_summary
 from .calibration import calibrate_recommendation, cluster_family, market_family
 from .grading import _find_player_log
 from .grading_audit import grading_coverage
+from .projections import no_vig_probabilities
 from .reconciliation_audit import reconciliation_audit
 
 PROB_BUCKETS = [("<50", None, 0.50), ("50-52", 0.50, 0.52), ("52-54", 0.52, 0.54), ("54-56", 0.54, 0.56), ("56-58", 0.56, 0.58), ("58-60", 0.58, 0.60), ("60+", 0.60, None)]
@@ -19,11 +21,71 @@ CONF_BUCKETS = [("<50", None, 50), ("50-59", 50, 60), ("60-69", 60, 70), ("70-79
 CONVICTION_BUCKETS = [("<45", None, 45), ("45-57", 45, 58), ("58-69", 58, 70), ("70-79", 70, 80), ("80+", 80, None)]
 CORROBORATION_BUCKETS = [("<40", None, 40), ("40-59", 40, 60), ("60-74", 60, 75), ("75+", 75, None)]
 
+# Every metric block declares which evidence category it was computed from so a
+# reader can never mistake one for another. See EVIDENCE_CATEGORY_NOTES.
+EVIDENCE_PROSPECTIVE_T60 = "prospective_t60"
+EVIDENCE_RETROSPECTIVE = "retrospective"
+EVIDENCE_LEGACY_UNFILTERED = "legacy_unfiltered"
+EVIDENCE_COUNTERFACTUAL = "counterfactual"
 
-def _legacy_graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+EVIDENCE_CATEGORY_NOTES: dict[str, str] = {
+    EVIDENCE_PROSPECTIVE_T60: (
+        "Frozen, immutable, learning-eligible prospective T-60 cluster-primary decisions. "
+        "This is the only category that can support model activation."
+    ),
+    EVIDENCE_RETROSPECTIVE: (
+        "Historical stored decisions paired after the fact. Directional only; it can never activate a model."
+    ),
+    EVIDENCE_LEGACY_UNFILTERED: (
+        "Legacy graded coverage. Duplicated across bookmakers and spanning older model versions. "
+        "Reported for coverage tracking only and is not model evidence."
+    ),
+    EVIDENCE_COUNTERFACTUAL: (
+        "Current rules replayed over historical rows. It shows what today's guardrails would have done "
+        "and is not evidence that they work."
+    ),
+}
+
+
+def evidence_block(category: str, **extra: Any) -> dict[str, Any]:
+    """Standard descriptor attached to every reported metric block."""
+    return {
+        "category": category,
+        "activation_eligible": category == EVIDENCE_PROSPECTIVE_T60,
+        "note": EVIDENCE_CATEGORY_NOTES.get(category, ""),
+        **extra,
+    }
+
+
+def _legacy_graded_rows(
+    filters: dict[str, Any] | None = None,
+    *,
+    strict_temporal: bool = False,
+) -> list[dict[str, Any]]:
+    """Legacy graded coverage.
+
+    Supplemental sources and excluded bookmakers are always removed: those rows are
+    not trusted board data and must never be counted as graded coverage. Bookmaker
+    duplication is deliberately kept, because this block measures coverage rather
+    than skill and the duplicate count is surfaced separately.
+
+    ``strict_temporal`` additionally drops snapshots ingested after tip and
+    projections with no feature cutoff. Those rows are fine to count as coverage but
+    would corrupt any claim about model skill, so the stricter filter is applied by
+    the callers that actually score the model.
+    """
     filters = filters or {}
-    clauses: list[str] = []
+    excluded_books = [book.lower() for book in get_settings().odds_excluded_bookmakers]
+    clauses: list[str] = ["pps.source = 'the_odds_api'"]
     params: list[Any] = []
+    if strict_temporal:
+        clauses.append(
+            "datetime(COALESCE(pps.ingested_at, pps.source_updated_at)) <= datetime(REPLACE(g.commence_time, 'Z', ''))"
+        )
+        clauses.append("pp.as_of_time IS NOT NULL")
+    if excluded_books:
+        clauses.append(f"LOWER(pps.bookmaker) NOT IN ({','.join('?' for _ in excluded_books)})")
+        params.extend(excluded_books)
     mapping = {
         "market_type": "pps.prop_type",
         "recommendation": "r.label",
@@ -74,6 +136,7 @@ def _legacy_graded_rows(filters: dict[str, Any] | None = None) -> list[dict[str,
                 FROM graded_results gr
                 JOIN outcomes o ON o.id = gr.outcome_id
                 JOIN player_prop_snapshots pps ON pps.id = o.prop_snapshot_id
+                LEFT JOIN games g ON g.id = pps.game_id
                 LEFT JOIN recommendations r ON r.id = gr.recommendation_id
                 LEFT JOIN prop_projections pp ON pp.id = r.projection_id
                 LEFT JOIN watchlist_items wi ON wi.prop_snapshot_id = pps.id
@@ -283,12 +346,18 @@ def calibration(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_market_type": _segment(rows, "prop_type", min_count=min_count),
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
         "evaluation_mode": "frozen_prospective_t60",
+        "evidence": evidence_block(EVIDENCE_PROSPECTIVE_T60, sample_count=len(rows)),
+        "legacy_coverage": {
+            "evidence": evidence_block(EVIDENCE_LEGACY_UNFILTERED),
+            "graded_count": len({row.get("graded_result_id") for row in historical_rows}),
+        },
         "historical_graded_count": len({row.get("graded_result_id") for row in historical_rows}),
         "excluded_historical_count": max(0, len({row.get("graded_result_id") for row in historical_rows}) - len(rows)),
         "game_date_count": len({row.get("game_date") for row in rows if row.get("game_date")}),
         "warnings": [
             "Only frozen prospective T-60 decisions are included.",
             "Treat calibration as directional until each bucket has a meaningful number of game dates.",
+            "Legacy coverage counts are not model evidence and are never mixed into these metrics.",
         ],
     }
 
@@ -305,10 +374,18 @@ def performance(filters: dict[str, Any] | None = None) -> dict[str, Any]:
         "by_model_version": _segment(rows, "model_version", min_count=min_count),
         "by_side": _segment(rows, "side", min_count=min_count),
         "evaluation_mode": "frozen_prospective_t60",
+        "evidence": evidence_block(EVIDENCE_PROSPECTIVE_T60, sample_count=len(rows)),
+        "legacy_coverage": {
+            "evidence": evidence_block(EVIDENCE_LEGACY_UNFILTERED),
+            "graded_count": len({row.get("graded_result_id") for row in historical_rows}),
+        },
         "historical_graded_count": len({row.get("graded_result_id") for row in historical_rows}),
         "excluded_historical_count": max(0, len({row.get("graded_result_id") for row in historical_rows}) - len(rows)),
         "game_date_count": len({row.get("game_date") for row in rows if row.get("game_date")}),
-        "warnings": ["Only frozen prospective T-60 decisions are included."],
+        "warnings": [
+            "Only frozen prospective T-60 decisions are included.",
+            "Legacy coverage counts are not model evidence and are never mixed into these metrics.",
+        ],
     }
 
 
@@ -559,9 +636,13 @@ def _diagnostic_probability_buckets(rows: list[dict[str, Any]]) -> list[dict[str
 
 
 def _shadow_comparison(model_version: str = "player_history_v3_1") -> dict[str, Any]:
+    excluded_books = [book.lower() for book in get_settings().odds_excluded_bookmakers]
+    book_clause = (
+        f" AND LOWER(pps.bookmaker) NOT IN ({','.join('?' for _ in excluded_books)})" if excluded_books else ""
+    )
     with connect() as conn:
         rows = rows_to_dicts(conn.execute(
-            """
+            f"""
             WITH latest_shadow AS (
               SELECT MAX(id) AS id, prop_snapshot_id
               FROM shadow_projection_snapshots
@@ -589,13 +670,21 @@ def _shadow_comparison(model_version: str = "player_history_v3_1") -> dict[str, 
             LEFT JOIN game_source_links gsl ON gsl.odds_game_id=pps.game_id AND gsl.deleted_at IS NULL
             LEFT JOIN games eg ON eg.id=gsl.espn_game_id
             WHERE datetime(COALESCE(pps.ingested_at,pps.source_updated_at)) <= datetime(g.commence_time)
+              AND pps.source='the_odds_api'{book_clause}
             )
             SELECT * FROM paired WHERE rn=1
             """,
-            (model_version,),
+            (model_version, *excluded_books),
         ).fetchall())
     if not rows:
-        return {"model_version": model_version, "count": 0, "game_date_count": 0, "warning": "No graded pregame shadow rows are available."}
+        return {
+            "model_version": model_version,
+            "count": 0,
+            "game_date_count": 0,
+            "evidence": evidence_block(EVIDENCE_RETROSPECTIVE, sample_count=0),
+            "activation_eligible": False,
+            "warning": "No graded pregame shadow rows are available.",
+        }
     shadow_errors: list[float] = []
     active_errors: list[float] = []
     shadow_brier: list[float] = []
@@ -668,8 +757,12 @@ def _shadow_comparison(model_version: str = "player_history_v3_1") -> dict[str, 
         "by_market_family": family_rows,
         "actionable_volume_ratio": round(shadow_actionable / active_actionable, 6) if active_actionable else None,
         "activation_gates": gates,
-        "activation_eligible": all(gates.values()),
-        "warning": "Shadow comparison is observational and requires date-blocked validation before activation.",
+        # Retrospective pairing can never authorise activation, however favourable the
+        # gates look. Activation evidence must come from prospective T-60 samples.
+        "activation_eligible": False,
+        "retrospective_gates_all_pass": all(gates.values()),
+        "evidence": evidence_block(EVIDENCE_RETROSPECTIVE, sample_count=len(rows)),
+        "warning": "Shadow comparison is retrospective and observational. It can never activate a model.",
     }
 
 
@@ -924,10 +1017,13 @@ def grouped_performance(filters: dict[str, Any] | None = None) -> dict[str, Any]
         row["cluster_primary_segment"] = "primary" if row.get("prop_snapshot_id") in primary_ids else "secondary"
     cluster_primary_rows = [row for row in calibrated_rows if row["cluster_primary_segment"] == "primary"]
     game_dates = sorted({str(row.get("game_date")) for row in calibrated_rows if row.get("game_date")})
+    primary_category = EVIDENCE_COUNTERFACTUAL if filters.get("counterfactual") else EVIDENCE_PROSPECTIVE_T60
     return {
         "summary": _metric(calibrated_rows, min_count=min_count),
         "cluster_primary_summary": _metric(cluster_primary_rows, min_count=min_count),
         "raw_duplicate_summary": _metric(raw_rows, min_count=min_count),
+        "evidence": evidence_block(primary_category, sample_count=len(calibrated_rows)),
+        "raw_duplicate_evidence": evidence_block(EVIDENCE_LEGACY_UNFILTERED, sample_count=len(raw_rows)),
         "grouped_count": len(rows),
         "raw_duplicate_count": len(raw_rows),
         "duplicate_reduction": len(raw_rows) - len(rows),
@@ -1163,6 +1259,114 @@ def conviction_analytics() -> dict[str, Any]:
     }
 
 
+PRODUCTION_MODEL_VERSION = "player_history_v3"
+
+
+def production_skill_check(filters: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Compare the production model's stored probabilities against two baselines.
+
+    Retrospective and directional, but it answers the one question a reader most
+    needs answered before acting on a PLAY: does the model's probability beat a
+    coin flip and the price it is betting into? Rows are deduplicated to one offer
+    per game/player/market so bookmaker duplication cannot flatter the result.
+    """
+    rows = [
+        row
+        for row in _legacy_graded_rows(filters, strict_temporal=True)
+        if row.get("model_version") == PRODUCTION_MODEL_VERSION
+        and row.get("result") in {"hit", "miss"}
+        and row.get("actual_value") is not None
+    ]
+    deduped: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
+    for row in rows:
+        key = (row.get("game_id"), row.get("player_id"), row.get("prop_type"))
+        current = deduped.get(key)
+        if current is None or int(row.get("prop_snapshot_id") or 0) < int(current.get("prop_snapshot_id") or 0):
+            deduped[key] = row
+
+    model_brier: list[float] = []
+    model_log_loss: list[float] = []
+    market_brier: list[float] = []
+    market_log_loss: list[float] = []
+    baseline_brier: list[float] = []
+    baseline_log_loss: list[float] = []
+    hits = 0
+    play_rows = 0
+    play_hits = 0
+    for row in deduped.values():
+        probability_more = row.get("probability_more") if row.get("probability_more") is not None else row.get("prob_over")
+        probability_less = row.get("probability_less") if row.get("probability_less") is not None else row.get("prob_under")
+        if probability_more is None or probability_less is None:
+            continue
+        side = "MORE" if float(probability_more) >= float(probability_less) else "LESS"
+        probability = float(probability_more if side == "MORE" else probability_less)
+        actual = float(row["actual_value"])
+        line = float(row["line_value"])
+        hit = 1 if ((actual > line) if side == "MORE" else (actual < line)) else 0
+        hits += hit
+        if str(row.get("label") or "").upper() == "PLAY":
+            play_rows += 1
+            play_hits += hit
+        market_more, market_less = no_vig_probabilities(row.get("over_price"), row.get("under_price"))
+        market_probability = market_more if side == "MORE" else market_less
+        for values, probability_value in (
+            ((model_brier, model_log_loss), probability),
+            ((market_brier, market_log_loss), market_probability),
+            ((baseline_brier, baseline_log_loss), 0.5),
+        ):
+            brier_values, log_loss_values = values
+            bounded = min(max(float(probability_value), 1e-6), 1 - 1e-6)
+            brier_values.append((bounded - hit) ** 2)
+            log_loss_values.append(-(hit * math.log(bounded) + (1 - hit) * math.log(1 - bounded)))
+
+    count = len(model_brier)
+    if not count:
+        return {
+            "evidence": evidence_block(EVIDENCE_RETROSPECTIVE, sample_count=0),
+            "count": 0,
+            "beats_coin_flip": None,
+            "beats_market": None,
+            "notice": None,
+            "warnings": ["No graded production rows are available for a skill check."],
+        }
+
+    model = {"brier": mean(model_brier), "log_loss": mean(model_log_loss)}
+    market = {"brier": mean(market_brier), "log_loss": mean(market_log_loss)}
+    baseline = {"brier": mean(baseline_brier), "log_loss": mean(baseline_log_loss)}
+    beats_coin_flip = model["brier"] < baseline["brier"]
+    beats_market = model["brier"] < market["brier"]
+    notice = None
+    if not beats_coin_flip:
+        notice = (
+            "On graded history the production model's probabilities score worse than predicting 50% "
+            f"(Brier {model['brier']:.4f} vs {baseline['brier']:.4f}). Treat PLAY as a research label, not a bet signal."
+        )
+    elif not beats_market:
+        notice = (
+            "On graded history the production model's probabilities score worse than the no-vig market price "
+            f"(Brier {model['brier']:.4f} vs {market['brier']:.4f}). Model-vs-market edge is not yet trustworthy."
+        )
+    return {
+        "evidence": evidence_block(EVIDENCE_RETROSPECTIVE, sample_count=count),
+        "model_version": PRODUCTION_MODEL_VERSION,
+        "count": count,
+        "game_date_count": len({str(row.get("graded_at"))[:10] for row in deduped.values() if row.get("graded_at")}),
+        "hit_rate": round(hits / count, 6),
+        "play_count": play_rows,
+        "play_hit_rate": round(play_hits / play_rows, 6) if play_rows else None,
+        "model": {key: round(value, 6) for key, value in model.items()},
+        "market_no_vig": {key: round(value, 6) for key, value in market.items()},
+        "coin_flip_baseline": {key: round(value, 6) for key, value in baseline.items()},
+        "beats_coin_flip": beats_coin_flip,
+        "beats_market": beats_market,
+        "notice": notice,
+        "warnings": [
+            "Retrospective and directional. It cannot activate or retire a model.",
+            "Rows are deduplicated to one offer per game/player/market so bookmaker duplication cannot inflate the result.",
+        ],
+    }
+
+
 def model_quality_status() -> dict[str, Any]:
     coverage = grading_coverage()
     closing = closing_lines_summary()
@@ -1179,13 +1383,16 @@ def model_quality_status() -> dict[str, Any]:
         next_action = "Grade final games and inspect skipped reasons."
     elif clv["summary"]["graded_with_closing"] == 0:
         next_action = "Create overlap by computing closing proxies before grading future final games."
+    skill = production_skill_check()
     return {
         "grading_coverage": coverage["summary"],
         "closing_lines": closing["summary"],
         "reconciliation": reconcile["summary"],
         "performance": perf["summary"],
+        "performance_evidence": perf.get("evidence"),
         "probability_coverage": probability["summary"],
         "clv_readiness": clv["summary"],
+        "production_skill": skill,
         "next_action": next_action,
     }
 
@@ -1226,8 +1433,11 @@ def probability_coverage(filters: dict[str, Any] | None = None) -> dict[str, Any
         "missing_reasons": [{"reason": key, "count": value} for key, value in sorted(reasons.items(), key=lambda item: item[1], reverse=True)],
         "examples": examples,
         "evaluation_mode": "all_historical_coverage_with_frozen_t60_eligibility",
+        "evidence": evidence_block(EVIDENCE_LEGACY_UNFILTERED, sample_count=total),
+        "calibration_eligible_evidence": evidence_block(EVIDENCE_PROSPECTIVE_T60, sample_count=len(eligible_rows)),
         "warnings": [
-            "Probability coverage includes all stored graded rows; only immutable prospective T-60 decisions are calibration-eligible."
+            "Probability coverage counts legacy graded rows; only immutable prospective T-60 decisions are calibration-eligible.",
+            "Legacy coverage excludes supplemental sources, excluded bookmakers, post-tip snapshots, and projections with no feature cutoff.",
         ],
     }
 

@@ -10,7 +10,7 @@ from .entity_matching import identity_review_queue, verify_safe_identity_reviews
 from .game_reconciliation import reconcile_games
 from .injuries import availability_review_queue, injuries_status, refresh_injuries
 from .odds_api import estimate_refresh, refresh_today
-from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, projection_audit
+from .queries import dashboard_grouped, latest_sync, model_readiness_coverage, odds_quota_state, projection_audit
 from .repair_summary import readiness_impact, readiness_snapshot
 from .team_repair import repair_current_board_teams
 from .watchlist import list_watchlist_items, watch_ready_edges
@@ -133,6 +133,7 @@ def daily_prep_status() -> dict[str, Any]:
     watchlist = list_watchlist_items()
     quality = model_quality_status()
     latest_odds = latest_sync("the_odds_api", "success") or latest_sync("the_odds_api")
+    quota = odds_quota_state()
     odds_estimates = {
         "core": estimate_refresh({"market_mode": "core"}),
         "core_props_only": estimate_refresh({"market_mode": "core_props_only"}),
@@ -153,6 +154,7 @@ def daily_prep_status() -> dict[str, Any]:
             "include_h2h_default": get_settings().odds_include_h2h_default,
             "last_market_mode": (latest_odds or {}).get("market_mode"),
             "last_estimated_credits": (latest_odds or {}).get("estimated_credits"),
+            "quota": quota,
             "estimates": odds_estimates,
         },
         "sync": coverage.get("sync") or {},
