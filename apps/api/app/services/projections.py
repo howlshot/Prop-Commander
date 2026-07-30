@@ -17,6 +17,10 @@ from .stat_math import FANTASY_SCORING_NOTE, is_noisy_stat, prop_type_to_stat_ke
 
 PLAYER_MODEL_VERSION = "player_history_v3"
 PLAYER_MODEL_V3_1_VERSION = "player_history_v3_1"
+# Shadow only. Moves the teammate-absence effect out of the mean and into minutes,
+# where it physically operates, and sizes it from box-score history instead of the
+# flat percentage v3 applies.
+PLAYER_MODEL_V3_6_VERSION = "player_history_v3_6"
 PLAYER_MODEL_V2_VERSION = "player_history_v2"
 PLAYER_MODEL_V1_VERSION = "player_history_v1"
 FALLBACK_MODEL_VERSION = "fallback_market_proxy_v0"
@@ -463,7 +467,10 @@ def _bounded_mean_adjustments(
             apply_adjustment("game_environment", -0.03, "Team implied total is low.")
 
     teammate = context.get("teammate_context") or {}
-    if teammate.get("out_teammates"):
+    if teammate.get("out_teammates") and model_version != PLAYER_MODEL_V3_6_VERSION:
+        # v3.6 carries teammate absence through projected minutes instead. Applying
+        # the mean bump as well would count the same effect twice, and it applies to
+        # every stat rather than only the volume-sensitive ones listed here.
         if stat_key in {"points", "assists", "pra", "pa", "pr", "ra", "fantasy_points"}:
             pct = 0.04 if stat_key in {"points", "assists"} else 0.03
             apply_adjustment("teammate_out", pct, "Confirmed impact teammate absence may increase available role volume.")
@@ -647,7 +654,7 @@ def _project_with_history(
         return None
 
     minutes = splits["minutes"]
-    history_v3 = model_version in {PLAYER_MODEL_VERSION, PLAYER_MODEL_V3_1_VERSION}
+    history_v3 = model_version in {PLAYER_MODEL_VERSION, PLAYER_MODEL_V3_1_VERSION, PLAYER_MODEL_V3_6_VERSION}
     minutes_projection = (
         _minutes_projection_v3(logs, minutes, context, deterministic_blowout=model_version != PLAYER_MODEL_V3_1_VERSION)
         if history_v3
@@ -661,6 +668,21 @@ def _project_with_history(
         "method": "legacy_single_projection",
     }
     projected_minutes = minutes_scenarios.get("expected_minutes")
+    absence_context: dict[str, Any] = {}
+    if model_version == PLAYER_MODEL_V3_6_VERSION and projected_minutes is not None and snapshot.get("game_id"):
+        from .minutes_absence import team_absence_context
+
+        absence_context = team_absence_context(player_id, int(snapshot["game_id"]), as_of=as_of)
+        delta = float(absence_context.get("minutes_delta") or 0.0)
+        if delta:
+            before = float(projected_minutes)
+            # Deliberately applied on top of minutes_ceiling. That ceiling is the
+            # player's observed rotation range, but with teammates out they can
+            # legitimately play more than they ever have; clamping to it would
+            # discard the whole effect exactly when it is largest.
+            projected_minutes = min(48.0, before + delta)
+            absence_context["minutes_before"] = round(before, 3)
+            absence_context["minutes_after"] = round(float(projected_minutes), 3)
     noisy = is_noisy_stat(stat_key)
     rate_projection = _project_rate_v2(splits, stat_key, noisy) if stat_splits else {}
     season_rate = rate_projection.get("season_per_minute")
@@ -826,6 +848,7 @@ def _project_with_history(
         },
         "minutes_projection": minutes_projection,
         "minutes_scenarios": minutes_scenarios,
+        "minutes_absence": absence_context or None,
         "rates": {
             "season_per_min": season_rate,
             "last_5_per_min": last5_rate,
@@ -1046,6 +1069,11 @@ def project_prop_v2(snapshot: dict, context: dict[str, Any] | None = None) -> Pr
 
 def project_prop_v3_1(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
     return _project_with_history(snapshot, context=context, model_version=PLAYER_MODEL_V3_1_VERSION)
+
+
+def project_prop_v3_6(snapshot: dict, context: dict[str, Any] | None = None) -> ProjectionResult | None:
+    """Shadow: teammate absence expressed through minutes rather than the mean."""
+    return _project_with_history(snapshot, context=context, model_version=PLAYER_MODEL_V3_6_VERSION)
 
 
 def distribution_stub(mean: float, line: float, prop_type: str) -> dict:

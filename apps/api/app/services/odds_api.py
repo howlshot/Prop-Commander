@@ -19,7 +19,7 @@ from .evaluation_integrity import record_evaluation_candidate, refresh_evaluatio
 from .game_reconciliation import reconcile_games
 from .market_baseline import compute_market_consensus_for_sync
 from .prop_context import prop_context
-from .projections import distribution_stub, project_prop, project_prop_v2, project_prop_v3_1
+from .projections import distribution_stub, project_prop, project_prop_v2, project_prop_v3_1, project_prop_v3_6
 from .projection_v3_2 import project_prop_v3_2, store_v3_2_shadow
 from .projection_v3_3 import project_prop_v3_3, store_v3_3_shadow
 from .projection_v3_4 import project_prop_v3_4, store_v3_4_shadow
@@ -587,6 +587,7 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         shadow_v3_3 = project_prop_v3_3(snapshot_dict, context=context)
         shadow_v3_4 = project_prop_v3_4(snapshot_dict, context=context)
         shadow_v3_5 = project_prop_v3_5(snapshot_dict, context=context, base_result=shadow_v3_4)
+        shadow_v3_6 = project_prop_v3_6(snapshot_dict, context=context)
         shadow_v4 = project_v4_shadow(snapshot_dict, context=context)
         shadow_v5 = project_v5_shadow(snapshot_dict, context=context)
         cur = conn.execute(
@@ -694,6 +695,26 @@ def _insert_projection(prop_snapshot_id: int) -> None:
                     shadow_v3_1.label,
                     shadow_v3_1.side,
                     json_dumps(shadow_v3_1.evidence),
+                ),
+            )
+        if shadow_v3_6 is not None:
+            conn.execute(
+                """
+                INSERT INTO shadow_projection_snapshots(
+                  prop_snapshot_id, model_version, projected_mean, probability_more,
+                  probability_less, confidence, label, side, evidence_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    prop_snapshot_id,
+                    shadow_v3_6.model_version,
+                    shadow_v3_6.projected_mean,
+                    shadow_v3_6.probability_more,
+                    shadow_v3_6.probability_less,
+                    shadow_v3_6.confidence,
+                    shadow_v3_6.label,
+                    shadow_v3_6.side,
+                    json_dumps(shadow_v3_6.evidence),
                 ),
             )
         store_v3_2_shadow(prop_snapshot_id, shadow_v3_2, conn=conn)

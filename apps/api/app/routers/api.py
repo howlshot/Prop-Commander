@@ -80,6 +80,7 @@ from ..services.model_v3_3_quality import game_environment_reliability, v3_3_val
 from ..services.model_v3_4_quality import game_shock_reliability, v3_4_validation
 from ..services.model_v3_5_quality import rebound_price_reliability, v3_5_validation
 from ..services.model_v5_quality import v3_v5_comparison, v5_validation
+from ..services.minutes_absence import minutes_absence_backtest
 from ..services.rate_backtest import rate_backtest
 from ..services.probability_calibration import (
     model_comparison,
@@ -1412,6 +1413,11 @@ async def get_model_quality_production_skill() -> dict[str, Any]:
 @router.get("/model-quality/rate-backtest")
 async def get_model_quality_rate_backtest(min_prior_games: int = 8) -> dict[str, Any]:
     return rate_backtest(min_prior_games=max(1, min_prior_games))
+
+
+@router.get("/model-quality/minutes-absence-backtest")
+async def get_model_quality_minutes_absence_backtest() -> dict[str, Any]:
+    return minutes_absence_backtest()
 
 
 @router.get("/model-quality/market-baseline")
