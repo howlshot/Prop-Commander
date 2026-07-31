@@ -26,6 +26,7 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,12 +41,17 @@ from app.services.evaluation_integrity import (  # noqa: E402
     capture_self_check,
     t60_capture_plan,
 )
+from app.services.espn import refresh_recent  # noqa: E402
 from app.services.injuries import refresh_injuries  # noqa: E402
 from app.services.operator import run_operator_step  # noqa: E402
 
 LOCAL = ZoneInfo(os.environ.get("PROP_COMMANDER_TZ", "America/Chicago"))
 WINDOW_OPENS_MINUTES = 90
 WINDOW_CLOSES_MINUTES = 30
+# A game is only scoreable if availability was refreshed this recently before it.
+RECENCY_HOURS = 48
+# Enough to cover a missed day or two without refetching the whole season.
+STATS_REFRESH_DAYS = 5
 
 
 def _local(value: str | None) -> str:
@@ -108,6 +114,12 @@ def cmd_free(_args: argparse.Namespace) -> int:
     print(f"  status {availability['status']}  parsed {availability.get('entries_parsed')}  matched {availability.get('matched')}")
     for warning in availability.get("warnings") or []:
         print(f"  ! {warning}")
+
+    _rule("Box scores (ESPN)")
+    # Without this the logs fall behind, grading stalls, and coverage has no games
+    # to score. It costs nothing, so it belongs in the free routine.
+    stats = asyncio.run(refresh_recent(days=STATS_REFRESH_DAYS))
+    print(f"  games seen {stats.get('games_seen')}  player logs upserted {stats.get('logs_upserted')}")
 
     _rule("Game context: spread and total (ESPN)")
     context = asyncio.run(refresh_espn_game_context(days_ahead=1))
@@ -177,50 +189,128 @@ def cmd_coverage(_args: argparse.Namespace) -> int:
     """Did the availability feed flag the players who actually sat out?
 
     This is the open question about whether ESPN carries game-day designations or
-    only long-term injuries. It compares what we knew before tip against who
-    actually appeared in the box score.
+    only long-term injuries.
+
+    Two things decide whether a number here is honest. Only games that tipped
+    after we already held a snapshot can be scored, otherwise every game before
+    the first capture counts as a miss. And "did we know" means known by the time
+    the capture window closed, not known by tip: comparing dates instead would
+    credit a snapshot taken after the final buzzer.
     """
+
+    def parse(value: Any) -> datetime | None:
+        if not value:
+            return None
+        text = str(value).strip().replace("Z", "+00:00")
+        if len(text) > 10 and text[10] == " ":
+            text = text[:10] + "T" + text[11:]
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
     with connect() as conn:
-        rows = [
+        regulars = [
             dict(row)
             for row in conn.execute(
                 """
-                WITH team_games AS (
-                  SELECT DISTINCT team_id, game_date FROM player_game_logs WHERE minutes > 0
-                ), regulars AS (
-                  SELECT player_id, team_id, COUNT(*) AS games, AVG(minutes) AS avg_minutes
-                  FROM player_game_logs WHERE minutes > 0 GROUP BY player_id, team_id
-                  HAVING games >= 5 AND avg_minutes >= 15
-                )
-                SELECT r.player_id, r.team_id, tg.game_date,
-                  (SELECT COUNT(*) FROM player_game_logs pgl
-                    WHERE pgl.player_id = r.player_id AND pgl.game_date = tg.game_date AND pgl.minutes > 0) AS played,
-                  (SELECT COUNT(*) FROM player_status_snapshots pss
-                    WHERE pss.player_id = r.player_id
-                      AND pss.status IN ('out','inactive','doubtful','questionable')
-                      AND date(pss.fetched_at) <= tg.game_date) AS flagged
-                FROM regulars r
-                JOIN team_games tg ON tg.team_id = r.team_id
-                WHERE tg.game_date >= (SELECT MIN(date(fetched_at)) FROM player_status_snapshots WHERE source='espn')
+                SELECT player_id, team_id, AVG(minutes) AS avg_minutes
+                FROM player_game_logs WHERE minutes > 0
+                GROUP BY player_id, team_id HAVING COUNT(*) >= 5 AND avg_minutes >= 15
                 """
             ).fetchall()
         ]
-    if not rows:
-        print("No overlap yet between stored availability and played games.")
-        print("Capture availability on a game day, then run this after the box scores land.")
+        team_games = [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT DISTINCT pgl.team_id, pgl.game_date, g.commence_time
+                FROM player_game_logs pgl JOIN games g ON g.id = pgl.game_id
+                WHERE pgl.minutes > 0 AND g.commence_time IS NOT NULL
+                """
+            ).fetchall()
+        ]
+        appeared = {
+            (int(row["player_id"]), str(row["game_date"]))
+            for row in conn.execute(
+                "SELECT player_id, game_date FROM player_game_logs WHERE minutes > 0"
+            ).fetchall()
+        }
+        flags: dict[int, list[datetime]] = {}
+        for row in conn.execute(
+            """
+            SELECT player_id, fetched_at FROM player_status_snapshots
+            WHERE status IN ('out','inactive','doubtful','questionable')
+            """
+        ).fetchall():
+            stamp = parse(row["fetched_at"])
+            if stamp:
+                flags.setdefault(int(row["player_id"]), []).append(stamp)
+        refresh_times = sorted(
+            stamp
+            for stamp in (
+                parse(row[0])
+                for row in conn.execute(
+                    "SELECT DISTINCT fetched_at FROM player_status_snapshots WHERE source='espn'"
+                ).fetchall()
+            )
+            if stamp is not None
+        )
+
+    if not flags or not refresh_times:
+        print("No availability snapshots exist yet, so there is nothing to score.")
+        print("Run 'free' on a game day, then run this once the next box scores land.")
         return 1
-    sat_out = [row for row in rows if not row["played"]]
-    flagged_sat_out = [row for row in sat_out if row["flagged"]]
-    _rule("Did we know before tip?")
-    print(f"  rotation player-games examined   {len(rows)}")
+
+    by_team: dict[int, list[dict[str, Any]]] = {}
+    for regular in regulars:
+        by_team.setdefault(int(regular["team_id"]), []).append(regular)
+
+    examined = 0
+    sat_out: list[tuple[int, str, bool]] = []
+    scored_games = 0
+    for game in team_games:
+        tip = parse(game.get("commence_time"))
+        if tip is None:
+            continue
+        capture_closed = tip - timedelta(minutes=WINDOW_CLOSES_MINUTES)
+        # Only score a game if we actually refreshed availability shortly before it.
+        # Without this, every game predating the first capture counts as a miss and
+        # the percentage measures nothing but when we started looking.
+        if not any(
+            capture_closed - timedelta(hours=RECENCY_HOURS) <= stamp <= capture_closed
+            for stamp in refresh_times
+        ):
+            continue
+        scored_games += 1
+        date = str(game["game_date"])
+        for regular in by_team.get(int(game["team_id"]), []):
+            player_id = int(regular["player_id"])
+            examined += 1
+            if (player_id, date) in appeared:
+                continue
+            known = any(stamp <= capture_closed for stamp in flags.get(player_id, []))
+            sat_out.append((player_id, date, known))
+
+    _rule("Did we know before the capture window closed?")
+    if not scored_games:
+        print("  No game has tipped yet with a fresh availability snapshot behind it.")
+        print(f"  A game counts once 'free' has run within {RECENCY_HOURS}h before its window closes.")
+        print("  Run 'free' today, then check back after tomorrow's box scores land.")
+        return 1
+    print(f"  team-games scored                {scored_games}")
+    print(f"  rotation player-games examined   {examined}")
     print(f"  players who did not appear       {len(sat_out)}")
-    if sat_out:
-        print(f"  of those, flagged beforehand     {len(flagged_sat_out)} ({100 * len(flagged_sat_out) / len(sat_out):.0f}%)")
-        print("\n  A low percentage means the feed carries long-term injuries but misses")
-        print("  game-day scratches, which is the gap worth knowing about.")
-    else:
-        print("  No rotation player has missed a game in the covered window yet.")
-    print("\n  This needs several game days of captured availability to mean anything.")
+    if not sat_out:
+        print("  No rotation player has missed one of those games yet.")
+        return 0
+    known = [row for row in sat_out if row[2]]
+    print(f"  known before capture closed      {len(known)} ({100 * len(known) / len(sat_out):.0f}%)")
+    print("\n  A low percentage means the feed carries long-term injuries but misses")
+    print("  game-day scratches, which is the gap worth knowing about.")
+    print("\n  Only games tipping after a snapshot are scored, so this needs several")
+    print("  game days of captures before the number means anything.")
     return 0
 
 

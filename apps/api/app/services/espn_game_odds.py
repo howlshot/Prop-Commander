@@ -100,15 +100,18 @@ def _resolve_target_game(home: str | None, away: str | None, date: str | None) -
                 SELECT id, home_team, away_team, source, commence_time, game_date
                 FROM games
                 WHERE COALESCE(game_date, substr(commence_time,1,10)) = ?
+                  AND source = 'the_odds_api'
                 """,
                 (date,),
             ).fetchall()
         ]
     home_key, away_key = normalize_name(home), normalize_name(away)
-    trusted = [row for row in rows if row.get("source") == "the_odds_api"]
-    for candidate in trusted + rows:
+    for candidate in rows:
         if normalize_name(candidate.get("home_team")) == home_key and normalize_name(candidate.get("away_team")) == away_key:
             return candidate
+    # Deliberately board games only. Context written against an ESPN-sourced game
+    # row is never read: projections key off the odds-feed game, so attaching it
+    # there would report a credit saving that was not actually made.
     return None
 
 
@@ -247,7 +250,7 @@ async def refresh_espn_game_context(*, days_ahead: int = 1) -> dict[str, Any]:
         status = "failed"
         warnings.append(
             f"ESPN returned {len(events)} games but none matched a stored board game. "
-            "Refresh the board first, or check team naming."
+            "Game context attaches to odds-feed games only, so refresh the board first."
         )
     else:
         status = "success"
