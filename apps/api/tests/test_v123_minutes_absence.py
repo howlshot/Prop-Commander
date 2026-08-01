@@ -286,3 +286,50 @@ def test_production_v3_is_unchanged_without_absences(temp_db: Path) -> None:
     shadow = project_prop_v3_6(snapshot, context=context)
     assert base.projected_minutes == shadow.projected_minutes
     assert base.projected_mean == shadow.projected_mean
+
+
+def test_a_long_term_absence_is_already_priced_into_the_baseline(temp_db: Path) -> None:
+    """A teammate out for weeks contributes nothing further.
+
+    Everyone's recent minutes already reflect playing without them, so counting
+    the absence again would add minutes the projection has already absorbed. This
+    is what made the naive version of the adjustment fail validation.
+    """
+    team_id, players = _roster(games=12)
+    long_gone = ensure_player("espn", "gone", "Long Gone", team_id=team_id)
+    # Played early, then vanished well before the baseline window.
+    for index in range(3):
+        _log(long_gone, f"2026-06-{index + 1:02d}", 30.0, team_id)
+    upsert_status_snapshot(
+        player_name="Long Gone", status="out", source="espn", player_id=long_gone, allow_create=False
+    )
+    context = team_absence_context(players[0], _game("2026-06-12"))
+    counted = sum(row.get("counted_minutes", 0.0) for row in context["absent"])
+    assert context["minutes_delta"] == pytest.approx(0.0, abs=0.2)
+    assert counted == pytest.approx(0.0, abs=0.5)
+
+
+def test_a_regular_starter_going_out_does_move_minutes(temp_db: Path) -> None:
+    """The contrast case: someone present throughout the baseline counts fully."""
+    team_id, players = _roster(games=12)
+    upsert_status_snapshot(
+        player_name="Player 1", status="out", source="espn", player_id=players[1], allow_create=False
+    )
+    context = team_absence_context(players[0], _game("2026-06-12"))
+    assert context["active"] is True
+    assert context["absent"][0]["presence_share"] == pytest.approx(1.0)
+    assert context["minutes_delta"] > 0
+
+
+def test_an_injured_starter_stays_in_the_tracked_rotation(temp_db: Path) -> None:
+    """Missing games through injury must not drop a starter out of the rotation:
+    that would hide exactly the absences that matter most."""
+    from app.services.minutes_absence import _team_roster_baselines
+
+    team_id, players = _roster(games=20)
+    injured = ensure_player("espn", "injured-starter", "Injured Starter", team_id=team_id)
+    # Heavy minutes, but only 6 games because they got hurt.
+    for index in range(6):
+        _log(injured, f"2026-06-{index + 1:02d}", 30.0, team_id)
+    baselines = _team_roster_baselines(team_id, None)
+    assert injured in baselines

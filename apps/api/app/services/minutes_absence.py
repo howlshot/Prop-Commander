@@ -34,11 +34,23 @@ from ..db import connect
 # Re-derive with the backtest rather than hand-tuning it.
 REDISTRIBUTION_LAMBDA = 0.35
 
-# A player is treated as part of the tracked rotation once they have enough games
-# and enough minutes for a baseline to mean anything.
+# A player is treated as part of the tracked rotation on the minutes they play when
+# available, not on how often they have been available.
+#
+# The gate used to require appearing in 60% of the team's games. That is circular
+# for this model: missing time through injury drops a starter below the threshold,
+# so the one player whose absence most moves everyone else's minutes becomes
+# invisible precisely when they are out. A 29-minute-a-night starter who has
+# missed a month is still a rotation player.
 MIN_BASELINE_GAMES = 3
 ROTATION_MIN_AVERAGE_MINUTES = 15.0
-ROTATION_APPEARANCE_SHARE = 0.6
+ROTATION_MIN_GAMES = 5
+
+# How many recent team games define "the baseline". An absence only moves minutes
+# to the extent the missing player was actually part of that baseline: a starter
+# who has been out for a month is already absent from everyone's recent numbers,
+# so counting them again would add minutes the projection has already absorbed.
+BASELINE_TEAM_GAMES = 10
 
 # Absence cannot plausibly add more than this to one player's night; without a cap
 # a thin rotation with several players out produces impossible minutes.
@@ -93,14 +105,48 @@ def _team_roster_baselines(team_id: int, as_of: str | None) -> dict[int, float]:
         ).fetchall()
     if not rows:
         return {}
-    most_games = max(int(row["games"]) for row in rows)
     return {
         int(row["player_id"]): float(row["avg_minutes"])
         for row in rows
-        if int(row["games"]) >= MIN_BASELINE_GAMES
+        if int(row["games"]) >= ROTATION_MIN_GAMES
         and float(row["avg_minutes"]) >= ROTATION_MIN_AVERAGE_MINUTES
-        and int(row["games"]) >= ROTATION_APPEARANCE_SHARE * most_games
     }
+
+
+def _presence_share(player_id: int, team_id: int, as_of: str | None) -> float:
+    """Fraction of the team's recent games this player actually appeared in.
+
+    Scales how much of an absence is *news*. Someone who played in all ten
+    baseline games counts fully when they sit; someone who played in none of them
+    is already reflected in every teammate's baseline and counts for nothing.
+    """
+    clause = "AND game_date < ?" if as_of else ""
+    params: list[Any] = [team_id]
+    if as_of:
+        params.append(str(as_of)[:10])
+    with connect() as conn:
+        dates = [
+            str(row["game_date"])
+            for row in conn.execute(
+                f"""
+                SELECT DISTINCT game_date FROM player_game_logs
+                WHERE team_id=? AND minutes > 0 {clause}
+                ORDER BY game_date DESC LIMIT {BASELINE_TEAM_GAMES}
+                """,
+                params,
+            ).fetchall()
+        ]
+        if not dates:
+            return 0.0
+        placeholders = ",".join("?" for _ in dates)
+        played = conn.execute(
+            f"""
+            SELECT COUNT(DISTINCT game_date) FROM player_game_logs
+            WHERE player_id=? AND minutes > 0 AND game_date IN ({placeholders})
+            """,
+            (player_id, *dates),
+        ).fetchone()[0]
+    return float(played) / len(dates)
 
 
 def _player_team(player_id: int, as_of: str | None) -> int | None:
@@ -146,8 +192,15 @@ def team_absence_context(
     is invisible here.
     """
     from .injuries import latest_availability
+    from .player_splits import _player_id_with_logs
 
-    team_id = _player_team(player_id, as_of)
+    # Prop feeds and box scores land on different player rows, and the row a prop
+    # points at frequently has no game logs at all. Every other part of the
+    # projection resolves through this helper first; without it this function
+    # silently finds no team and reports no absences, which looks identical to a
+    # healthy roster.
+    stats_player_id = _player_id_with_logs(player_id)
+    team_id = _player_team(stats_player_id, as_of)
     if team_id is None:
         return {
             "active": False,
@@ -158,21 +211,26 @@ def team_absence_context(
             "minutes_delta": 0.0,
         }
     baselines = _team_roster_baselines(team_id, as_of)
-    player_baseline = baselines.get(player_id) or player_baseline_minutes(player_id, as_of) or 0.0
+    player_baseline = (
+        baselines.get(stats_player_id) or player_baseline_minutes(stats_player_id, as_of) or 0.0
+    )
     absent: list[dict[str, Any]] = []
     available_total = 0.0
     absent_total = 0.0
     for other_id, baseline in baselines.items():
-        if other_id == player_id:
+        if other_id == stats_player_id:
             available_total += baseline
             continue
         availability = latest_availability(other_id, game_id, as_of=as_of)
         if str(availability.get("player_status") or "") in UNAVAILABLE and not availability.get("policy_default"):
-            absent_total += baseline
+            share = _presence_share(other_id, team_id, as_of)
+            absent_total += baseline * share
             absent.append(
                 {
                     "player_id": other_id,
                     "baseline_minutes": round(baseline, 3),
+                    "presence_share": round(share, 3),
+                    "counted_minutes": round(baseline * share, 3),
                     "status": availability.get("player_status"),
                     "source": availability.get("source"),
                 }
@@ -187,6 +245,7 @@ def team_absence_context(
     return {
         "active": bool(absent) and delta > 0,
         "team_id": team_id,
+        "stats_player_id": stats_player_id,
         "player_baseline_minutes": round(player_baseline, 3),
         "absent": absent,
         "absent_count": len(absent),
@@ -247,7 +306,7 @@ def _observations() -> list[dict[str, Any]]:
     rotation = {
         player_id
         for (team_id, player_id), seen in appearances.items()
-        if seen >= ROTATION_APPEARANCE_SHARE * len(team_dates[team_id])
+        if seen >= ROTATION_MIN_GAMES
         and counts[player_id]
         and totals[player_id] / counts[player_id] >= ROTATION_MIN_AVERAGE_MINUTES
     }
@@ -273,7 +332,16 @@ def _observations() -> list[dict[str, Any]]:
                     baselines[player_id] = baseline
             if len(baselines) < 6:
                 continue
-            absent_total = sum(value for key, value in baselines.items() if key not in present)
+            # Weight each absence by how much of the recent baseline that player was
+            # actually part of. A teammate who has been out for weeks is already
+            # absorbed into everyone's baseline and must not be counted again.
+            window = dates[max(0, index - BASELINE_TEAM_GAMES) : index]
+            absent_total = 0.0
+            for key, value in baselines.items():
+                if key in present:
+                    continue
+                seen = sum(1 for prior in window if (key, prior) in minutes)
+                absent_total += value * (seen / len(window) if window else 0.0)
             available_total = sum(value for key, value in baselines.items() if key in present)
             absent_count = sum(1 for key in baselines if key not in present)
             if available_total <= 0:
