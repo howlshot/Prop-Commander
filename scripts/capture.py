@@ -34,8 +34,16 @@ sys.path.insert(0, str(ROOT / "apps" / "api"))
 os.environ.setdefault("PROP_COMMANDER_DB", str(ROOT / "data" / "app.db"))
 
 from app.db import connect, init_db  # noqa: E402
-from app.services.credit_budget import credit_budget_status  # noqa: E402
+from app.services.credit_budget import (  # noqa: E402
+    auto_capture_allowance,
+    capture_cost_per_game,
+    credit_budget_status,
+)
 from app.services.espn_game_odds import refresh_espn_game_context  # noqa: E402
+from app.services.evaluation_integrity import (  # noqa: E402
+    PREGAME_MAX_MINUTES_TO_TIP,
+    PREGAME_MIN_MINUTES_TO_TIP,
+)
 from app.services.evaluation_integrity import (  # noqa: E402
     capture_readiness_status,
     capture_self_check,
@@ -43,7 +51,7 @@ from app.services.evaluation_integrity import (  # noqa: E402
 )
 from app.services.espn import refresh_recent  # noqa: E402
 from app.services.injuries import refresh_injuries  # noqa: E402
-from app.services.odds_api import refresh_quota_snapshot  # noqa: E402
+from app.services.odds_api import refresh_quota_snapshot, refresh_today  # noqa: E402
 from app.services.operator import run_operator_step  # noqa: E402
 
 LOCAL = ZoneInfo(os.environ.get("PROP_COMMANDER_TZ", "America/Chicago"))
@@ -321,6 +329,121 @@ def cmd_coverage(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_auto(args: argparse.Namespace) -> int:
+    """Unattended capture of whatever is inside the pregame band right now.
+
+    Designed to be run on a short interval. Each game is captured once - the
+    capture plan marks it captured afterwards - and every hard limit refuses by
+    name, so a run that spends nothing says why rather than looking like an idle
+    tick.
+
+    Free work runs first regardless of whether anything is capturable: the
+    availability history is the input the coverage question needs, and it costs
+    nothing to keep current.
+    """
+    import httpx
+
+    asyncio.run(refresh_quota_snapshot())
+    if not args.skip_free:
+        try:
+            cmd_free(args)
+        except Exception as exc:  # a broken free step must not block the paid one
+            print(f"  ! free step failed: {exc}")
+
+    key = os.environ.get("ODDS_API_KEY", "")
+    if not key:
+        print("\nNo ODDS_API_KEY configured; nothing to capture.")
+        return 1
+    response = httpx.get(
+        "https://api.the-odds-api.com/v4/sports/basketball_wnba/events",
+        params={"apiKey": key, "dateFormat": "iso"},
+        timeout=25,
+    )
+    if response.status_code != 200:
+        print(f"\nEvents lookup failed: HTTP {response.status_code}")
+        return 1
+    now = datetime.now(timezone.utc)
+    in_band = []
+    for event in response.json():
+        tip = datetime.fromisoformat(str(event["commence_time"]).replace("Z", "+00:00"))
+        minutes = (tip - now).total_seconds() / 60
+        if PREGAME_MIN_MINUTES_TO_TIP <= minutes <= PREGAME_MAX_MINUTES_TO_TIP:
+            in_band.append((event, minutes))
+
+    _rule("Pregame band")
+    print(f"  band            T-{PREGAME_MAX_MINUTES_TO_TIP} to T-{PREGAME_MIN_MINUTES_TO_TIP}")
+    print(f"  games in band   {len(in_band)}")
+    for event, minutes in in_band:
+        print(f"    {event['away_team']} @ {event['home_team']}  T-{minutes:.0f}m")
+    if not in_band:
+        print("  Nothing to capture on this tick.")
+        return 0
+
+    already = {
+        str(row["source_event_id"])
+        for row in _captured_event_ids()
+    }
+    pending = [(event, minutes) for event, minutes in in_band if str(event["id"]) not in already]
+    if not pending:
+        print("  Every game in the band has already been captured.")
+        return 0
+
+    cost = capture_cost_per_game() * len(pending)
+    allowance = auto_capture_allowance(estimated_credits=cost)
+    _rule("Budget")
+    print(f"  would spend     {cost} credits on {len(pending)} game(s)")
+    print(f"  remaining       {allowance['remaining']}   used this month {allowance['used_this_month']}")
+    print(f"  spent today     {allowance['spent_today']}   dates collected {allowance['game_dates_collected']}")
+    if not allowance["allowed"]:
+        print("  REFUSED:")
+        for reason in allowance["blocked_by"]:
+            print(f"    - {reason}")
+        return 0
+
+    _rule("Capturing")
+    result = asyncio.run(
+        refresh_today(
+            {
+                "market_mode": "core_props_only",
+                "include_h2h": False,
+                "dry_run": False,
+                "confirm_spend_quota": True,
+                "target_event_ids": [str(event["id"]) for event, _ in pending],
+            }
+        )
+    )
+    print(f"  status {result.get('status')}  props {result.get('props_inserted')}  sync {result.get('sync_run_id')}")
+    for warning in (result.get("warnings") or [])[:5]:
+        print(f"  ! {warning}")
+    if result.get("sync_run_id"):
+        check = capture_self_check(int(result["sync_run_id"]))
+        print(f"  self-check: {check['status']}")
+        for item in check["checks"]:
+            if not item["passed"]:
+                print(f"    FAIL {item['check']} - {item['detail']}")
+        print(f"  learning-eligible rows: {(check.get('counts') or {}).get('learning_eligible', 0)}")
+    asyncio.run(refresh_quota_snapshot())
+    print(f"  credits remaining: {credit_budget_status()['remaining']}")
+    return 0
+
+
+def _captured_event_ids() -> list[dict[str, Any]]:
+    """Games that already have a qualifying prospective sample."""
+    with connect() as conn:
+        return [
+            dict(row)
+            for row in conn.execute(
+                """
+                SELECT DISTINCT g.source_event_id
+                FROM model_evaluation_samples mes
+                JOIN games g ON g.id = mes.game_id
+                WHERE mes.sample_mode='prospective' AND mes.t60_qualified=1
+                  AND g.source_event_id IS NOT NULL
+                """
+            ).fetchall()
+        ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     subparsers = parser.add_subparsers(dest="command")
@@ -329,6 +452,8 @@ def main() -> int:
     capture = subparsers.add_parser("capture", help="T-60 capture (dry run unless --confirm)")
     capture.add_argument("--confirm", action="store_true", help="actually spend credits")
     subparsers.add_parser("coverage", help="did we flag the players who sat out?")
+    auto = subparsers.add_parser("auto", help="unattended: capture whatever is in the band, under hard caps")
+    auto.add_argument("--skip-free", action="store_true", help="skip the free refresh step")
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
@@ -339,6 +464,7 @@ def main() -> int:
         "free": cmd_free,
         "capture": cmd_capture,
         "coverage": cmd_coverage,
+        "auto": cmd_auto,
     }[args.command](args)
 
 

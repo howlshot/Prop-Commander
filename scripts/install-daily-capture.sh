@@ -19,6 +19,12 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LABEL="com.propcommander.daily-capture"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG="$REPO/logs/daily-capture.log"
+# Second agent: the capped paid capture. Separate so the free routine keeps
+# running untouched if the paid one is ever removed.
+AUTO_LABEL="com.propcommander.auto-capture"
+AUTO_PLIST="$HOME/Library/LaunchAgents/$AUTO_LABEL.plist"
+AUTO_LOG="$REPO/logs/auto-capture.log"
+AUTO_INTERVAL=1800
 HOUR=10
 MINUTE=0
 
@@ -26,11 +32,24 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --remove)
       launchctl unload "$PLIST" 2>/dev/null || true
-      rm -f "$PLIST"
-      echo "Removed $LABEL."
+      launchctl unload "$AUTO_PLIST" 2>/dev/null || true
+      rm -f "$PLIST" "$AUTO_PLIST"
+      echo "Removed $LABEL and $AUTO_LABEL."
+      exit 0
+      ;;
+    --remove-auto)
+      launchctl unload "$AUTO_PLIST" 2>/dev/null || true
+      rm -f "$AUTO_PLIST"
+      echo "Removed $AUTO_LABEL. The free daily run is untouched."
       exit 0
       ;;
     --status)
+      if launchctl list | grep -q "$AUTO_LABEL"; then
+        echo "auto capture: loaded (every $((AUTO_INTERVAL/60)) min, capped)"
+      else
+        echo "auto capture: not loaded"
+      fi
+      [[ -f "$AUTO_LOG" ]] && { echo "--- last auto run ---"; tail -n 14 "$AUTO_LOG"; echo; }
       if launchctl list | grep -q "$LABEL"; then
         echo "loaded:   yes"
         launchctl list "$LABEL" 2>/dev/null | grep -E '"(LastExitStatus|PID)"' || true
@@ -104,5 +123,47 @@ printf '  runs      daily at %02d:%02d\n' "$HOUR" "$MINUTE"
 printf '  command   .venv/bin/python scripts/capture.py free\n'
 printf '  log       %s\n' "$LOG"
 printf '  spends    nothing - paid capture stays manual\n\n'
-printf 'Check it:  ./scripts/install-daily-capture.sh --status\n'
-printf 'Remove it: ./scripts/install-daily-capture.sh --remove\n'
+cat > "$AUTO_PLIST" <<AUTO_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$AUTO_LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$REPO/.venv/bin/python</string>
+        <string>$REPO/scripts/capture.py</string>
+        <string>auto</string>
+        <string>--skip-free</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>$REPO</string>
+    <!-- Games sit in the capture band for 3.5 hours, so a half-hourly tick has
+         several chances at each one. The first capture marks it done and the rest
+         skip, so a short interval costs nothing extra. -->
+    <key>StartInterval</key>
+    <integer>$AUTO_INTERVAL</integer>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>$AUTO_LOG</string>
+    <key>StandardErrorPath</key>
+    <string>$AUTO_LOG</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>
+AUTO_EOF
+
+launchctl unload "$AUTO_PLIST" 2>/dev/null || true
+launchctl load "$AUTO_PLIST"
+
+printf '\nInstalled %s\n' "$AUTO_LABEL"
+printf '  runs      every %d minutes\n' "$((AUTO_INTERVAL/60))"
+printf '  command   .venv/bin/python scripts/capture.py auto --skip-free\n'
+printf '  log       %s\n' "$AUTO_LOG"
+printf '  caps      400/month, 40/day, 100 reserve, stops at 20 game dates\n\n'
+printf 'Check it:      ./scripts/install-daily-capture.sh --status\n'
+printf 'Remove both:   ./scripts/install-daily-capture.sh --remove\n'
+printf 'Remove paid:   ./scripts/install-daily-capture.sh --remove-auto\n'

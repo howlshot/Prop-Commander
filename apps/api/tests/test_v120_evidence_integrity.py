@@ -16,7 +16,8 @@ import pytest
 from app.db import connect, init_db
 from app.services.evaluation_integrity import (
     MISSING_EDGE_SENTINEL,
-    T60_WINDOW_SECONDS,
+    PREGAME_MAX_MINUTES_TO_TIP,
+    PREGAME_MIN_MINUTES_TO_TIP,
     _cluster_score,
     capture_readiness_status,
     capture_self_check,
@@ -120,14 +121,18 @@ def test_ungraded_cluster_primary_still_tracks_the_best_candidate(temp_db: Path)
 # --------------------------------------------------------------------------- #
 
 
-def test_t60_window_is_thirty_minutes_either_side() -> None:
-    assert T60_WINDOW_SECONDS == 30 * 60
+def test_pregame_band_runs_from_four_hours_out_to_thirty_minutes() -> None:
+    """The band was widened from T-60 +/- 30 once availability was measured: injury
+    news arrives a day or more early, so a capture four hours out carries the same
+    information while a narrow band collects nothing."""
+    assert PREGAME_MIN_MINUTES_TO_TIP == 30
+    assert PREGAME_MAX_MINUTES_TO_TIP == 240
     start = "2026-07-25T20:00:00Z"
-    # T-60 exactly, and both edges of the tolerance band, qualify.
-    for decision in ("2026-07-25T19:00:00Z", "2026-07-25T18:30:00Z", "2026-07-25T19:30:00Z"):
+    # Both edges of the band and the middle all qualify.
+    for decision in ("2026-07-25T16:00:00Z", "2026-07-25T19:00:00Z", "2026-07-25T19:30:00Z"):
         assert classify_evaluation_snapshot(decision, start)["t60_qualified"] is True
-    # Three hours out and twenty minutes out are pregame but not T-60.
-    for decision in ("2026-07-25T17:00:00Z", "2026-07-25T19:40:00Z"):
+    # Too early on one side, too close to tip on the other.
+    for decision in ("2026-07-25T15:30:00Z", "2026-07-25T19:40:00Z"):
         classified = classify_evaluation_snapshot(decision, start)
         assert classified["pregame_eligible"] is True
         assert classified["t60_qualified"] is False
@@ -137,17 +142,24 @@ def test_t60_window_is_thirty_minutes_either_side() -> None:
     assert post["pregame_eligible"] is False
 
 
+def test_distance_to_tip_is_recorded_so_the_band_can_be_tested_later() -> None:
+    """Widening only stays defensible if near-tip captures can be compared against
+    early ones, which needs the distance on every sample."""
+    classified = classify_evaluation_snapshot("2026-07-25T17:00:00Z", "2026-07-25T20:00:00Z")
+    assert classified["minutes_to_tip"] == pytest.approx(180.0)
+
+
 def test_integrity_status_reports_a_distance_histogram(temp_db: Path) -> None:
     game_id, player_id, sync_run_id = _game_and_sync()
     _sample_row(game_id, player_id, sync_run_id, "player_points", edge=0.05)
     status = evaluation_integrity_status()
-    assert status["window_tolerance_minutes"] == 30
-    assert "T-90" in status["window_description"]
+    assert status["capture_band_minutes"]["max_minutes_to_tip"] == 240
+    assert "T-240" in status["window_description"]
     histogram = status["distance_histogram"]
     assert sum(bucket["count"] for bucket in histogram) >= 1
-    # Every qualified row must land in a bucket at or inside the tolerance.
+    # Nothing outside the band may be counted as qualified.
     for bucket in histogram:
-        if bucket["min_minutes"] >= 30:
+        if bucket["min_minutes"] >= 240:
             assert bucket["qualified_count"] == 0
 
 

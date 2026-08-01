@@ -36,10 +36,92 @@ TYPICAL_GAMES_PER_SLATE = 4
 EVIDENCE_SYNC_TYPES = {"game"}
 
 
+# Caps on unattended spending. The allowance is not the constraint - the last one
+# went on untargeted whole-slate refreshes - but an automated spender needs a
+# worst case that can be stated in advance rather than discovered afterwards.
+AUTO_MONTHLY_CEILING = 400
+AUTO_DAILY_CEILING = 40
+AUTO_RESERVE = 100
+# Once the activation sample is collected there is nothing left to buy.
+AUTO_STOP_AT_GAME_DATES = TARGET_T60_GAME_DATES
+
+
 def monthly_allowance() -> int:
     """Credits available per month. Defaults to the free tier."""
     configured = get_settings().odds_daily_credit_budget
     return int(configured) if configured else 500
+
+
+def _credits_spent_today() -> int:
+    from ..db import connect
+
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT COALESCE(SUM(COALESCE(actual_credits, requests_last, 0)), 0)
+            FROM source_sync_runs
+            WHERE source='the_odds_api' AND date(COALESCE(finished_at, started_at)) = date('now')
+            """
+        ).fetchone()
+    return int(row[0] or 0)
+
+
+def auto_capture_allowance(*, estimated_credits: int) -> dict[str, Any]:
+    """Decide whether an unattended capture may spend.
+
+    Every limit is a hard stop, and each one names itself in the refusal so a
+    silent no-op cannot be mistaken for "nothing was on".
+    """
+    from .evaluation_integrity import capture_readiness_status
+    from .queries import odds_quota_state
+
+    quota = odds_quota_state()
+    readiness = capture_readiness_status()
+    remaining = quota.get("remaining")
+    used_this_month = quota.get("used")
+    spent_today = _credits_spent_today()
+    dates_collected = int(readiness.get("learning_eligible_game_dates") or 0)
+
+    blocks: list[str] = []
+    if remaining is None:
+        blocks.append("Credit balance is unknown; refusing to spend blind.")
+    else:
+        if estimated_credits > remaining:
+            blocks.append(f"Needs {estimated_credits} credits, only {remaining} remain.")
+        if remaining - estimated_credits < AUTO_RESERVE:
+            blocks.append(
+                f"Would leave under the {AUTO_RESERVE}-credit manual reserve "
+                f"({remaining} remaining before this spend)."
+            )
+    if used_this_month is not None and used_this_month + estimated_credits > AUTO_MONTHLY_CEILING:
+        blocks.append(
+            f"Monthly automated ceiling of {AUTO_MONTHLY_CEILING} would be exceeded "
+            f"({used_this_month} used so far this month)."
+        )
+    if spent_today + estimated_credits > AUTO_DAILY_CEILING:
+        blocks.append(
+            f"Daily ceiling of {AUTO_DAILY_CEILING} would be exceeded ({spent_today} spent today)."
+        )
+    if dates_collected >= AUTO_STOP_AT_GAME_DATES:
+        blocks.append(
+            f"{dates_collected} independent game dates already collected; the activation "
+            "sample is complete and there is nothing further to buy."
+        )
+    return {
+        "allowed": not blocks,
+        "blocked_by": blocks,
+        "estimated_credits": estimated_credits,
+        "remaining": remaining,
+        "used_this_month": used_this_month,
+        "spent_today": spent_today,
+        "game_dates_collected": dates_collected,
+        "limits": {
+            "monthly_ceiling": AUTO_MONTHLY_CEILING,
+            "daily_ceiling": AUTO_DAILY_CEILING,
+            "reserve": AUTO_RESERVE,
+            "stop_at_game_dates": AUTO_STOP_AT_GAME_DATES,
+        },
+    }
 
 
 def capture_cost_per_game(*, include_game_context: bool = False) -> int:

@@ -331,3 +331,83 @@ def test_paid_game_context_points_at_the_free_alternative(temp_db: Path, monkeyp
     )
     assert assessment["allowed"] is True
     assert any("ESPN publishes spread and total for free" in warning for warning in assessment["warnings"])
+
+
+# --------------------------------------------------------------------------- #
+# Automated capture caps
+# --------------------------------------------------------------------------- #
+
+
+def _auto_env(monkeypatch: pytest.MonkeyPatch, *, remaining: int, used: int, today: int, dates: int) -> None:
+    import app.services.credit_budget as budget_module
+    from app.services import queries
+
+    state = {"remaining": remaining, "used": used, "warnings": [], "exhausted": remaining <= 0}
+    monkeypatch.setattr(queries, "odds_quota_state", lambda: state)
+    monkeypatch.setattr(budget_module, "_credits_spent_today", lambda: today)
+    monkeypatch.setattr(
+        "app.services.evaluation_integrity.capture_readiness_status",
+        lambda: {"learning_eligible_game_dates": dates},
+    )
+
+
+def test_automated_capture_is_allowed_when_every_limit_has_room(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.credit_budget import auto_capture_allowance
+
+    _auto_env(monkeypatch, remaining=400, used=20, today=0, dates=0)
+    assert auto_capture_allowance(estimated_credits=4)["allowed"] is True
+
+
+def test_automated_capture_protects_the_manual_reserve(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unattended spending must never consume the credits kept back for manual use."""
+    from app.services.credit_budget import AUTO_RESERVE, auto_capture_allowance
+
+    _auto_env(monkeypatch, remaining=AUTO_RESERVE + 2, used=20, today=0, dates=0)
+    result = auto_capture_allowance(estimated_credits=4)
+    assert result["allowed"] is False
+    assert any("reserve" in reason for reason in result["blocked_by"])
+
+
+def test_automated_capture_respects_the_monthly_ceiling(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.credit_budget import AUTO_MONTHLY_CEILING, auto_capture_allowance
+
+    _auto_env(monkeypatch, remaining=400, used=AUTO_MONTHLY_CEILING - 2, today=0, dates=0)
+    result = auto_capture_allowance(estimated_credits=4)
+    assert result["allowed"] is False
+    assert any("Monthly" in reason for reason in result["blocked_by"])
+
+
+def test_automated_capture_respects_the_daily_ceiling(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.services.credit_budget import AUTO_DAILY_CEILING, auto_capture_allowance
+
+    _auto_env(monkeypatch, remaining=400, used=20, today=AUTO_DAILY_CEILING, dates=0)
+    result = auto_capture_allowance(estimated_credits=4)
+    assert result["allowed"] is False
+    assert any("Daily" in reason for reason in result["blocked_by"])
+
+
+def test_automated_capture_stops_once_the_sample_is_complete(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """There is nothing left to buy once the activation sample exists."""
+    from app.services.credit_budget import AUTO_STOP_AT_GAME_DATES, auto_capture_allowance
+
+    _auto_env(monkeypatch, remaining=400, used=20, today=0, dates=AUTO_STOP_AT_GAME_DATES)
+    result = auto_capture_allowance(estimated_credits=4)
+    assert result["allowed"] is False
+    assert any("already collected" in reason for reason in result["blocked_by"])
+
+
+def test_automated_capture_refuses_when_the_balance_is_unknown(temp_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Spending blind is how the last allowance disappeared."""
+    from app.services import queries
+    import app.services.credit_budget as budget_module
+    from app.services.credit_budget import auto_capture_allowance
+
+    monkeypatch.setattr(queries, "odds_quota_state", lambda: {"remaining": None, "used": None, "warnings": []})
+    monkeypatch.setattr(budget_module, "_credits_spent_today", lambda: 0)
+    monkeypatch.setattr(
+        "app.services.evaluation_integrity.capture_readiness_status",
+        lambda: {"learning_eligible_game_dates": 0},
+    )
+    result = auto_capture_allowance(estimated_credits=4)
+    assert result["allowed"] is False
+    assert any("unknown" in reason for reason in result["blocked_by"])

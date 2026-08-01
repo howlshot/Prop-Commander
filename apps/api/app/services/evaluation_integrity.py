@@ -11,22 +11,35 @@ from .queries import _latest_board_filter_state
 from .temporal import iso_timestamp, parse_timestamp
 
 
+# The stored policy string and the t60_qualified column keep their historical
+# names so existing rows stay addressable. What they mean has changed: see below.
 EVALUATION_POLICY = "t60"
-# Qualification is T-60 +/- 30 minutes, i.e. a decision time in [T-90, T-30].
-# This comfortably contains the recommended T-75..T-45 capture band while keeping
-# the label honest; a wider window would let 3-hour-out and near-tip snapshots
-# share a bucket named "T-60".
-T60_WINDOW_SECONDS = 30 * 60
+
+# A qualifying capture is any pre-tip decision between T-240 and T-30.
+#
+# This used to be T-60 +/- 30. The band was widened once the availability feed was
+# measured: injury news arrives 26 to 101 hours before tip, so a capture four
+# hours out carries essentially the same information as one at T-60, while a
+# narrow band forces one session per game and collects nothing. Distance to tip is
+# recorded on every sample, so whether near-tip captures are actually better can
+# be tested later rather than assumed now.
+#
+# Deliberately not still called "T-60": a label that overstates precision is how
+# this pipeline previously reported three-hour-old snapshots as T-60 samples.
+PREGAME_MIN_MINUTES_TO_TIP = 30
+PREGAME_MAX_MINUTES_TO_TIP = 240
+PREGAME_TARGET_MINUTES_TO_TIP = 60
+
 T60_CORE_MARKETS = ("player_points", "player_rebounds", "player_assists", "player_threes")
 T60_GAME_MARKETS = ("spreads", "totals")
-T60_RECOMMENDED_START_MINUTES = 75
+# Aim here when capturing by hand; anywhere in the band qualifies.
+T60_RECOMMENDED_START_MINUTES = 120
 T60_RECOMMENDED_END_MINUTES = 45
-T60_DISTANCE_BUCKETS: tuple[tuple[str, float, float | None], ...] = (
-    ("0-15 min from T-60", 0, 15),
-    ("15-30 min from T-60", 15, 30),
-    ("30-60 min from T-60", 30, 60),
-    ("60-120 min from T-60", 60, 120),
-    ("over 120 min from T-60", 120, None),
+CAPTURE_DISTANCE_BUCKETS: tuple[tuple[str, float, float | None], ...] = (
+    ("30-60 min to tip", 30, 60),
+    ("60-120 min to tip", 60, 120),
+    ("120-240 min to tip", 120, 240),
+    ("over 240 min to tip", 240, None),
 )
 
 
@@ -70,7 +83,7 @@ def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
             "distance_seconds": None,
             "post_tip_seconds": None,
         }
-    target = start_time - timedelta(minutes=60)
+    target = start_time - timedelta(minutes=PREGAME_TARGET_MINUTES_TO_TIP)
     distance = int(abs((decision_time - target).total_seconds()))
     if decision_time > start_time:
         return {
@@ -78,14 +91,19 @@ def classify_evaluation_snapshot(decision: Any, start: Any) -> dict[str, Any]:
             "pregame_eligible": False,
             "t60_qualified": False,
             "distance_seconds": distance,
+            "minutes_to_tip": round((start_time - decision_time).total_seconds() / 60, 3),
             "post_tip_seconds": int((decision_time - start_time).total_seconds()),
         }
-    qualified = distance <= T60_WINDOW_SECONDS
+    minutes_to_tip = (start_time - decision_time).total_seconds() / 60
+    qualified = PREGAME_MIN_MINUTES_TO_TIP <= minutes_to_tip <= PREGAME_MAX_MINUTES_TO_TIP
     return {
+        # Stored value keeps its historical name; it now means "inside the pregame
+        # capture band" rather than "within 30 minutes of T-60".
         "eligibility_status": "t60_qualified" if qualified else "early_pregame",
         "pregame_eligible": True,
         "t60_qualified": qualified,
         "distance_seconds": distance,
+        "minutes_to_tip": round(minutes_to_tip, 3),
         "post_tip_seconds": None,
     }
 
@@ -159,10 +177,10 @@ def t60_capture_plan(
             status = "missing_time"
             window_start = window_end = recommended_start = recommended_end = None
         else:
-            # The capture window is exactly the qualification window, so a capture
-            # that the plan says is open can never land outside T-60 eligibility.
-            window_start = start - timedelta(seconds=T60_WINDOW_SECONDS + 60 * 60)
-            window_end = start - timedelta(seconds=max(0, 60 * 60 - T60_WINDOW_SECONDS))
+            # The capture window is exactly the qualification band, so a capture the
+            # plan says is open can never land outside eligibility.
+            window_start = start - timedelta(minutes=PREGAME_MAX_MINUTES_TO_TIP)
+            window_end = start - timedelta(minutes=PREGAME_MIN_MINUTES_TO_TIP)
             recommended_start = start - timedelta(minutes=T60_RECOMMENDED_START_MINUTES)
             recommended_end = start - timedelta(minutes=T60_RECOMMENDED_END_MINUTES)
             if int(game["id"]) in samples:
@@ -226,7 +244,7 @@ def t60_capture_plan(
         },
         "warnings": [
             *(
-                ["Only games inside the T-60 qualification window can be captured by this step."]
+["Only games inside the pregame capture band can be captured by this step."]
                 if selected and any(row["selected"] and row["status"] != "window_open" for row in rows)
                 else []
             ),
@@ -1238,16 +1256,16 @@ def evaluation_integrity_status() -> dict[str, Any]:
     eligibility_counts = {key: 0 for key in ("t60_qualified", "early_pregame", "post_tip_ineligible", "missing_time")}
     distance_histogram = [
         {"label": label, "min_minutes": low, "max_minutes": high, "count": 0, "qualified_count": 0}
-        for label, low, high in T60_DISTANCE_BUCKETS
+        for label, low, high in CAPTURE_DISTANCE_BUCKETS
     ]
     for row in snapshot_rows:
         classified = classify_evaluation_snapshot(row.get("ingested_at") or row.get("source_updated_at"), row.get("commence_time"))
         eligibility_counts[classified["eligibility_status"]] += 1
-        distance_seconds = classified.get("distance_seconds")
-        if distance_seconds is None or not classified["pregame_eligible"]:
+        minutes_to_tip = classified.get("minutes_to_tip")
+        if minutes_to_tip is None or not classified["pregame_eligible"]:
             continue
-        distance_minutes = float(distance_seconds) / 60.0
-        for bucket, (_, low, high) in zip(distance_histogram, T60_DISTANCE_BUCKETS):
+        distance_minutes = float(minutes_to_tip)
+        for bucket, (_, low, high) in zip(distance_histogram, CAPTURE_DISTANCE_BUCKETS):
             if distance_minutes >= low and (high is None or distance_minutes < high):
                 bucket["count"] += 1
                 if classified["t60_qualified"]:
@@ -1266,10 +1284,14 @@ def evaluation_integrity_status() -> dict[str, Any]:
         warnings.append("Legacy T-60 samples without immutable prediction decisions are excluded from calibration and activation evidence.")
     return {
         "policy": EVALUATION_POLICY,
-        "window_tolerance_minutes": int(T60_WINDOW_SECONDS // 60),
+        "capture_band_minutes": {
+            "min_minutes_to_tip": PREGAME_MIN_MINUTES_TO_TIP,
+            "max_minutes_to_tip": PREGAME_MAX_MINUTES_TO_TIP,
+        },
         "window_description": (
-            f"T-60 +/- {int(T60_WINDOW_SECONDS // 60)} minutes "
-            f"(decision time between T-{60 + int(T60_WINDOW_SECONDS // 60)} and T-{max(0, 60 - int(T60_WINDOW_SECONDS // 60))})."
+            f"Pregame capture band: decision time between T-{PREGAME_MAX_MINUTES_TO_TIP} and "
+            f"T-{PREGAME_MIN_MINUTES_TO_TIP}. Distance to tip is recorded per sample so near-tip "
+            "captures can be compared against earlier ones."
         ),
         "distance_histogram": distance_histogram,
         "samples": samples,
