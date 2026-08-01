@@ -411,3 +411,51 @@ def test_automated_capture_refuses_when_the_balance_is_unknown(temp_db: Path, mo
     result = auto_capture_allowance(estimated_credits=4)
     assert result["allowed"] is False
     assert any("unknown" in reason for reason in result["blocked_by"])
+
+
+def test_a_free_quota_check_never_becomes_the_board(temp_db: Path) -> None:
+    """Regression: the quota probe writes a successful trusted-source sync run
+    carrying no props. Selecting it as the latest board emptied the dashboard
+    entirely - zero games, zero markets - while the real capture sat one row
+    earlier."""
+    from app.services.queries import latest_sync
+
+    with connect() as conn:
+        real = int(
+            conn.execute(
+                """
+                INSERT INTO source_sync_runs(source,sync_type,status,requests_remaining)
+                VALUES ('the_odds_api','today','success',400)
+                """
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO source_sync_runs(source,sync_type,status,requests_remaining)
+            VALUES ('the_odds_api','quota_check','success',400)
+            """
+        )
+    selected = latest_sync("the_odds_api", "success")
+    assert selected is not None
+    assert int(selected["id"]) == real
+    assert selected["sync_type"] == "today"
+
+
+def test_the_quota_check_is_still_the_source_of_the_balance(temp_db: Path) -> None:
+    """Excluding it from board selection must not hide the reading it exists for."""
+    from app.services.queries import odds_quota_state
+
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_sync_runs(source,sync_type,status,requests_used,requests_remaining)
+            VALUES ('the_odds_api','today','success',100,400)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO source_sync_runs(source,sync_type,status,requests_used,requests_remaining)
+            VALUES ('the_odds_api','quota_check','success',104,396)
+            """
+        )
+    assert odds_quota_state()["remaining"] == 396

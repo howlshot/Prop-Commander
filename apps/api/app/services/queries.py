@@ -210,24 +210,34 @@ def _context_review_for_offer(
     return _context_review_summary(impacts, latest, _context_coverage_status(latest, game_id, board_timestamp))
 
 
+# Sync types that record something about the account rather than ingesting data.
+# They must never be mistaken for the latest board: a free quota probe is a
+# successful run of the trusted source that carries no props, and selecting it
+# empties the board entirely.
+NON_INGESTING_SYNC_TYPES = ("quota_check",)
+
+
 def latest_sync(source: str | None = None, status: str | None = None) -> dict[str, Any] | None:
+    exclude = " AND COALESCE(sync_type,'') NOT IN ({})".format(
+        ",".join("?" for _ in NON_INGESTING_SYNC_TYPES)
+    )
     with connect() as conn:
         if source and status:
             row = conn.execute(
-                "SELECT * FROM source_sync_runs WHERE source = ? AND status = ? ORDER BY id DESC LIMIT 1",
-                (source, status),
+                f"SELECT * FROM source_sync_runs WHERE source = ? AND status = ?{exclude} ORDER BY id DESC LIMIT 1",
+                (source, status, *NON_INGESTING_SYNC_TYPES),
             ).fetchone()
             return row_to_dict(row)
         if source:
             row = conn.execute(
-                "SELECT * FROM source_sync_runs WHERE source = ? ORDER BY id DESC LIMIT 1",
-                (source,),
+                f"SELECT * FROM source_sync_runs WHERE source = ?{exclude} ORDER BY id DESC LIMIT 1",
+                (source, *NON_INGESTING_SYNC_TYPES),
             ).fetchone()
             return row_to_dict(row)
         if status:
             row = conn.execute(
-                "SELECT * FROM source_sync_runs WHERE status = ? ORDER BY id DESC LIMIT 1",
-                (status,),
+                f"SELECT * FROM source_sync_runs WHERE status = ?{exclude} ORDER BY id DESC LIMIT 1",
+                (status, *NON_INGESTING_SYNC_TYPES),
             ).fetchone()
             return row_to_dict(row)
         row = conn.execute(
