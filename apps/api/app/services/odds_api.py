@@ -47,6 +47,10 @@ class RefreshOptions:
     dry_run: bool = False
     confirm_spend_quota: bool = False
     custom_markets: tuple[str, ...] = ()
+    # Restrict the refresh to named source events. Refreshing a whole slate to
+    # capture the one game inside its T-60 window costs several times what the
+    # evidence is worth, which is how a monthly allowance disappears.
+    target_event_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -84,6 +88,7 @@ def _normalize_options(options: RefreshOptions | dict[str, Any] | None = None) -
             dry_run=bool(payload.get("dry_run") or False),
             confirm_spend_quota=bool(payload.get("confirm_spend_quota") or False),
             custom_markets=tuple(str(market) for market in (payload.get("custom_markets") or []) if market),
+            target_event_ids=tuple(str(event) for event in (payload.get("target_event_ids") or []) if event),
         )
     mode = raw.market_mode if raw.market_mode in REFRESH_MODES else settings.odds_refresh_default_mode
     if mode not in REFRESH_MODES:
@@ -95,6 +100,7 @@ def _normalize_options(options: RefreshOptions | dict[str, Any] | None = None) -
         dry_run=raw.dry_run,
         confirm_spend_quota=raw.confirm_spend_quota,
         custom_markets=raw.custom_markets,
+        target_event_ids=raw.target_event_ids,
     )
 
 
@@ -140,6 +146,7 @@ def _game_markets(include_h2h: bool) -> tuple[str, ...]:
 def resolve_market_plan(options: RefreshOptions | dict[str, Any] | None = None) -> MarketPlan:
     settings = get_settings()
     normalized = _normalize_options(options)
+    explicit_targets = normalized.target_event_ids
     include_h2h = _bool_or_default(normalized.include_h2h, settings.odds_include_h2h_default)
     warnings: list[str] = []
     target_event_ids: tuple[str, ...] = ()
@@ -194,7 +201,9 @@ def resolve_market_plan(options: RefreshOptions | dict[str, Any] | None = None) 
         player_markets=player_markets,
         game_markets=game_markets,
         warnings=tuple(warnings),
-        target_event_ids=target_event_ids,
+        # An explicit target list wins over whatever the mode derived, so a capture
+        # can pay for the one game inside its window instead of the whole slate.
+        target_event_ids=explicit_targets or target_event_ids,
     )
 
 
