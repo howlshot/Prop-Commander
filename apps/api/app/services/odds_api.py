@@ -261,6 +261,54 @@ def estimate_refresh(payload: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
+async def refresh_quota_snapshot() -> dict[str, Any]:
+    """Record the current credit balance without spending one.
+
+    The /v4/sports endpoint does not count against the quota but still returns the
+    usage headers. Without this the stored balance only moves when a paid refresh
+    runs, so a new month's allowance stays invisible and the budget guard keeps
+    refusing spends on a reading that is weeks stale.
+    """
+    settings = get_settings()
+    if not settings.has_odds_key:
+        return {"status": "skipped", "reason": "No Odds API key is configured.", "remaining": None}
+    url = f"{settings.odds_api_base_url}/v4/sports"
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get(url, params={"apiKey": settings.odds_api_key})
+        response.raise_for_status()
+    except Exception as exc:
+        return {"status": "failed", "reason": redact_url(str(exc)), "remaining": None}
+    headers = response.headers
+    remaining = headers.get("x-requests-remaining")
+    used = headers.get("x-requests-used")
+    last = headers.get("x-requests-last")
+    if remaining is None:
+        return {"status": "failed", "reason": "Response carried no quota headers.", "remaining": None}
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_sync_runs(
+              source, sync_type, status, message, started_at, finished_at,
+              requests_used, requests_remaining, requests_last, actual_credits, estimated_credits
+            ) VALUES (?, 'quota_check', 'success', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?, ?, ?, 0, 0)
+            """,
+            (
+                SOURCE,
+                "Free quota check; no credits consumed.",
+                int(used) if used is not None else None,
+                int(remaining),
+                int(last) if last is not None else 0,
+            ),
+        )
+    return {
+        "status": "success",
+        "remaining": int(remaining),
+        "used": int(used) if used is not None else None,
+        "credits_spent": int(last) if last is not None else 0,
+    }
+
+
 def _assert_refresh_allowed(options: RefreshOptions, event_count: int | None = None) -> dict[str, Any]:
     estimate_payload: dict[str, Any] = {
         "market_mode": options.market_mode,

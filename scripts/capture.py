@@ -43,6 +43,7 @@ from app.services.evaluation_integrity import (  # noqa: E402
 )
 from app.services.espn import refresh_recent  # noqa: E402
 from app.services.injuries import refresh_injuries  # noqa: E402
+from app.services.odds_api import refresh_quota_snapshot  # noqa: E402
 from app.services.operator import run_operator_step  # noqa: E402
 
 LOCAL = ZoneInfo(os.environ.get("PROP_COMMANDER_TZ", "America/Chicago"))
@@ -71,6 +72,11 @@ def _rule(title: str) -> None:
 
 
 def cmd_status(_args: argparse.Namespace) -> int:
+    # Free: without it the stored balance only moves when a paid refresh runs, so a
+    # new month's allowance stays invisible and the guard blocks on stale data.
+    quota = asyncio.run(refresh_quota_snapshot())
+    if quota.get("status") == "success":
+        print(f"(refreshed credit balance for free; {quota.get('credits_spent', 0)} credits used doing so)")
     budget = credit_budget_status()
     readiness = capture_readiness_status()
     plan = t60_capture_plan()
@@ -134,6 +140,7 @@ def cmd_free(_args: argparse.Namespace) -> int:
 
 
 def cmd_capture(args: argparse.Namespace) -> int:
+    asyncio.run(refresh_quota_snapshot())
     budget = credit_budget_status()
     plan = t60_capture_plan()
     eligible = plan.get("eligible_game_ids") or []
