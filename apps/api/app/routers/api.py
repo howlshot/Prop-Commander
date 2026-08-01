@@ -53,13 +53,11 @@ from ..services.player_splits import player_logs, player_splits
 from ..services.prop_context import prop_context
 from ..services.projections import distribution_stub, project_prop, project_prop_v2
 from ..services.context_adjustment_profiles import context_adjustment_status, rebuild_context_adjustment_profiles
-from ..services.projection_v4 import project_v4_shadow, rebuild_v4, store_v4_shadow
 from ..services.projection_v3_1 import rebuild_v3_1_shadows
 from ..services.projection_v3_2 import rebuild_v3_2_shadows
 from ..services.projection_v3_3 import rebuild_v3_3_shadows
 from ..services.projection_v3_4 import rebuild_v3_4_shadows
 from ..services.projection_v3_5 import rebuild_v3_5_shadows
-from ..services.projection_v5 import rebuild_v5
 from ..services.closing_lines import closing_lines_summary, compute_closing_lines
 from ..services.model_quality import (
     calibration,
@@ -74,12 +72,10 @@ from ..services.model_quality import (
 )
 from ..services.conviction_evaluation import conviction_evaluation_run
 from ..services.model_quality_activation import activate_model_quality
-from ..services.model_v4_quality import activate_v4, v3_v4_comparison, v4_validation
 from ..services.model_v3_2_quality import slate_review, v3_2_validation
 from ..services.model_v3_3_quality import game_environment_reliability, v3_3_validation
 from ..services.model_v3_4_quality import game_shock_reliability, v3_4_validation
 from ..services.model_v3_5_quality import rebound_price_reliability, v3_5_validation
-from ..services.model_v5_quality import v3_v5_comparison, v5_validation
 from ..services.credit_budget import credit_budget_status
 from ..services.espn_game_odds import refresh_espn_game_context
 from ..services.minutes_absence import minutes_absence_backtest
@@ -1450,11 +1446,6 @@ async def post_model_quality_market_baseline_rebuild(
     return rebuild_market_baselines(dry_run=(payload or MarketBaselineRebuildIn()).dry_run)
 
 
-@router.post("/model-training/v4/rebuild")
-async def post_model_training_v4_rebuild(payload: ModelV4RebuildIn | None = None) -> dict[str, Any]:
-    return rebuild_v4(dry_run=(payload or ModelV4RebuildIn()).dry_run)
-
-
 @router.post("/model-training/v3-1/rebuild")
 async def post_model_training_v3_1_rebuild(payload: ModelV31RebuildIn | None = None) -> dict[str, Any]:
     return rebuild_v3_1_shadows(dry_run=(payload or ModelV31RebuildIn()).dry_run)
@@ -1521,39 +1512,6 @@ async def get_model_quality_slate_review(game_date: str = Query(...)) -> dict[st
         return slate_review(game_date)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/model-quality/v4-validation")
-async def get_model_quality_v4_validation() -> dict[str, Any]:
-    return v4_validation()
-
-
-@router.post("/model-training/v5/rebuild")
-async def post_model_training_v5_rebuild(payload: ModelV4RebuildIn | None = None) -> dict[str, Any]:
-    return rebuild_v5(dry_run=(payload or ModelV4RebuildIn()).dry_run)
-
-
-@router.get("/model-quality/v5-validation")
-async def get_model_quality_v5_validation() -> dict[str, Any]:
-    return v5_validation()
-
-
-@router.get("/model-quality/v3-v5-comparison")
-async def get_model_quality_v3_v5_comparison() -> dict[str, Any]:
-    return v3_v5_comparison()
-
-
-@router.get("/model-quality/v3-v4-comparison")
-async def get_model_quality_v3_v4_comparison() -> dict[str, Any]:
-    return v3_v4_comparison()
-
-
-@router.post("/model-training/v4/activate")
-async def post_model_training_v4_activate() -> dict[str, Any]:
-    try:
-        return activate_v4()
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/model-quality/evaluation-integrity/rebuild")

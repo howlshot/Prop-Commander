@@ -1817,32 +1817,10 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 (prop_snapshot_id,),
             ).fetchone()
         )
-        shadow_v4_row = row_to_dict(
-            conn.execute(
-                """
-                SELECT * FROM shadow_projection_snapshots
-                WHERE prop_snapshot_id=? AND model_version='player_history_v4'
-                ORDER BY id DESC LIMIT 1
-                """,
-                (prop_snapshot_id,),
-            ).fetchone()
-        )
-        shadow_v5_row = row_to_dict(
-            conn.execute(
-                """
-                SELECT * FROM shadow_projection_snapshots
-                WHERE prop_snapshot_id=? AND model_version='player_history_v5'
-                ORDER BY id DESC LIMIT 1
-                """,
-                (prop_snapshot_id,),
-            ).fetchone()
-        )
-    shadow_v4 = None
     shadow_v3_2 = None
     shadow_v3_3 = None
     shadow_v3_4 = None
     shadow_v3_5 = None
-    shadow_v5 = None
     if shadow_v3_2_row:
         try:
             shadow_v3_2 = json.loads(str(shadow_v3_2_row.get("evidence_json") or "{}"))
@@ -1911,34 +1889,6 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
                 "shadow_only": True,
             }
         )
-    if shadow_v4_row:
-        try:
-            shadow_v4 = json.loads(str(shadow_v4_row.get("evidence_json") or "{}"))
-        except json.JSONDecodeError:
-            shadow_v4 = {"model_version": "player_history_v4", "warnings": ["Stored v4 evidence could not be parsed."]}
-    if shadow_v5_row:
-        try:
-            shadow_v5 = json.loads(str(shadow_v5_row.get("evidence_json") or "{}"))
-        except json.JSONDecodeError:
-            shadow_v5 = {"model_version": "player_history_v5", "warnings": ["Stored v5 evidence could not be parsed."]}
-        shadow_v5.update(
-            {
-                "projected_mean": shadow_v5_row.get("projected_mean"),
-                "projected_median": shadow_v5_row.get("projected_median"),
-                "lower_bound": shadow_v5_row.get("lower_bound"),
-                "upper_bound": shadow_v5_row.get("upper_bound"),
-                "probability_more": shadow_v5_row.get("probability_more"),
-                "probability_less": shadow_v5_row.get("probability_less"),
-                "probability_push": shadow_v5_row.get("probability_push"),
-                "market_probability_more": shadow_v5_row.get("market_probability_more"),
-                "market_probability_less": shadow_v5_row.get("market_probability_less"),
-                "model_market_edge": shadow_v5_row.get("model_market_edge"),
-                "confidence": shadow_v5_row.get("confidence"),
-                "label": shadow_v5_row.get("label"),
-                "side": shadow_v5_row.get("side"),
-                "shadow_only": True,
-            }
-        )
     packet = {
         "player": {
             "id": detail.get("player_id"),
@@ -2003,8 +1953,6 @@ def prop_evidence(prop_snapshot_id: int) -> dict[str, Any] | None:
         "shadow_projection_v3_3": shadow_v3_3,
         "shadow_projection_v3_4": shadow_v3_4,
         "shadow_projection_v3_5": shadow_v3_5,
-        "shadow_projection_v4": shadow_v4,
-        "shadow_projection_v5": shadow_v5,
         "recent_logs": logs,
         "match_provenance": provenance,
         "team_assignment": team_assignment_provenance(int(detail["player_id"])),

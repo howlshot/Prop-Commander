@@ -24,8 +24,6 @@ from .projection_v3_2 import project_prop_v3_2, store_v3_2_shadow
 from .projection_v3_3 import project_prop_v3_3, store_v3_3_shadow
 from .projection_v3_4 import project_prop_v3_4, store_v3_4_shadow
 from .projection_v3_5 import project_prop_v3_5, store_v3_5_shadow
-from .projection_v5 import project_v5_shadow, store_v5_shadow
-from .projection_v4 import project_v4_shadow, store_v4_shadow
 from .credit_budget import assess_spend
 from .queries import latest_sync, odds_quota_state
 from .temporal import projection_cutoff
@@ -655,8 +653,6 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         shadow_v3_4 = project_prop_v3_4(snapshot_dict, context=context)
         shadow_v3_5 = project_prop_v3_5(snapshot_dict, context=context, base_result=shadow_v3_4)
         shadow_v3_6 = project_prop_v3_6(snapshot_dict, context=context)
-        shadow_v4 = project_v4_shadow(snapshot_dict, context=context)
-        shadow_v5 = project_v5_shadow(snapshot_dict, context=context)
         cur = conn.execute(
             """
             INSERT INTO prop_projections(
@@ -788,8 +784,6 @@ def _insert_projection(prop_snapshot_id: int) -> None:
         store_v3_3_shadow(prop_snapshot_id, shadow_v3_3, conn=conn)
         store_v3_4_shadow(prop_snapshot_id, shadow_v3_4, conn=conn)
         store_v3_5_shadow(prop_snapshot_id, shadow_v3_5, conn=conn)
-        store_v4_shadow(prop_snapshot_id, shadow_v4, conn=conn)
-        store_v5_shadow(prop_snapshot_id, shadow_v5, conn=conn)
         recommendation = conn.execute(
             """
             INSERT INTO recommendations(projection_id, label, side, quick_reason, drivers_json, risks_json)

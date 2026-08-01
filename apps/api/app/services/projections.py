@@ -33,7 +33,6 @@ COMBO_COMPONENTS = {
     "pa": ("points", "assists"),
     "ra": ("rebounds", "assists"),
 }
-EMPIRICAL_PROBABILITY_PRIOR_WEIGHT = 20.0
 
 
 def american_to_implied_probability(price: int | None) -> float | None:
@@ -306,41 +305,6 @@ def _minutes_scenarios(minutes_projection: dict[str, Any], context: dict[str, An
         "blowout_rotation": {"weight": round(weight, 3), "minutes": round(blowout, 3), "reduction": round(reduction, 3)},
         "expected_minutes": round(expected, 3),
         "method": "deterministic_two_scenario_mixture" if weight else "single_normal_rotation",
-    }
-
-
-def _hybrid_empirical_probability(
-    mean_value: float,
-    line: float,
-    logs: list[dict[str, Any]],
-    stat_key: str,
-    analytical_more: float,
-) -> dict[str, Any]:
-    values = [float(stat_value(log, stat_key)) for log in logs[:20]]
-    if len(values) < 8:
-        return {
-            "probability_more": analytical_more,
-            "probability_less": 1.0 - analytical_more,
-            "sample_size": len(values),
-            "active": False,
-            "method": "analytical_fallback",
-            "warning": "At least eight logs are required for empirical probability blending.",
-        }
-    observed_mean = mean(values)
-    residual_more = sum(1 for value in values if mean_value + (value - observed_mean) > line)
-    empirical_more = residual_more / len(values)
-    blended_more = (
-        residual_more + EMPIRICAL_PROBABILITY_PRIOR_WEIGHT * analytical_more
-    ) / (len(values) + EMPIRICAL_PROBABILITY_PRIOR_WEIGHT)
-    return {
-        "probability_more": max(0.01, min(0.99, blended_more)),
-        "probability_less": max(0.01, min(0.99, 1.0 - blended_more)),
-        "empirical_more": round(empirical_more, 6),
-        "sample_size": len(values),
-        "active": True,
-        "method": "centered_empirical_with_analytical_prior",
-        "prior_weight": int(EMPIRICAL_PROBABILITY_PRIOR_WEIGHT),
-        "warning": None,
     }
 
 
@@ -759,18 +723,20 @@ def _project_with_history(
     else:
         raw_probability_more = _prob_more(projected_mean, line, logs, stat_key, noisy, uncertainty_scale=uncertainty_scale)
     raw_probability_less = 1.0 - raw_probability_more
-    empirical = (
-        _hybrid_empirical_probability(projected_mean, line, logs, stat_key, raw_probability_more)
-        if history_v3
-        else {
-            "probability_more": raw_probability_more,
-            "probability_less": raw_probability_less,
-            "sample_size": len(logs),
-            "active": False,
-            "method": "player_history_v2_analytical",
-            "warning": None,
-        }
-    )
+    # The empirical residual hybrid was removed after it was measured: blending a
+    # proportion drawn from at most twenty games (standard error around 0.11) at
+    # roughly equal weight with the analytical estimate degraded Brier by 0.0030,
+    # date-bootstrap CI [+0.0001, +0.0063], and it was worse in all eight market
+    # families with no exceptions. The fields are still written so the stored shape
+    # is unchanged; they now carry the analytical value.
+    empirical = {
+        "probability_more": raw_probability_more,
+        "probability_less": raw_probability_less,
+        "sample_size": len(logs),
+        "active": False,
+        "method": "analytical_only",
+        "warning": None,
+    }
     empirical_probability_more = float(empirical["probability_more"])
     empirical_probability_less = float(empirical["probability_less"])
     selected_side = "MORE" if empirical_probability_more >= empirical_probability_less else "LESS"

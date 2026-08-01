@@ -17,11 +17,9 @@ from app.services.evaluation_integrity import record_evaluation_candidate
 from app.services.matchup_context import _role_filtered_values, clear_matchup_context_cache
 from app.services.market_baseline import prospective_reliability
 from app.services.model_quality import grouped_performance, probability_coverage
-from app.services.model_v5_quality import v3_v5_comparison
 from app.services.projections import ProjectionResult
 from app.services.prop_context import prop_context, teammate_context_for_prop
 from app.services.queries import prop_evidence
-from app.services import projection_v5
 
 
 @pytest.fixture()
@@ -228,33 +226,6 @@ def test_grouped_performance_ignores_posthoc_calibration_snapshots(temp_db: Path
     assert decision["label"] == "LEAN"
 
 
-def test_legacy_t60_rows_are_visible_but_never_learning_eligible(temp_db: Path) -> None:
-    prop_id, projection_id, recommendation_id, _, _ = _decision_fixture()
-    sample = record_evaluation_candidate(
-        prop_snapshot_id=prop_id,
-        projection_id=projection_id,
-        recommendation_id=recommendation_id,
-    )
-    assert sample and sample["t60_qualified"] == 1 and sample["prediction_decision_id"] is None
-    with connect() as conn:
-        outcome_id = int(
-            conn.execute(
-                "INSERT INTO outcomes(prop_snapshot_id,actual_value,result,graded_at) VALUES (?,12,'hit','2026-07-23T02:00:00Z')",
-                (prop_id,),
-            ).lastrowid
-        )
-        conn.execute(
-            "INSERT INTO graded_results(recommendation_id,outcome_id,hit,projection_error) VALUES (?,?,1,0)",
-            (recommendation_id, outcome_id),
-        )
-    coverage = probability_coverage()
-    assert coverage["summary"]["graded_rows"] == 1
-    assert coverage["summary"]["calibration_eligible_rows"] == 0
-    assert grouped_performance({"min_count": 1})["summary"]["count"] == 0
-    assert prospective_reliability()["summary"]["prospective_t60_count"] == 0
-    assert v3_v5_comparison()["eligible_sample_count"] == 0
-
-
 def test_prop_evidence_read_does_not_store_calibration_or_conviction(temp_db: Path) -> None:
     prop_id, _, _, _, _ = _decision_fixture()
     with connect() as conn:
@@ -442,51 +413,6 @@ def test_market_decision_requires_positive_no_vig_edge_and_separate_reliability(
     assert positive.model_market_edge == pytest.approx(0.08)
 
 
-def test_v5_training_features_are_as_of_and_exclude_market_inputs(temp_db: Path) -> None:
-    with connect() as conn:
-        team_id = int(conn.execute("INSERT INTO teams(name,sport,normalized_name) VALUES ('As Of Team','WNBA','as of team')").lastrowid)
-        opponent_id = int(conn.execute("INSERT INTO teams(name,sport,normalized_name) VALUES ('As Of Opp','WNBA','as of opp')").lastrowid)
-        player_id = int(
-            conn.execute(
-                "INSERT INTO players(name,team_id,sport,normalized_name,position_abbreviation) VALUES ('As Of Player',?,'WNBA','as of player','G')",
-                (team_id,),
-            ).lastrowid
-        )
-        for index in range(7):
-            game_date = f"2026-07-{index + 1:02d}"
-            game_id = int(
-                conn.execute(
-                    "INSERT INTO games(source,source_event_id,game_date,status,home_team_id,away_team_id) VALUES ('espn',?,?,'final',?,?)",
-                    (f"asof-{index}", game_date, team_id, opponent_id),
-                ).lastrowid
-            )
-            conn.execute(
-                """
-                INSERT INTO player_game_logs(
-                  player_id,game_id,team_id,opponent_team_id,source,game_date,minutes,points,
-                  field_goals_made,field_goals_attempted,three_pointers_made,three_pointers_attempted,
-                  free_throws_made,free_throws_attempted,offensive_rebounds,defensive_rebounds,
-                  rebounds,assists,turnovers,steals,blocks,started
-                ) VALUES (?,?,?,?,'espn',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)
-                """,
-                (
-                    player_id,game_id,team_id,opponent_id,game_date,20 + index,10 + index,
-                    4,8 + index,1,3,1,2,1,2,3,4,1,1,0,
-                ),
-            )
-    dataset = projection_v5.build_training_dataset()
-    rows = [row for row in dataset["rows"] if row["player_id"] == player_id]
-    assert len(rows) == 2
-    assert rows[0]["game_date"] == "2026-07-06"
-    assert rows[0]["features"]["history_games"] == 5
-    assert rows[0]["features"]["minutes_avg_season"] == pytest.approx(22.0)
-    assert not any("line" in name or "price" in name or "market" in name for name in projection_v5.FEATURE_COLUMNS)
-
-
-def test_model_artifacts_default_beside_configured_database(temp_db: Path) -> None:
-    assert projection_v5._artifact_dir() == temp_db.parent / "models"
-
-
 class _ConstantModel:
     def __init__(self, value: float) -> None:
         self.value = value
@@ -495,74 +421,3 @@ class _ConstantModel:
         import numpy as np
 
         return np.full(len(values), self.value, dtype=float)
-
-
-def test_v5_shadow_is_deterministic_and_uses_shared_game_seed(monkeypatch: pytest.MonkeyPatch) -> None:
-    features = {name: 0.0 for name in projection_v5.FEATURE_COLUMNS}
-    features.update(
-        {
-            "history_games": 12.0,
-            "minutes_avg_season": 30.0,
-            "two_point_rate": 0.5,
-            "three_point_rate": 0.35,
-            "free_throw_rate": 0.8,
-            "team_fgm_avg_10": 30.0,
-            "team_own_misses_avg_10": 32.0,
-            "opponent_misses_avg_10": 34.0,
-        }
-    )
-    components = {
-        "field_goals_attempted": 11.0,
-        "three_pointers_attempted": 4.0,
-        "free_throws_attempted": 3.0,
-        "turnovers": 2.0,
-        "steals": 1.0,
-        "blocks": 0.5,
-        "offensive_rebound_share": 0.06,
-        "defensive_rebound_share": 0.14,
-        "assist_share": 0.18,
-    }
-    artifact = {
-        "minutes_model": _ConstantModel(30.0),
-        "minutes_quantiles": {"q10": _ConstantModel(26.0), "q50": _ConstantModel(30.0), "q90": _ConstantModel(34.0)},
-        "component_models": {key: _ConstantModel(value) for key, value in components.items()},
-        "game_factors": [{"minutes_shift": -0.05, "opportunity_shift": -0.03}, {"minutes_shift": 0.05, "opportunity_shift": 0.03}],
-        "residuals": [{"minutes": -2.0, "points": -2.0, "rebounds": -1.0, "assists": 0.0, "three_pointers_made": 0.0}, {"minutes": 2.0, "points": 2.0, "rebounds": 1.0, "assists": 0.0, "three_pointers_made": 0.0}],
-    }
-    monkeypatch.setattr(projection_v5, "_load_artifact", lambda: (artifact, {"id": 7}))
-    monkeypatch.setattr(projection_v5, "_current_feature_row", lambda snapshot, context: ({"features": features, "stats_player_id": 9, "history": [{}] * 12}, [{}] * 12))
-    monkeypatch.setattr(projection_v5, "match_provenance", lambda player_id: {"verified": True})
-    context = {
-        "projection_provenance": {"feature_cutoff": "2026-07-22T18:00:00Z"},
-        "availability": {"freshness_status": "fresh"},
-        "game_context": {"spread": -3.0, "total": 165.0},
-        "role_matchup_context": {"rating": "neutral"},
-    }
-    snapshot = {"game_id": 4, "player_id": 10, "prop_type": "player_points", "line_value": 17.5, "over_price": -110, "under_price": -110}
-    first = projection_v5.project_v5_shadow(snapshot, context)
-    repeated = projection_v5.project_v5_shadow(snapshot, context)
-    teammate = projection_v5.project_v5_shadow({**snapshot, "player_id": 11}, context)
-    assert first == repeated
-    assert first and teammate
-    assert first["distribution"]["game_seed"] == teammate["distribution"]["game_seed"]
-    assert first["distribution"]["player_seed"] != teammate["distribution"]["player_seed"]
-    assert first["shadow_only"] is True
-    assert first["market_decision"]["reliability"]["score"] == first["confidence"]
-
-
-def test_v5_api_is_shadow_only_and_dry_run_is_non_mutating(temp_db: Path) -> None:
-    with connect() as conn:
-        before_runs = int(conn.execute("SELECT COUNT(*) FROM model_training_runs").fetchone()[0])
-    with TestClient(app) as client:
-        rebuild = client.post("/api/model-training/v5/rebuild", json={"dry_run": True})
-        validation = client.get("/api/model-quality/v5-validation")
-        comparison = client.get("/api/model-quality/v3-v5-comparison")
-    assert rebuild.status_code == 200
-    assert rebuild.json()["dry_run"] is True
-    assert validation.status_code == 200
-    assert validation.json()["status"] == "shadow_only"
-    assert validation.json()["activation"]["eligible"] is False
-    assert comparison.status_code == 200
-    assert comparison.json()["evaluation_policy"] == "frozen_prospective_t60_cluster_primary"
-    with connect() as conn:
-        assert int(conn.execute("SELECT COUNT(*) FROM model_training_runs").fetchone()[0]) == before_runs

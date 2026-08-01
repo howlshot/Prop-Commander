@@ -207,15 +207,23 @@ def test_minutes_regime_adjustment_is_confirmed_and_bounded(temp_db: Path) -> No
     assert 0 < regime["adjustment"] <= 4
 
 
-def test_v3_uses_smoothed_empirical_probability(temp_db: Path) -> None:
+def test_v3_uses_the_analytical_probability_directly(temp_db: Path) -> None:
+    """The empirical residual hybrid was removed after being measured.
+
+    Blending a proportion drawn from at most twenty games (standard error around
+    0.11) at roughly equal weight with the analytical estimate degraded Brier by
+    0.0030, date-bootstrap CI [+0.0001, +0.0063], and it was worse in all eight
+    market families with no exception. The stored fields remain so the shape of a
+    projection is unchanged; they now carry the analytical value.
+    """
     player_id = ensure_player("test", "probability-player", "Probability Player")
     _logs(player_id, [30] * 10, points=18)
     projection = project_prop(_snapshot(player_id, line=16.5))
     probability = projection.evidence["probability_model"]
-    assert probability["empirical"]["active"] is True
-    assert probability["empirical"]["sample_size"] == 10
-    assert projection.empirical_probability_more is not None
+    assert probability["empirical"]["active"] is False
+    assert probability["empirical"]["method"] == "analytical_only"
     assert projection.raw_probability_more is not None
+    assert projection.empirical_probability_more == pytest.approx(projection.raw_probability_more)
 
 
 def test_isotonic_fit_is_monotonic_and_sparse_profiles_stay_shadow(temp_db: Path) -> None:

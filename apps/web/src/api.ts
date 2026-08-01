@@ -30,10 +30,6 @@ import type {
   ModelQualityPerformance,
   ProbabilityCalibrationStatus,
   ModelComparison,
-  V4Comparison,
-  V4Validation,
-  V5Comparison,
-  V5Validation,
   V32Validation,
   V33Validation,
   V34Validation,
@@ -158,9 +154,6 @@ export const api = {
   rebuildProbabilityCalibration: (payload: { model_version?: string; dry_run?: boolean } = {}) =>
     request<Record<string, unknown>>("/model-quality/probability-calibration/rebuild", { method: "POST", body: JSON.stringify(payload) }),
   modelQualityModelComparison: () => request<ModelComparison>("/model-quality/model-comparison"),
-  modelQualityV4Validation: () => request<V4Validation>("/model-quality/v4-validation"),
-  modelQualityV5Validation: () => request<V5Validation>("/model-quality/v5-validation"),
-  modelQualityV3V5Comparison: () => request<V5Comparison>("/model-quality/v3-v5-comparison"),
   modelQualityV32Validation: () => request<V32Validation>("/model-quality/v3-2-validation"),
   modelQualityV33Validation: () => request<V33Validation>("/model-quality/v3-3-validation"),
   modelQualityV34Validation: () => request<V34Validation>("/model-quality/v3-4-validation"),
@@ -186,7 +179,6 @@ export const api = {
     request<Record<string, unknown>>("/model-training/v3-4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   rebuildV35: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v3-5/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
-  modelQualityV3V4Comparison: () => request<V4Comparison>("/model-quality/v3-v4-comparison"),
   rebuildV4: (dryRun = true) =>
     request<Record<string, unknown>>("/model-training/v4/rebuild", { method: "POST", body: JSON.stringify({ dry_run: dryRun }) }),
   rebuildV5: (dryRun = true) =>

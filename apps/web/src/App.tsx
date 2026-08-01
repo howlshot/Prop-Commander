@@ -59,8 +59,6 @@ import type {
   ProbabilityCoverage,
   ProbabilityCalibrationStatus,
   ModelComparison,
-  V4Validation,
-  V5Validation,
   V32Validation,
   V33Validation,
   V34Validation,
@@ -2525,10 +2523,6 @@ function PropPage() {
   const shadowV35Probability = (shadowV35?.probability_model ?? {}) as Record<string, unknown>;
   const shadowV35Opportunity = (shadowV35?.rebound_opportunity ?? {}) as Record<string, unknown>;
   const shadowV35Posterior = (shadowV35Opportunity.capture_posterior ?? {}) as Record<string, unknown>;
-  const shadowV4 = evidence?.shadow_projection_v4;
-  const shadowV5 = evidence?.shadow_projection_v5;
-  const shadowV5Minutes = (shadowV5?.minutes_projection ?? {}) as Record<string, unknown>;
-  const shadowV5Opportunity = (shadowV5?.opportunity_components ?? {}) as Record<string, unknown>;
 
   return (
     <div className="space-y-5">
@@ -2680,45 +2674,6 @@ function PropPage() {
             ) : <div className="empty-state">No v3.5 rebound shadow exists for this prop. Production remains player_history_v3.</div>}
           </Panel>
         )}
-        <Panel title="v4 Shadow Projection" icon={Gauge}>
-          {shadowV4 ? (
-            <>
-              <Alert tone="info" text="Research-only shadow output. It does not affect this card's recommendation, readiness, watchlist, or grading." />
-              <div className="stat-grid mt-3">
-                <Stat label="Mean" value={fmtNum(shadowV4.projected_mean)} compact />
-                <Stat label="Median" value={fmtNum(shadowV4.projected_median)} compact />
-                <Stat label="10th" value={fmtNum(shadowV4.lower_bound)} compact />
-                <Stat label="90th" value={fmtNum(shadowV4.upper_bound)} compact />
-                <Stat label="More" value={fmtPct(shadowV4.probability_more)} compact />
-                <Stat label="Less" value={fmtPct(shadowV4.probability_less)} compact />
-                <Stat label="Push" value={fmtPct(shadowV4.probability_push)} compact />
-                <Stat label="Market edge" value={fmtEdgePoints(shadowV4.model_market_edge == null ? null : shadowV4.model_market_edge * 100)} compact />
-              </div>
-            </>
-          ) : <div className="empty-state">No v4 shadow exists for this historical prop. v3 remains the production model.</div>}
-        </Panel>
-        <Panel title="v5 Cross-Fitted Component Shadow" icon={Gauge}>
-          {shadowV5 ? (
-            <>
-              <Alert tone="info" text="Shadow only. v5 uses time-safe component models and out-of-fold minutes; it cannot affect production picks." />
-              <div className="stat-grid mt-3">
-                <Stat label="Mean" value={fmtNum(shadowV5.projected_mean)} compact />
-                <Stat label="Median" value={fmtNum(shadowV5.projected_median)} compact />
-                <Stat label="10th" value={fmtNum(shadowV5.lower_bound)} compact />
-                <Stat label="90th" value={fmtNum(shadowV5.upper_bound)} compact />
-                <Stat label="More" value={fmtPct(shadowV5.probability_more)} compact />
-                <Stat label="Less" value={fmtPct(shadowV5.probability_less)} compact />
-                <Stat label="Push" value={fmtPct(shadowV5.probability_push)} compact />
-                <Stat label="Reliability" value={`${asText(shadowV5.reliability?.label, "-")} ${asNumber(shadowV5.reliability?.score)}`} compact />
-                <Stat label="Minutes" value={fmtNum(maybeNumber(shadowV5Minutes.mean), 1)} compact />
-                <Stat label="FGA" value={fmtNum(maybeNumber(shadowV5Opportunity.field_goals_attempted), 1)} compact />
-                <Stat label="3PA" value={fmtNum(maybeNumber(shadowV5Opportunity.three_pointers_attempted), 1)} compact />
-                <Stat label="FTA" value={fmtNum(maybeNumber(shadowV5Opportunity.free_throws_attempted), 1)} compact />
-              </div>
-              <FactList title="Reliability notes" items={shadowV5.reliability?.warnings ?? shadowV5.warnings ?? []} />
-            </>
-          ) : <div className="empty-state">No trained v5 artifact/shadow exists for this prop. Production remains player_history_v3.</div>}
-        </Panel>
         <Panel title="Drivers and risks" icon={Activity}>
           <FactList title="Drivers" items={detail.drivers} />
           <FactList title="Risks" items={detail.risks} />
@@ -3369,8 +3324,6 @@ function ModelQualityPage() {
   const [projectionDiagnostics, setProjectionDiagnostics] = useState<ProjectionDiagnostics | null>(null);
   const [probabilityCalibration, setProbabilityCalibration] = useState<ProbabilityCalibrationStatus | null>(null);
   const [modelComparison, setModelComparison] = useState<ModelComparison | null>(null);
-  const [v4Validation, setV4Validation] = useState<V4Validation | null>(null);
-  const [v5Validation, setV5Validation] = useState<V5Validation | null>(null);
   const [v32Validation, setV32Validation] = useState<V32Validation | null>(null);
   const [v33Validation, setV33Validation] = useState<V33Validation | null>(null);
   const [v34Validation, setV34Validation] = useState<V34Validation | null>(null);
@@ -3399,15 +3352,13 @@ function ModelQualityPage() {
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     const reviewDate = chicagoDate();
-    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV4Validation, nextV5Validation, nextV32Validation, nextV33Validation, nextV34Validation, nextV35Validation, nextReboundPriceReliability, nextGameEnvironment, nextGameShock, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
+    const [nextCalibration, nextPerformance, nextGroupedPerformance, nextProjectionDiagnostics, nextProbabilityCalibration, nextModelComparison, nextV32Validation, nextV33Validation, nextV34Validation, nextV35Validation, nextReboundPriceReliability, nextGameEnvironment, nextGameShock, nextSlateReview, nextConviction, nextCoverage, nextClosing, nextReconciliation, nextProbability, nextClv] = await Promise.all([
       api.modelQualityCalibration(),
       api.modelQualityPerformance(),
       api.modelQualityGroupedPerformance(),
       api.modelQualityProjectionDiagnostics(),
       api.modelQualityProbabilityCalibration(),
       api.modelQualityModelComparison(),
-      api.modelQualityV4Validation(),
-      api.modelQualityV5Validation(),
       api.modelQualityV32Validation(),
       api.modelQualityV33Validation(),
       api.modelQualityV34Validation(),
@@ -3441,8 +3392,6 @@ function ModelQualityPage() {
     setProjectionDiagnostics(nextProjectionDiagnostics);
     setProbabilityCalibration(nextProbabilityCalibration);
     setModelComparison(nextModelComparison);
-    setV4Validation(nextV4Validation);
-    setV5Validation(nextV5Validation);
     setV32Validation(nextV32Validation);
     setV33Validation(nextV33Validation);
     setV34Validation(nextV34Validation);
@@ -3725,9 +3674,6 @@ function ModelQualityPage() {
   const prospectiveMarket = prospectiveModels.market_consensus ?? {};
   const prospectiveEarlyReview = prospectiveReliability?.early_review;
   const prospectiveActivation = prospectiveReliability?.activation;
-  const v5Comparison = v5Validation?.comparison;
-  const v5Active = v5Comparison?.active_v3 ?? {};
-  const v5Shadow = v5Comparison?.shadow_v5 ?? {};
   return (
     <div className="space-y-5">
       {error && <Alert tone="danger" text={error} />}
@@ -4154,52 +4100,6 @@ function ModelQualityPage() {
             labelKey="key"
           />
           <FactList title="Comparison notes" items={modelComparison?.warnings ?? []} />
-        </Panel>
-        <Panel title="v4 Shadow Validation" icon={Gauge}>
-          <Alert
-            tone={v4Validation?.activation.eligible ? "info" : "warning"}
-            text={v4Validation?.activation.eligible
-              ? "Historical gates pass, but prospective activation requirements still apply."
-              : "v4 is blocked and remains research-only. v3 continues to drive every production workflow."}
-          />
-          <div className="stat-grid mt-3">
-            <Stat label="Held-out rows" value={String(asNumber(v4Validation?.walk_forward?.prediction_count))} compact />
-            <Stat label="Held-out dates" value={String(asNumber(v4Validation?.walk_forward?.heldout_game_date_count))} compact />
-            <Stat label="v3 component MAE" value={fmtNum(v4Validation?.walk_forward?.aggregate_component_mae?.v3 ?? null, 3)} compact />
-            <Stat label="v4 component MAE" value={fmtNum(v4Validation?.walk_forward?.aggregate_component_mae?.v4 ?? null, 3)} compact />
-            <Stat label="v3 minutes MAE" value={fmtNum(v4Validation?.walk_forward?.targets?.minutes?.v3_baseline_mae ?? null, 3)} compact />
-            <Stat label="v4 minutes MAE" value={fmtNum(v4Validation?.walk_forward?.targets?.minutes?.v4_mae ?? null, 3)} compact />
-            <Stat label="Prospective rows" value={String(asNumber(v4Validation?.prospective.count))} compact />
-            <Stat label="Prospective dates" value={String(asNumber(v4Validation?.prospective.game_date_count))} compact />
-          </div>
-          <FactList title="Activation blockers" items={v4Validation?.activation.blockers ?? ["Train and validate a v4 shadow before considering activation."]} />
-          <button className="ghost-button mt-3" onClick={dryRunV4} disabled={busy}>
-            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
-            <span>Run local dry validation</span>
-          </button>
-        </Panel>
-        <Panel title="v5 Reliability Rebuild" icon={Gauge}>
-          <Alert
-            tone="info"
-            text="v5 is a cross-fitted, time-safe shadow model. It separates prediction reliability from model-versus-market edge and has no activation endpoint."
-          />
-          <div className="stat-grid mt-3">
-            <Stat label="Eligible T-60" value={String(v5Comparison?.eligible_sample_count ?? 0)} compact />
-            <Stat label="Paired shadows" value={String(v5Comparison?.paired_sample_count ?? 0)} compact />
-            <Stat label="Shadow cover" value={fmtPct(v5Comparison?.shadow_coverage_rate)} compact />
-            <Stat label="T-60 dates" value={String(v5Comparison?.game_date_count ?? 0)} compact />
-            <Stat label="v3 MAE" value={fmtNum(v5Active.mae, 3)} compact />
-            <Stat label="v5 MAE" value={fmtNum(v5Shadow.mae, 3)} compact />
-            <Stat label="v3 Brier" value={fmtNum(v5Active.brier, 3)} compact />
-            <Stat label="v5 Brier" value={fmtNum(v5Shadow.brier, 3)} compact />
-            <Stat label="Status" value="Shadow only" compact />
-          </div>
-          <V5ComparisonTable rows={v5Comparison?.by_market_family ?? []} />
-          <FactList title="Activation blockers" items={v5Validation?.activation.blockers ?? ["Train v5 and collect prospective T-60 shadows."]} />
-          <button className="ghost-button mt-3" onClick={dryRunV5} disabled={busy}>
-            {busy ? <Loader2 className="animate-spin" size={16} /> : <RefreshCcw size={16} />}
-            <span>Run time-safe dry validation</span>
-          </button>
         </Panel>
         <Panel title="Large Edge Failures" icon={AlertTriangle}>
           <MiniRows rows={projectionDiagnostics?.large_edge_examples ?? []} labelKey="player_name" valueKey="projection_error" />
@@ -6376,40 +6276,6 @@ function QualityTable({ rows, labelKey }: { rows: Array<Record<string, unknown>>
               <td>{fmtPct(row.average_probability as number | null | undefined)}</td>
               <td>{fmtNum(row.average_confidence as number | null | undefined, 1)}</td>
               <td>{fmtNum(row.average_side_adjusted_clv as number | null | undefined, 2)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function V5ComparisonTable({ rows }: { rows: NonNullable<V5Validation["comparison"]>["by_market_family"] }) {
-  if (!rows.length) return <div className="empty-state">No paired prospective v5 shadows yet.</div>;
-  return (
-    <div className="mini-table-wrap">
-      <table className="mini-table quality-table">
-        <thead>
-          <tr>
-            <th>Market</th>
-            <th>Pairs</th>
-            <th>v3 MAE</th>
-            <th>v5 MAE</th>
-            <th>v3 Brier</th>
-            <th>v5 Brier</th>
-            <th>Market Brier</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.market_family}>
-              <td><strong>{row.market_family.replace(/_/g, " ")}</strong></td>
-              <td>{String(row.shadow_v5.count ?? 0)}</td>
-              <td>{fmtNum(row.active_v3.mae, 3)}</td>
-              <td>{fmtNum(row.shadow_v5.mae, 3)}</td>
-              <td>{fmtNum(row.active_v3.brier, 3)}</td>
-              <td>{fmtNum(row.shadow_v5.brier, 3)}</td>
-              <td>{fmtNum(row.market_baseline.brier, 3)}</td>
             </tr>
           ))}
         </tbody>

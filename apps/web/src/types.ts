@@ -678,8 +678,6 @@ export type EvidencePacket = {
   shadow_projection_v3_3?: V33ShadowProjection | null;
   shadow_projection_v3_4?: V34ShadowProjection | null;
   shadow_projection_v3_5?: V35ShadowProjection | null;
-  shadow_projection_v4?: V4ShadowProjection | null;
-  shadow_projection_v5?: V5ShadowProjection | null;
   recent_logs: EvidenceLog[];
   match_provenance: {
     matched: boolean;
@@ -1139,86 +1137,6 @@ export type V4Metric = {
   brier?: number | null;
   log_loss?: number | null;
   hit_rate?: number | null;
-};
-
-export type V4Comparison = {
-  summary: { v3: V4Metric; v4: V4Metric };
-  game_date_count: number;
-  by_market_family: Array<{ market_family: string; v3: V4Metric; v4: V4Metric }>;
-  bootstrap: Record<string, { dates?: number; mae_95_interval?: number[] | null; warning?: string | null }>;
-  warnings: string[];
-};
-
-export type V4Validation = {
-  model_version: string;
-  latest_training_run?: Record<string, unknown> | null;
-  walk_forward?: {
-    prediction_count?: number;
-    heldout_game_date_count?: number;
-    targets?: Record<string, { v3_baseline_mae?: number | null; v4_mae?: number | null }>;
-    aggregate_component_mae?: { v3?: number | null; v4?: number | null };
-  };
-  prospective: { count: number; game_date_count: number };
-  comparison: V4Comparison;
-  activation: { eligible: boolean; blockers: string[] };
-};
-
-export type V4ShadowProjection = {
-  model_version?: string;
-  projected_mean?: number | null;
-  projected_median?: number | null;
-  lower_bound?: number | null;
-  upper_bound?: number | null;
-  probability_more?: number | null;
-  probability_less?: number | null;
-  probability_push?: number | null;
-  market_probability_more?: number | null;
-  market_probability_less?: number | null;
-  model_market_edge?: number | null;
-  side?: string | null;
-  label?: string | null;
-  distribution?: Record<string, unknown> | null;
-  feature_snapshot?: Record<string, unknown> | null;
-};
-
-export type V5ShadowProjection = V4ShadowProjection & {
-  shadow_only?: boolean;
-  confidence?: number | null;
-  reliability?: {
-    score?: number;
-    label?: string;
-    factors?: Record<string, unknown>;
-    warnings?: string[];
-  } | null;
-  market_decision?: Record<string, unknown> | null;
-  minutes_projection?: Record<string, unknown> | null;
-  opportunity_components?: Record<string, unknown> | null;
-  warnings?: string[];
-};
-
-export type V5Comparison = {
-  evaluation_policy: string;
-  active_model: string;
-  shadow_model: string;
-  eligible_sample_count: number;
-  paired_sample_count: number;
-  shadow_coverage_rate: number;
-  game_date_count: number;
-  active_v3: V4Metric;
-  shadow_v5: V4Metric;
-  market_baseline: V4Metric;
-  by_market_family: Array<{ market_family: string; active_v3: V4Metric; shadow_v5: V4Metric; market_baseline: V4Metric }>;
-  date_bootstrap: Record<string, { low: number; high: number } | null>;
-  warnings: string[];
-};
-
-export type V5Validation = {
-  model_version: string;
-  status: "shadow_only";
-  latest_training_run?: Record<string, unknown> | null;
-  comparison: V5Comparison;
-  activation: { eligible: false; blockers: string[] };
-  warnings: string[];
 };
 
 export type ModelQualityConviction = {
