@@ -1,0 +1,108 @@
+#!/bin/bash
+# Install (or remove) the daily free-data capture as a macOS LaunchAgent.
+#
+# The free routine - availability, box scores, game context - costs nothing and
+# needs to run every day for availability history to accumulate. Relying on
+# remembering to run it is why the history was empty for six weeks. This makes it
+# happen on its own.
+#
+# It never spends Odds API credits. The paid T-60 capture stays manual by design.
+#
+#   ./scripts/install-daily-capture.sh            install, runs daily at 10:00
+#   ./scripts/install-daily-capture.sh --at 16:30 install at a different time
+#   ./scripts/install-daily-capture.sh --status   is it loaded, when did it last run
+#   ./scripts/install-daily-capture.sh --remove   unload and delete it
+
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LABEL="com.propcommander.daily-capture"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+LOG="$REPO/logs/daily-capture.log"
+HOUR=10
+MINUTE=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --remove)
+      launchctl unload "$PLIST" 2>/dev/null || true
+      rm -f "$PLIST"
+      echo "Removed $LABEL."
+      exit 0
+      ;;
+    --status)
+      if launchctl list | grep -q "$LABEL"; then
+        echo "loaded:   yes"
+        launchctl list "$LABEL" 2>/dev/null | grep -E '"(LastExitStatus|PID)"' || true
+      else
+        echo "loaded:   no"
+      fi
+      echo "plist:    $PLIST"
+      echo "log:      $LOG"
+      [[ -f "$LOG" ]] && { echo "--- last run ---"; tail -n 20 "$LOG"; }
+      exit 0
+      ;;
+    --at)
+      HOUR="${2%%:*}"; MINUTE="${2##*:}"
+      HOUR=$((10#$HOUR)); MINUTE=$((10#$MINUTE))
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2; exit 2
+      ;;
+  esac
+done
+
+if [[ ! -x "$REPO/.venv/bin/python" ]]; then
+  echo "No virtualenv at $REPO/.venv - run 'pnpm setup' first." >&2
+  exit 1
+fi
+
+mkdir -p "$HOME/Library/LaunchAgents" "$REPO/logs"
+
+cat > "$PLIST" <<PLIST_EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$REPO/.venv/bin/python</string>
+        <string>$REPO/scripts/capture.py</string>
+        <string>free</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>$REPO</string>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>$HOUR</integer>
+        <key>Minute</key>
+        <integer>$MINUTE</integer>
+    </dict>
+    <!-- If the machine is asleep at the scheduled time, launchd runs the job
+         once it wakes rather than skipping the day entirely. -->
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>$LOG</string>
+    <key>StandardErrorPath</key>
+    <string>$LOG</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>
+PLIST_EOF
+
+launchctl unload "$PLIST" 2>/dev/null || true
+launchctl load "$PLIST"
+
+printf 'Installed %s\n' "$LABEL"
+printf '  runs      daily at %02d:%02d\n' "$HOUR" "$MINUTE"
+printf '  command   .venv/bin/python scripts/capture.py free\n'
+printf '  log       %s\n' "$LOG"
+printf '  spends    nothing - paid capture stays manual\n\n'
+printf 'Check it:  ./scripts/install-daily-capture.sh --status\n'
+printf 'Remove it: ./scripts/install-daily-capture.sh --remove\n'
