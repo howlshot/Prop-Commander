@@ -2,12 +2,21 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
+# Memoized because connect() calls get_settings() on every one of the ~5,600
+# database opens a single game's ingest performs, and each call re-read this
+# file from disk. Only the file read is cached - get_settings() still consults
+# os.environ every time, so tests that point PROP_COMMANDER_DB at a temp
+# database keep working. Caching get_settings() itself instead would freeze the
+# first test's database for the whole session (measured: 164 of 350 tests fail).
+# Call load_dotenv.cache_clear() if a test ever needs the file re-read.
+@lru_cache(maxsize=1)
 def load_dotenv() -> None:
     for name in (".env.local", ".env"):
         path = ROOT / name

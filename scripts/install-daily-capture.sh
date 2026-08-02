@@ -109,6 +109,16 @@ cat > "$PLIST" <<PLIST_EOF
     <string>$LOG</string>
     <key>StandardErrorPath</key>
     <string>$LOG</string>
+    <!-- launchd gives a job 256 descriptors; an interactive shell here gets
+         1048576. That 4096x gap hid a connection leak for weeks, because every
+         manual run and all 350 tests had headroom the agent did not. The leak
+         itself is fixed in apps/api/app/db.py - this is only a seatbelt, sized
+         well above the ~400 descriptors a single game's ingest once peaked at. -->
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>8192</integer>
+    </dict>
     <key>ProcessType</key>
     <string>Background</string>
 </dict>
@@ -148,8 +158,18 @@ cat > "$AUTO_PLIST" <<AUTO_EOF
     <false/>
     <key>StandardOutPath</key>
     <string>$AUTO_LOG</string>
+    <!-- Errors go to their own file. When both streams shared one log, ten
+         crashed captures were buried inside routine "nothing to capture" output
+         and nobody noticed for a full day of spending. -->
     <key>StandardErrorPath</key>
-    <string>$AUTO_LOG</string>
+    <string>${AUTO_LOG%.log}.err</string>
+    <!-- See the note on the free agent above: 256 descriptors is launchd's
+         default and it is what killed this job. -->
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>8192</integer>
+    </dict>
     <key>ProcessType</key>
     <string>Background</string>
 </dict>

@@ -10,10 +10,40 @@ from typing import Any
 from .config import get_settings
 
 
+class _ClosingConnection(sqlite3.Connection):
+    """A connection that closes itself when its ``with`` block ends.
+
+    sqlite3's own ``__exit__`` commits or rolls back but deliberately leaves the
+    connection open, and refcounting cannot reclaim it: a Connection holds its
+    prepared-statement cache as a ``functools._lru_cache_wrapper``, and that
+    wrapper holds the Connection back. The cycle means only the garbage
+    collector can ever close the file, so descriptors pile up at one per
+    ``connect()`` until it happens to run. A single game's ingest makes ~5,600
+    of those calls and peaks near 400 live connections; under launchd's
+    256-descriptor limit the capture lost that race and died mid-ingest, after
+    the odds had already been paid for.
+
+    Committing before closing is the whole trick. ``close()`` on its own
+    discards the open transaction, and almost every write here relies on
+    sqlite3's implicit commit rather than an explicit one - closing first would
+    silently drop nearly every write in the application.
+
+    One caveat: ``with conn:`` used as a nested transaction block would close the
+    connection on exit. Nothing does that today; call ``conn.commit()`` if you
+    ever need one.
+    """
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        try:
+            return super().__exit__(exc_type, exc, tb)
+        finally:
+            self.close()
+
+
 def connect() -> sqlite3.Connection:
     settings = get_settings()
     settings.db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(settings.db_path)
+    conn = sqlite3.connect(settings.db_path, factory=_ClosingConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
@@ -181,6 +211,12 @@ def upgrade_schema(conn: sqlite3.Connection) -> None:
         "untracked_quota_gap INTEGER NOT NULL DEFAULT 0",
         "refresh_fingerprint TEXT",
         "duplicate_of_sync_run_id INTEGER",
+        # How many specific events this run was aimed at. Zero means a full-slate
+        # refresh, which supersedes what came before it; non-zero means the run
+        # only bought the games it named, so it adds to the board rather than
+        # replacing it. Without this the board could not tell the two apart and
+        # every per-game capture silently discarded the previous one.
+        "targeted_event_count INTEGER NOT NULL DEFAULT 0",
     ):
         _add_column(conn, "source_sync_runs", definition)
 

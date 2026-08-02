@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import gc
 import json
 import hashlib
+import logging
 import os
+import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -28,6 +31,8 @@ from .credit_budget import assess_spend
 from .queries import latest_sync, odds_quota_state
 from .temporal import projection_cutoff
 
+
+LOGGER = logging.getLogger(__name__)
 
 SOURCE = "the_odds_api"
 GAME_MARKETS = ("h2h", "spreads", "totals")
@@ -411,13 +416,19 @@ def _refresh_fingerprint(plan: MarketPlan, event_ids: list[str]) -> str:
 
 
 def _recent_duplicate(fingerprint: str) -> dict[str, Any] | None:
+    # Deliberately counts failed and still-'running' runs, not just successes.
+    # This guard exists to stop repeat spending, and a run that reached the
+    # vendor has already been charged for whether or not it finished. Filtering
+    # on success alone made every crashed run look novel: one game was bought
+    # seven times on identical fingerprints.
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=REFRESH_COOLDOWN_MINUTES)).isoformat()
     with connect() as conn:
         row = conn.execute(
             """
             SELECT id, started_at, market_mode, actual_credits
             FROM source_sync_runs
-            WHERE source = ? AND status = 'success' AND refresh_fingerprint = ?
+            WHERE source = ? AND status IN ('success', 'running', 'failed')
+              AND refresh_fingerprint = ?
               AND datetime(started_at) >= datetime(?)
             ORDER BY id DESC LIMIT 1
             """,
@@ -426,7 +437,13 @@ def _recent_duplicate(fingerprint: str) -> dict[str, Any] | None:
     return dict(row) if row else None
 
 
-def _acquire_refresh_lock(ttl_seconds: int = 1800) -> tuple[bool, str]:
+# Comfortably longer than the unattended agent's 30-minute tick. When the TTL
+# equalled the schedule interval, each lock expired exactly as the next tick
+# began, so it never once suppressed a repeat run.
+REFRESH_LOCK_TTL_SECONDS = 5400
+
+
+def _acquire_refresh_lock(ttl_seconds: int = REFRESH_LOCK_TTL_SECONDS) -> tuple[bool, str]:
     owner = f"odds-{os.getpid()}-{time.time_ns()}"
     expires = datetime.now(timezone.utc) + timedelta(seconds=ttl_seconds)
     try:
@@ -437,13 +454,23 @@ def _acquire_refresh_lock(ttl_seconds: int = 1800) -> tuple[bool, str]:
                 (expires.isoformat(), owner),
             )
         return True, owner
-    except Exception:
+    except sqlite3.IntegrityError:
+        # The only failure that genuinely means "someone else holds the lock".
         return False, owner
+    # Anything else - the database being unreachable, for instance - propagates.
+    # Swallowing it here reported descriptor exhaustion to the operator as
+    # "Another Odds refresh is already running", which sent them looking for a
+    # phantom concurrent run instead of the real failure.
 
 
 def _release_refresh_lock(owner: str) -> None:
-    with connect() as conn:
-        conn.execute("DELETE FROM scheduler_locks WHERE lock_name = 'odds_refresh' AND owner = ?", (owner,))
+    # Runs from a finally block, so it must never raise: if it does, it replaces
+    # the exception that actually killed the refresh and the real cause is lost.
+    try:
+        with connect() as conn:
+            conn.execute("DELETE FROM scheduler_locks WHERE lock_name = 'odds_refresh' AND owner = ?", (owner,))
+    except Exception:
+        LOGGER.warning("Could not release the odds refresh lock; it will expire on its own.", exc_info=True)
 
 
 def _sync_quota_summary(sync_run_id: int) -> dict[str, Any]:
@@ -484,9 +511,9 @@ def _insert_sync_run(
             """
             INSERT INTO source_sync_runs(
               source, sync_type, status, estimated_credits, market_mode, market_count, event_count,
-              refresh_fingerprint, duplicate_of_sync_run_id, metadata_json
+              refresh_fingerprint, duplicate_of_sync_run_id, targeted_event_count, metadata_json
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 SOURCE,
@@ -498,6 +525,9 @@ def _insert_sync_run(
                 estimate.get("event_count"),
                 refresh_fingerprint,
                 duplicate_of_sync_run_id,
+                # Recorded now because _finish_sync_run replaces metadata_json
+                # wholesale, so the estimate does not survive to completion.
+                len(estimate.get("target_event_ids") or []),
                 json_dumps({"estimate": estimate} if estimate else {}),
             ),
         )
@@ -505,15 +535,70 @@ def _insert_sync_run(
 
 
 def _finish_sync_run(sync_run_id: int, status: str, message: str, metadata: dict[str, Any] | None = None) -> None:
+    # This is the only thing standing between a crash and a row that says
+    # 'running' forever, and it is most needed exactly when the process is out of
+    # resources - so it retries once after reclaiming whatever the collector can.
+    # Ten paid captures once hung in 'running' because this call needed a
+    # database connection at the moment descriptors ran out.
+    for attempt in (1, 2):
+        try:
+            with connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE source_sync_runs
+                    SET status = ?, finished_at = CURRENT_TIMESTAMP, message = ?, metadata_json = ?
+                    WHERE id = ?
+                    """,
+                    (status, message, json_dumps(metadata or {}), sync_run_id),
+                )
+            return
+        except Exception:
+            if attempt == 1:
+                gc.collect()
+                continue
+            LOGGER.error(
+                "Could not record terminal status %r for sync run %s; the reaper will mark it abandoned.",
+                status,
+                sync_run_id,
+                exc_info=True,
+            )
+
+
+# Generous on purpose. A capture takes a minute or two, so anything still
+# 'running' after this long is dead - but setting it near the real run duration
+# would mark a live run failed and let a second paid refresh overlap it.
+STALE_RUN_MINUTES = 90
+
+
+def reap_stale_sync_runs() -> int:
+    """Close out runs that died before they could record their own failure.
+
+    Writing status='failed' needs a database connection, so a failure caused by
+    resource exhaustion cannot record itself. Without this, those rows stay
+    'running' forever and every consumer that reads the latest sync inherits the
+    lie.
+
+    finished_at is derived from started_at rather than stamped with the current
+    time: credit accounting buckets a run by date(COALESCE(finished_at,
+    started_at)), so stamping "now" would move a hung run's credits onto the day
+    of the cleanup and silently eat that day's ceiling.
+    """
     with connect() as conn:
-        conn.execute(
+        cur = conn.execute(
             """
             UPDATE source_sync_runs
-            SET status = ?, finished_at = CURRENT_TIMESTAMP, message = ?, metadata_json = ?
-            WHERE id = ?
+            SET status = 'failed',
+                finished_at = datetime(started_at, ?),
+                message = 'Abandoned: the process died before it could record a terminal status.'
+            WHERE source = ? AND status = 'running'
+              AND datetime(started_at) < datetime('now', ?)
             """,
-            (status, message, json_dumps(metadata or {}), sync_run_id),
+            (f"+{STALE_RUN_MINUTES} minutes", SOURCE, f"-{STALE_RUN_MINUTES} minutes"),
         )
+        reaped = int(cur.rowcount or 0)
+    if reaped:
+        LOGGER.warning("Marked %s abandoned sync run(s) as failed.", reaped)
+    return reaped
 
 
 def _save_raw_response(
@@ -952,6 +1037,9 @@ async def refresh_today(options: RefreshOptions | dict[str, Any] | None = None) 
         return {"status": "dry_run" if options.dry_run else "skipped", "planned": estimate, "warnings": estimate["warnings"]}
 
     _seed_market_table()
+    # Before anything reads run history - the duplicate guard and the credit
+    # ledger both do - settle any run that died without recording it.
+    reap_stale_sync_runs()
     preflight = _assert_refresh_allowed(options)
     settings = get_settings()
     if not settings.has_odds_key:
@@ -1131,6 +1219,7 @@ async def refresh_game(game_id: int, options: RefreshOptions | dict[str, Any] | 
     if game is None:
         raise ValueError("Game not found.")
 
+    reap_stale_sync_runs()
     estimate = _assert_refresh_allowed(options, event_count=1)
     settings = get_settings()
     if not settings.has_odds_key:

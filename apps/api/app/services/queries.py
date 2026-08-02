@@ -216,11 +216,24 @@ def _context_review_for_offer(
 # empties the board entirely.
 NON_INGESTING_SYNC_TYPES = ("quota_check",)
 
+# How far back the board will reach to gather other runs covering the same
+# slate. Wide enough for a slate bought game by game across an afternoon, or a
+# batch of targeted refreshes done in one sitting; short enough that a previous
+# day's captures never join the current board.
+BOARD_UNION_LOOKBACK_HOURS = 24
+
 
 def latest_sync(source: str | None = None, status: str | None = None) -> dict[str, Any] | None:
+    # A run that never reached a terminal status is not "the latest state" - it
+    # is a run that died without being able to say so. Ten of them once sat in
+    # 'running' forever and the Settings page reported the newest as an
+    # in-flight refresh hours after the process was gone. An explicit status
+    # argument still wins, so callers can ask for 'running' deliberately.
     exclude = " AND COALESCE(sync_type,'') NOT IN ({})".format(
         ",".join("?" for _ in NON_INGESTING_SYNC_TYPES)
     )
+    if not status:
+        exclude += " AND status IN ('success','failed')"
     with connect() as conn:
         if source and status:
             row = conn.execute(
@@ -500,37 +513,54 @@ def _latest_board_filter_state() -> dict[str, Any]:
             is not None
         )
         sync_run_ids = [int(sync["id"])]
-        if has_sync_rows and sync.get("sync_type") == "game" and not activation:
+        if has_sync_rows and not activation:
+            # Union every recent successful run, newest per game.
+            #
+            # This used to be gated on sync_type == 'game', on the assumption
+            # that a full 'today' refresh established the board and per-game
+            # 'game' refreshes topped it up. Unattended capture invalidated that:
+            # it buys one game at a time, each under its own sync_type='today'
+            # run, so the gate never fired and every capture REPLACED the board
+            # instead of adding to it. A four-game slate showed one game, then
+            # flipped to another, silently discarding paid data.
+            #
+            # The real distinction is whether a run was aimed at named events. A
+            # full-slate refresh re-fetches everything, so it supersedes what
+            # came before and becomes the boundary. Targeted runs - a 'game'
+            # refresh, or a per-game capture - only bought what they named, so
+            # they accumulate on top of that boundary. MAX per game_id keeps the
+            # freshest capture of each game and nothing older.
             boundary = conn.execute(
                 """
-                SELECT started_at
+                SELECT id
                 FROM source_sync_runs
                 WHERE source = 'the_odds_api'
-                  AND sync_type = 'today'
-                  AND id < ?
+                  AND COALESCE(sync_type,'') <> 'game'
+                  AND COALESCE(targeted_event_count, 0) = 0
+                  AND id <= ?
                 ORDER BY id DESC
                 LIMIT 1
                 """,
                 (sync["id"],),
             ).fetchone()
-            if boundary:
-                rows = conn.execute(
-                    """
-                    SELECT MAX(sr.id) AS sync_run_id
-                    FROM source_sync_runs sr
-                    JOIN player_prop_snapshots pps ON pps.sync_run_id = sr.id
-                    WHERE sr.source = 'the_odds_api'
-                      AND sr.sync_type = 'game'
-                      AND sr.status = 'success'
-                      AND sr.id <= ?
-                      AND datetime(sr.started_at) > datetime(?)
-                    GROUP BY pps.game_id
-                    ORDER BY sync_run_id
-                    """,
-                    (sync["id"], boundary["started_at"]),
-                ).fetchall()
-                if rows:
-                    sync_run_ids = [int(row["sync_run_id"]) for row in rows]
+            floor_id = int(boundary["id"]) if boundary else 0
+            rows = conn.execute(
+                """
+                SELECT MAX(sr.id) AS sync_run_id
+                FROM source_sync_runs sr
+                JOIN player_prop_snapshots pps ON pps.sync_run_id = sr.id
+                WHERE sr.source = 'the_odds_api'
+                  AND sr.status = 'success'
+                  AND sr.id <= ?
+                  AND sr.id >= ?
+                  AND datetime(sr.started_at) > datetime(?, ?)
+                GROUP BY pps.game_id
+                ORDER BY sync_run_id
+                """,
+                (sync["id"], floor_id, sync["started_at"], f"-{BOARD_UNION_LOOKBACK_HOURS} hours"),
+            ).fetchall()
+            if rows:
+                sync_run_ids = sorted({int(row["sync_run_id"]) for row in rows} | {int(sync["id"])})
     return {
         "sync": sync,
         "sync_run_ids": sync_run_ids,

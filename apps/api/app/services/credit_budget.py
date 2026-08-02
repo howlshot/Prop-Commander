@@ -19,9 +19,12 @@ worse than one that states the cost.
 
 from __future__ import annotations
 
+import json
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from ..config import get_settings
+from ..config import ROOT, get_settings
 
 # Player markets a T-60 capture buys. Game context is excluded because ESPN
 # publishes spread and total for free.
@@ -45,6 +48,58 @@ AUTO_RESERVE = 100
 # Once the activation sample is collected there is nothing left to buy.
 AUTO_STOP_AT_GAME_DATES = TARGET_T60_GAME_DATES
 
+# Every limit above is a budget test or a stop-on-success. None of them notices
+# that spending is producing nothing. Ten consecutive captures once paid in full
+# and died before writing a row, and no cap objected because none of them was
+# watching for failure - only the daily ceiling stopped it, forty credits later.
+AUTO_MAX_CONSECUTIVE_FAILURES = 2
+
+# Deliberately a file rather than a row. The failure this guards against was
+# resource exhaustion, where the database is precisely what cannot be opened -
+# a breaker that needs a connection to trip is no breaker at all.
+BREAKER_PATH = ROOT / "logs" / "auto-capture-breaker.json"
+
+
+def breaker_state() -> dict[str, Any]:
+    try:
+        return json.loads(BREAKER_PATH.read_text())
+    except (OSError, ValueError):
+        return {"consecutive_failures": 0, "in_flight": None}
+
+
+def _write_breaker(state: dict[str, Any]) -> None:
+    try:
+        BREAKER_PATH.parent.mkdir(parents=True, exist_ok=True)
+        BREAKER_PATH.write_text(json.dumps(state, indent=2, sort_keys=True))
+    except OSError:
+        # Never let bookkeeping stop a capture that is otherwise allowed.
+        pass
+
+
+def breaker_begin_attempt(label: str) -> dict[str, Any]:
+    """Record that a capture is about to spend, and settle the previous one.
+
+    The marker is written before the money goes out and cleared only on success,
+    so a process that dies outright - with no chance to run a handler - still
+    leaves evidence behind. Finding a marker still in place on the next tick is
+    what counts as a failure; nothing has to survive the crash to report it.
+    """
+    state = breaker_state()
+    if state.get("in_flight"):
+        state["consecutive_failures"] = int(state.get("consecutive_failures") or 0) + 1
+        state["last_failure"] = state.get("in_flight")
+    state["in_flight"] = {"label": label, "started_at": datetime.now(timezone.utc).isoformat()}
+    _write_breaker(state)
+    return state
+
+
+def breaker_record_success() -> None:
+    _write_breaker({"consecutive_failures": 0, "in_flight": None, "last_success": datetime.now(timezone.utc).isoformat()})
+
+
+def breaker_reset() -> None:
+    _write_breaker({"consecutive_failures": 0, "in_flight": None})
+
 
 def monthly_allowance() -> int:
     """Credits available per month. Defaults to the free tier."""
@@ -52,16 +107,41 @@ def monthly_allowance() -> int:
     return int(configured) if configured else 500
 
 
+# The owner's day, not the machine's. SQLite's date('now') is UTC, which in
+# America/Chicago rolls over at 19:00 - so a "daily" ceiling reset in the middle
+# of the evening slate and allowed two full allowances per real day.
+BUDGET_TIMEZONE = "America/Chicago"
+
+
+def _local_day_bounds_utc(now: datetime | None = None) -> tuple[str, str]:
+    """The current local day, expressed as UTC timestamps SQLite can compare."""
+    zone = ZoneInfo(BUDGET_TIMEZONE)
+    local_now = (now or datetime.now(timezone.utc)).astimezone(zone)
+    start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_local = start_local + timedelta(days=1)
+    fmt = "%Y-%m-%d %H:%M:%S"
+    return (
+        start_local.astimezone(timezone.utc).strftime(fmt),
+        end_local.astimezone(timezone.utc).strftime(fmt),
+    )
+
+
 def _credits_spent_today() -> int:
     from ..db import connect
 
+    start_utc, end_utc = _local_day_bounds_utc()
     with connect() as conn:
         row = conn.execute(
             """
-            SELECT COALESCE(SUM(COALESCE(actual_credits, requests_last, 0)), 0)
+            SELECT COALESCE(SUM(
+                COALESCE(NULLIF(actual_credits, 0), requests_last, estimated_credits, 0)
+            ), 0)
             FROM source_sync_runs
-            WHERE source='the_odds_api' AND date(COALESCE(finished_at, started_at)) = date('now')
-            """
+            WHERE source='the_odds_api'
+              AND datetime(COALESCE(finished_at, started_at)) >= datetime(?)
+              AND datetime(COALESCE(finished_at, started_at)) <  datetime(?)
+            """,
+            (start_utc, end_utc),
         ).fetchone()
     return int(row[0] or 0)
 
@@ -93,7 +173,12 @@ def auto_capture_allowance(*, estimated_credits: int) -> dict[str, Any]:
                 f"Would leave under the {AUTO_RESERVE}-credit manual reserve "
                 f"({remaining} remaining before this spend)."
             )
-    if used_this_month is not None and used_this_month + estimated_credits > AUTO_MONTHLY_CEILING:
+    if used_this_month is None:
+        # Previously this check was skipped when the vendor omitted the header,
+        # which removed the monthly ceiling silently - the opposite of how an
+        # unknown balance is treated two lines up.
+        blocks.append("Month-to-date usage is unknown; refusing to spend against an unmeasured ceiling.")
+    elif used_this_month + estimated_credits > AUTO_MONTHLY_CEILING:
         blocks.append(
             f"Monthly automated ceiling of {AUTO_MONTHLY_CEILING} would be exceeded "
             f"({used_this_month} used so far this month)."
@@ -107,6 +192,13 @@ def auto_capture_allowance(*, estimated_credits: int) -> dict[str, Any]:
             f"{dates_collected} independent game dates already collected; the activation "
             "sample is complete and there is nothing further to buy."
         )
+    breaker = breaker_state()
+    failures = int(breaker.get("consecutive_failures") or 0)
+    if failures >= AUTO_MAX_CONSECUTIVE_FAILURES:
+        blocks.append(
+            f"{failures} consecutive captures died without finishing; refusing to keep paying "
+            f"until someone looks. Clear it with: python scripts/capture.py reset-breaker"
+        )
     return {
         "allowed": not blocks,
         "blocked_by": blocks,
@@ -115,11 +207,13 @@ def auto_capture_allowance(*, estimated_credits: int) -> dict[str, Any]:
         "used_this_month": used_this_month,
         "spent_today": spent_today,
         "game_dates_collected": dates_collected,
+        "consecutive_failures": failures,
         "limits": {
             "monthly_ceiling": AUTO_MONTHLY_CEILING,
             "daily_ceiling": AUTO_DAILY_CEILING,
             "reserve": AUTO_RESERVE,
             "stop_at_game_dates": AUTO_STOP_AT_GAME_DATES,
+            "max_consecutive_failures": AUTO_MAX_CONSECUTIVE_FAILURES,
         },
     }
 

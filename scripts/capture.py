@@ -36,6 +36,10 @@ os.environ.setdefault("PROP_COMMANDER_DB", str(ROOT / "data" / "app.db"))
 from app.db import connect, init_db  # noqa: E402
 from app.services.credit_budget import (  # noqa: E402
     auto_capture_allowance,
+    breaker_begin_attempt,
+    breaker_record_success,
+    breaker_reset,
+    breaker_state,
     capture_cost_per_game,
     credit_budget_status,
 )
@@ -401,6 +405,9 @@ def cmd_auto(args: argparse.Namespace) -> int:
         return 0
 
     _rule("Capturing")
+    # Marked before the money goes out and cleared only on success, so a process
+    # that dies outright still leaves evidence that this attempt happened.
+    breaker_begin_attempt(", ".join(f"{e['away_team']} @ {e['home_team']}" for e, _ in pending))
     result = asyncio.run(
         refresh_today(
             {
@@ -412,6 +419,7 @@ def cmd_auto(args: argparse.Namespace) -> int:
             }
         )
     )
+    breaker_record_success()
     print(f"  status {result.get('status')}  props {result.get('props_inserted')}  sync {result.get('sync_run_id')}")
     for warning in (result.get("warnings") or [])[:5]:
         print(f"  ! {warning}")
@@ -427,11 +435,32 @@ def cmd_auto(args: argparse.Namespace) -> int:
     return 0
 
 
+# Long enough to cover the whole capture band (T-240 to T-30) with margin, so an
+# event can be bought at most once per slate.
+PURCHASE_LOOKBACK_HOURS = 12
+
+
 def _captured_event_ids() -> list[dict[str, Any]]:
-    """Games that already have a qualifying prospective sample."""
+    """Games that must not be bought again, from two signals unioned.
+
+    1. A qualifying prospective sample exists - the capture genuinely landed.
+    2. The event was already paid for recently, whatever became of the run.
+
+    The second signal is the one that matters. This guard used to rely on the
+    sample alone, which is written at the very end of ingest, while payment
+    happens near the start. Any failure in between left the event looking
+    un-bought, so the next tick bought it again - one game was purchased seven
+    times in an afternoon on identical fingerprints, for nothing. Keying on the
+    payment itself makes a crash cost one game instead of a day's budget.
+
+    The purchase record is the redacted request URL stored by _save_raw_response
+    immediately after the paid call returns, which is the earliest durable
+    evidence that money changed hands.
+    """
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=PURCHASE_LOOKBACK_HOURS)).isoformat()
     with connect() as conn:
-        return [
-            dict(row)
+        graded = {
+            row["source_event_id"]
             for row in conn.execute(
                 """
                 SELECT DISTINCT g.source_event_id
@@ -441,7 +470,36 @@ def _captured_event_ids() -> list[dict[str, Any]]:
                   AND g.source_event_id IS NOT NULL
                 """
             ).fetchall()
-        ]
+        }
+        purchased = {
+            row["source_event_id"]
+            for row in conn.execute(
+                """
+                SELECT DISTINCT g.source_event_id
+                FROM raw_api_responses r
+                JOIN games g ON r.request_url_redacted LIKE '%/events/' || g.source_event_id || '/odds%'
+                WHERE r.endpoint = 'event_odds'
+                  AND g.source_event_id IS NOT NULL
+                  AND datetime(r.ingested_at) >= datetime(?)
+                """,
+                (cutoff,),
+            ).fetchall()
+        }
+    return [{"source_event_id": event_id} for event_id in sorted(graded | purchased)]
+
+
+def cmd_reset_breaker(args: argparse.Namespace) -> int:
+    state = breaker_state()
+    failures = int(state.get("consecutive_failures") or 0)
+    if not failures and not state.get("in_flight"):
+        print("The breaker is already clear. Nothing to reset.")
+        return 0
+    print(f"Clearing breaker: {failures} consecutive failure(s) recorded.")
+    if state.get("last_failure"):
+        print(f"  last failure: {state['last_failure']}")
+    breaker_reset()
+    print("Cleared. Unattended capture may spend again.")
+    return 0
 
 
 def main() -> int:
@@ -454,6 +512,7 @@ def main() -> int:
     subparsers.add_parser("coverage", help="did we flag the players who sat out?")
     auto = subparsers.add_parser("auto", help="unattended: capture whatever is in the band, under hard caps")
     auto.add_argument("--skip-free", action="store_true", help="skip the free refresh step")
+    subparsers.add_parser("reset-breaker", help="clear the failure breaker after investigating a crash")
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
@@ -465,6 +524,7 @@ def main() -> int:
         "capture": cmd_capture,
         "coverage": cmd_coverage,
         "auto": cmd_auto,
+        "reset-breaker": cmd_reset_breaker,
     }[args.command](args)
 
 
