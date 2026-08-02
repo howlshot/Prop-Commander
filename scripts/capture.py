@@ -398,9 +398,21 @@ def cmd_auto(args: argparse.Namespace) -> int:
     print(f"  would spend     {cost} credits on {len(pending)} game(s)")
     print(f"  remaining       {allowance['remaining']}   used this month {allowance['used_this_month']}")
     print(f"  spent today     {allowance['spent_today']}   dates collected {allowance['game_dates_collected']}")
-    if not allowance["allowed"]:
+    blocked = list(allowance["blocked_by"])
+    if getattr(args, "override_daily_cap", False):
+        # Waives only the daily ceiling, and only when a human typed the flag.
+        # The case it exists for: a day whose allowance was consumed by runs that
+        # paid and produced nothing, where the owner decides the evening's games
+        # are worth more than the cap that is now protecting nothing. Every other
+        # limit - the reserve, the monthly ceiling, the failure breaker - still
+        # applies, and the unattended agent never passes this flag.
+        kept = [reason for reason in blocked if not reason.startswith("Daily ceiling")]
+        if len(kept) != len(blocked):
+            print(f"  OVERRIDE  daily ceiling waived by --override-daily-cap ({allowance['spent_today']} spent today)")
+        blocked = kept
+    if blocked:
         print("  REFUSED:")
-        for reason in allowance["blocked_by"]:
+        for reason in blocked:
             print(f"    - {reason}")
         return 0
 
@@ -512,6 +524,11 @@ def main() -> int:
     subparsers.add_parser("coverage", help="did we flag the players who sat out?")
     auto = subparsers.add_parser("auto", help="unattended: capture whatever is in the band, under hard caps")
     auto.add_argument("--skip-free", action="store_true", help="skip the free refresh step")
+    auto.add_argument(
+        "--override-daily-cap",
+        action="store_true",
+        help="waive only the daily ceiling for this run; every other limit still applies",
+    )
     subparsers.add_parser("reset-breaker", help="clear the failure breaker after investigating a crash")
     args = parser.parse_args()
     if not args.command:

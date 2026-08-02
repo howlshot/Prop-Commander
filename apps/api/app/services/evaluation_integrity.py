@@ -1117,8 +1117,23 @@ def capture_readiness_status() -> dict[str, Any]:
                 SELECT COUNT(*) AS prospective_samples,
                   SUM(CASE WHEN learning_eligible=1 THEN 1 ELSE 0 END) AS learning_eligible,
                   SUM(CASE WHEN learning_eligible=1 AND cluster_primary=1 THEN 1 ELSE 0 END) AS learning_primary,
-                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1 THEN game_date END) AS learning_dates
-                FROM model_evaluation_samples
+                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1
+                                      THEN COALESCE(slate_date, game_date) END) AS learning_dates
+                FROM (
+                  SELECT m.*,
+                    -- The activation gate counts independent game DATES because
+                    -- samples from one evening share an information environment
+                    -- and are not independent evidence. game_date is UTC, which
+                    -- rolls over at 7pm Chicago - mid-slate - so a 6pm and a
+                    -- 7:30pm tip on the same night counted as two dates and
+                    -- quietly inflated the independence the gate is meant to
+                    -- guarantee. Shifting to the league's own evening fixes it;
+                    -- the WNBA season runs entirely in daylight time, so the
+                    -- offset is constant.
+                    date(g.commence_time, '-5 hours') AS slate_date
+                  FROM model_evaluation_samples m
+                  LEFT JOIN games g ON g.id = m.game_id
+                )
                 WHERE sample_mode='prospective' AND t60_qualified=1
                 """
             ).fetchone()

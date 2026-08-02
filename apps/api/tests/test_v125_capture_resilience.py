@@ -242,6 +242,111 @@ def test_breaker_survives_a_corrupt_marker(tmp_path: Path, monkeypatch: pytest.M
     assert breaker_state()["consecutive_failures"] == 0
 
 
+# ----------------------------------------------------- targeted vs full refresh
+
+
+def test_a_targeted_run_records_that_it_was_targeted(temp_db: Path) -> None:
+    """The board decides supersede-vs-accumulate on this column.
+
+    The estimate is built from the refresh options, and target_event_ids was not
+    among the fields copied across - so a per-game capture reached the database
+    claiming to be a full-slate refresh, and the board went on discarding the
+    previous capture exactly as before.
+    """
+    from app.services.odds_api import _insert_sync_run
+
+    targeted = _insert_sync_run("today", {"target_event_ids": ["evt-a", "evt-b"], "estimated_total_credits": 8})
+    full = _insert_sync_run("today", {"estimated_total_credits": 40})
+    with connect() as conn:
+        rows = dict(
+            conn.execute(
+                "SELECT id, targeted_event_count FROM source_sync_runs WHERE id IN (?, ?)", (targeted, full)
+            ).fetchall()
+        )
+    assert rows[targeted] == 2
+    assert rows[full] == 0
+
+
+def test_refresh_options_carry_targets_into_the_estimate(temp_db: Path) -> None:
+    from app.services.odds_api import RefreshOptions, _assert_refresh_allowed
+
+    options = RefreshOptions(
+        market_mode="core_props_only",
+        confirm_spend_quota=True,
+        target_event_ids=("evt-a", "evt-b"),
+    )
+    estimate = _assert_refresh_allowed(options)
+    assert estimate.get("target_event_ids") == ["evt-a", "evt-b"]
+
+
+# --------------------------------------------------------- date independence
+
+
+def _eligible_sample(game_id: int, commence_time: str, player_seq: int) -> None:
+    from app.services.entity_matching import ensure_player
+
+    player = ensure_player("test", f"v125-p{player_seq}", f"Player {player_seq}")
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO games(id, source, source_event_id, sport, commence_time, home_team, away_team, status)
+            VALUES (?, 'the_odds_api', ?, 'WNBA', ?, 'Home', 'Away', 'scheduled')
+            """,
+            (game_id, f"evt-{game_id}", commence_time),
+        )
+        snapshot = int(
+            conn.execute(
+                """
+                INSERT INTO player_prop_snapshots(
+                  source, bookmaker, game_id, player_id, prop_type, line_value, market_key
+                )
+                VALUES ('the_odds_api', 'FanDuel', ?, ?, 'player_points', 15.5, 'player_points')
+                """,
+                (game_id, player),
+            ).lastrowid
+        )
+        conn.execute(
+            """
+            INSERT INTO model_evaluation_samples(
+              policy, sample_mode, game_id, player_id, prop_type, model_version, prop_snapshot_id,
+              target_time, decision_time, as_of_time, distance_seconds, selection_method,
+              created_at, updated_at, eligibility_status, pregame_eligible, t60_qualified,
+              availability_policy_default, hermes_reviewed, bookmaker_count, offer_count,
+              game_context_snapshot_json, capture_metadata_json, decision_snapshot_json,
+              evaluation_source_category, source_trust, learning_eligible, cluster_primary,
+              selection_snapshot_json, game_date
+            )
+            VALUES ('t60','prospective',?,?,'player_points','v3',?,?,?,?,0,'nearest',
+                    datetime('now'),datetime('now'),'eligible',1,1,0,0,1,1,'{}','{}','{}',
+                    'prospective_t60','primary',1,1,'{}', substr(?,1,10))
+            """,
+            (game_id, player, snapshot, commence_time, commence_time, commence_time, commence_time),
+        )
+
+
+def test_one_evening_counts_as_one_game_date(temp_db: Path) -> None:
+    """Two tips on the same night are not two independent dates.
+
+    game_date is UTC, which rolls over at 19:00 in Chicago - in the middle of a
+    slate. A 18:00 and a 19:30 tip on the same evening therefore landed on
+    different UTC dates and the activation gate counted them as two, overstating
+    the independence it exists to guarantee.
+    """
+    from app.services.evaluation_integrity import capture_readiness_status
+
+    _eligible_sample(9001, "2026-08-02T23:00:00Z", 1)  # 18:00 Chicago
+    _eligible_sample(9002, "2026-08-03T00:30:00Z", 2)  # 19:30 Chicago, same night
+    assert capture_readiness_status()["learning_eligible_game_dates"] == 1
+
+
+def test_separate_evenings_still_count_separately(temp_db: Path) -> None:
+    from app.services.evaluation_integrity import capture_readiness_status
+
+    _eligible_sample(9003, "2026-08-02T23:00:00Z", 1)
+    _eligible_sample(9004, "2026-08-03T23:00:00Z", 2)
+    assert capture_readiness_status()["learning_eligible_game_dates"] == 2
+
+
 def test_unknown_month_to_date_usage_blocks_instead_of_skipping(monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing vendor header used to remove the monthly ceiling silently."""
     monkeypatch.setattr(credit_budget, "_credits_spent_today", lambda: 0)

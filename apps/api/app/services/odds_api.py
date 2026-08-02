@@ -327,6 +327,11 @@ def _assert_refresh_allowed(options: RefreshOptions, event_count: int | None = N
         "include_h2h": options.include_h2h,
         "force": options.force,
         "custom_markets": list(options.custom_markets),
+        # Carried through so the estimate is scoped to what will actually be
+        # bought, and so the run records that it was targeted. Dropping it here
+        # made every per-game capture look like a full-slate refresh, which is
+        # what the board uses to decide whether a run supersedes or accumulates.
+        "target_event_ids": list(options.target_event_ids),
     }
     if event_count is not None:
         estimate_payload["event_count"] = event_count
