@@ -44,6 +44,7 @@ from app.services.credit_budget import (  # noqa: E402
     credit_budget_status,
 )
 from app.services.espn_game_odds import refresh_espn_game_context  # noqa: E402
+from app.services.grading import grade_final_games  # noqa: E402
 from app.services.evaluation_integrity import (  # noqa: E402
     PREGAME_MAX_MINUTES_TO_TIP,
     PREGAME_MIN_MINUTES_TO_TIP,
@@ -147,6 +148,18 @@ def cmd_free(_args: argparse.Namespace) -> int:
     )
     for warning in context.get("warnings") or []:
         print(f"  ! {warning}")
+
+    _rule("Grading finished games")
+    # Grading only ever ran from the API scheduler, which needs the dev server up.
+    # With captures running unattended, nothing scored them: three games' worth of
+    # paid prospective evidence sat ungraded, and the last grading of any kind was
+    # nine days earlier. It is pure local computation over data already fetched
+    # above, so it belongs here, next to the box scores it depends on.
+    graded = grade_final_games()
+    print(f"  newly graded props: {graded.get('graded')}   skipped: {graded.get('skipped')}")
+    readiness = capture_readiness_status()
+    print(f"  evidence: {readiness['message']}")
+
     print("\n  Run this before the paid capture so game context is already in place.")
     return 0
 
