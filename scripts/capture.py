@@ -56,7 +56,11 @@ from app.services.evaluation_integrity import (  # noqa: E402
 )
 from app.services.espn import refresh_recent  # noqa: E402
 from app.services.injuries import refresh_injuries  # noqa: E402
-from app.services.odds_api import refresh_quota_snapshot, refresh_today  # noqa: E402
+from app.services.odds_api import (  # noqa: E402
+    refresh_event_index,
+    refresh_quota_snapshot,
+    refresh_today,
+)
 from app.services.operator import run_operator_step  # noqa: E402
 
 LOCAL = ZoneInfo(os.environ.get("PROP_COMMANDER_TZ", "America/Chicago"))
@@ -139,6 +143,16 @@ def cmd_free(_args: argparse.Namespace) -> int:
     # to score. It costs nothing, so it belongs in the free routine.
     stats = asyncio.run(refresh_recent(days=STATS_REFRESH_DAYS))
     print(f"  games seen {stats.get('games_seen')}  player logs upserted {stats.get('logs_upserted')}")
+
+    _rule("Upcoming slate (free event index)")
+    # Must run before the context step below, which can only attach spread and
+    # total to games the board already knows about. Without this the board does
+    # not learn about a game until a paid capture buys it, so the free context
+    # job ran a slate too early every morning and matched nothing.
+    index = asyncio.run(refresh_event_index())
+    print(f"  status {index['status']}  games on the board {index.get('games_upserted', 0)}  credits {index.get('credits_spent', 0)}")
+    if index.get("reason"):
+        print(f"  ! {index['reason']}")
 
     _rule("Game context: spread and total (ESPN)")
     context = asyncio.run(refresh_espn_game_context(days_ahead=1))

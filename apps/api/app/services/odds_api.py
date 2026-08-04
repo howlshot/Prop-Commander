@@ -321,6 +321,55 @@ async def refresh_quota_snapshot() -> dict[str, Any]:
     }
 
 
+async def refresh_event_index() -> dict[str, Any]:
+    """Put the upcoming slate on the board without buying any odds.
+
+    The /events endpoint returns fixtures with no prices and does not count
+    against the quota. Seeding from it is what lets the free ESPN game-context
+    job work at all: that job attaches spread and total to games the board
+    already knows about, and until now the board only learned about a game when
+    a paid capture bought it. Every morning the context job therefore ran a
+    slate too early, matched nothing, and the two credits per game that ESPN
+    gives away were paid to the odds feed instead.
+
+    Upserts are keyed on (source, source_event_id), so a later paid refresh
+    updates these rows rather than duplicating them.
+    """
+    settings = get_settings()
+    if not settings.has_odds_key:
+        return {"status": "skipped", "reason": "No Odds API key is configured.", "games_upserted": 0}
+    url = f"{settings.odds_api_base_url}/v4/sports/{settings.odds_api_sport_key}/events"
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            response = await client.get(url, params={"apiKey": settings.odds_api_key, "dateFormat": "iso"})
+        response.raise_for_status()
+        events = response.json()
+    except Exception as exc:
+        return {"status": "failed", "reason": redact_url(str(exc)), "games_upserted": 0}
+
+    upserted = 0
+    for event in events or []:
+        if not event.get("id"):
+            continue
+        _upsert_game(event)
+        upserted += 1
+
+    # Recorded as non-ingesting: it carries no props, and a successful run of the
+    # trusted source with no props would otherwise be selected as the board and
+    # empty it - the exact failure a free quota probe caused once already.
+    spent = int(response.headers.get("x-requests-last") or 0)
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_sync_runs(
+              source, sync_type, status, message, started_at, finished_at, actual_credits, estimated_credits
+            ) VALUES (?, 'event_index', 'success', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 0, 0)
+            """,
+            (SOURCE, f"Free event index; {upserted} games on the board, no credits consumed."),
+        )
+    return {"status": "success", "games_upserted": upserted, "credits_spent": spent}
+
+
 def _assert_refresh_allowed(options: RefreshOptions, event_count: int | None = None) -> dict[str, Any]:
     estimate_payload: dict[str, Any] = {
         "market_mode": options.market_mode,

@@ -214,7 +214,7 @@ def _context_review_for_offer(
 # They must never be mistaken for the latest board: a free quota probe is a
 # successful run of the trusted source that carries no props, and selecting it
 # empties the board entirely.
-NON_INGESTING_SYNC_TYPES = ("quota_check",)
+NON_INGESTING_SYNC_TYPES = ("quota_check", "event_index")
 
 # How far back the board will reach to gather other runs covering the same
 # slate. Wide enough for a slate bought game by game across an afternoon, or a
@@ -530,18 +530,24 @@ def _latest_board_filter_state() -> dict[str, Any]:
             # refresh, or a per-game capture - only bought what they named, so
             # they accumulate on top of that boundary. MAX per game_id keeps the
             # freshest capture of each game and nothing older.
+            # Only a run that actually ingests can reset the board. Free probes
+            # write successful rows carrying nothing, and they fire every few
+            # minutes - left in, the boundary was always seconds old and no
+            # earlier capture could ever survive it. Three games captured in one
+            # evening showed up as one.
+            non_ingesting = ("game", *NON_INGESTING_SYNC_TYPES)
             boundary = conn.execute(
                 """
                 SELECT id
                 FROM source_sync_runs
                 WHERE source = 'the_odds_api'
-                  AND COALESCE(sync_type,'') <> 'game'
+                  AND COALESCE(sync_type,'') NOT IN ({})
                   AND COALESCE(targeted_event_count, 0) = 0
                   AND id <= ?
                 ORDER BY id DESC
                 LIMIT 1
-                """,
-                (sync["id"],),
+                """.format(",".join("?" for _ in non_ingesting)),
+                (*non_ingesting, sync["id"]),
             ).fetchone()
             floor_id = int(boundary["id"]) if boundary else 0
             rows = conn.execute(

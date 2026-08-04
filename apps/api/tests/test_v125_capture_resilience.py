@@ -279,6 +279,80 @@ def test_refresh_options_carry_targets_into_the_estimate(temp_db: Path) -> None:
     assert estimate.get("target_event_ids") == ["evt-a", "evt-b"]
 
 
+def test_free_probes_between_captures_do_not_split_the_board(temp_db: Path) -> None:
+    """A quota probe must not end the slate the board is assembling.
+
+    The board resets its union at the last full-slate refresh. Free probes write
+    successful runs that ingest nothing and fire every few minutes, so counting
+    them as a reset meant the boundary was always seconds old and no earlier
+    capture could survive it. Three games captured across one evening rendered
+    as one, and the other two - already paid for - were invisible.
+    """
+    from app.services.entity_matching import ensure_player
+    from app.services.queries import dashboard
+
+    def _probe() -> None:
+        with connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO source_sync_runs(source, sync_type, status, started_at, finished_at)
+                VALUES ('the_odds_api','quota_check','success', datetime('now'), datetime('now'))
+                """
+            )
+
+    def _capture(seq: int) -> int:
+        player = ensure_player("test", f"v125-board-{seq}", f"Board Player {seq}")
+        with connect() as conn:
+            game = int(
+                conn.execute(
+                    """
+                    INSERT INTO games(source, source_event_id, sport, commence_time, home_team, away_team, status)
+                    VALUES ('the_odds_api', ?, 'WNBA', ?, ?, ?, 'scheduled')
+                    """,
+                    (f"board-evt-{seq}", f"2026-09-0{seq}T23:00:00Z", f"Home {seq}", f"Away {seq}"),
+                ).lastrowid
+            )
+            run = int(
+                conn.execute(
+                    """
+                    INSERT INTO source_sync_runs(
+                      source, sync_type, status, started_at, finished_at, targeted_event_count
+                    )
+                    VALUES ('the_odds_api','today','success', datetime('now'), datetime('now'), 1)
+                    """
+                ).lastrowid
+            )
+            conn.execute(
+                """
+                INSERT INTO player_prop_snapshots(
+                  source, bookmaker, game_id, player_id, prop_type, line_value, market_key, sync_run_id
+                )
+                VALUES ('the_odds_api','FanDuel',?,?,'player_points',15.5,'player_points',?)
+                """,
+                (game, player, run),
+            )
+        return game
+
+    # A full-slate refresh establishes the boundary, then two targeted captures
+    # with free probes interleaved exactly as the live agent produces them.
+    with connect() as conn:
+        conn.execute(
+            """
+            INSERT INTO source_sync_runs(source, sync_type, status, started_at, finished_at, targeted_event_count)
+            VALUES ('the_odds_api','today','success', datetime('now'), datetime('now'), 0)
+            """
+        )
+    _probe()
+    first = _capture(1)
+    _probe()
+    _probe()
+    second = _capture(2)
+    _probe()
+
+    board = dashboard()
+    assert {int(prop["game_id"]) for prop in board["props"]} == {first, second}
+
+
 # --------------------------------------------------------- date independence
 
 
