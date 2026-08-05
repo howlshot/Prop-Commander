@@ -32,7 +32,6 @@ ESPN_CONTEXT_BOOKMAKER_TITLE = "ESPN Pickcenter"
 SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/scoreboard"
 SUMMARY_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/summary"
 REQUEST_TIMEOUT_SECONDS = 25
-USER_AGENT = "PropCommander/1.2 (game-context)"
 
 
 def espn_context_bookmaker_id() -> int | None:
@@ -192,7 +191,13 @@ async def refresh_espn_game_context(*, days_ahead: int = 1) -> dict[str, Any]:
     ]
     events: list[dict[str, Any]] = []
     try:
-        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS, headers={"User-Agent": USER_AGENT}) as client:
+        # No User-Agent header on purpose. ESPN's site API began returning 403 to
+        # this one while serving the same URL fine with no UA at all - verified
+        # three times each way. The other two ESPN callers here never set one,
+        # which is why box scores and availability kept working while only game
+        # context broke. Sending nothing is both what works and the honest thing
+        # to send; a spoofed browser string would be a lie that also gets blocked.
+        async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
             seen_event_ids: set[str] = set()
             for date_text in dates:
                 response = await client.get(SCOREBOARD_URL, params={"dates": date_text})
