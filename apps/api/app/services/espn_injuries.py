@@ -35,7 +35,6 @@ from .injuries import _insert_report, normalize_status, upsert_status_snapshot
 ESPN_SOURCE = "espn"
 ESPN_INJURY_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/wnba/injuries"
 REQUEST_TIMEOUT_SECONDS = 25
-USER_AGENT = "PropCommander/1.2 (availability)"
 
 # Statuses ESPN is known to emit. Anything outside this set still flows through
 # normalize_status, but is counted so an unexpected vocabulary shows up as a
@@ -149,8 +148,14 @@ async def refresh_espn_injuries(*, url: str | None = None) -> dict[str, Any]:
     target = url or ESPN_INJURY_URL
     fetched_at = _now()
     try:
+        # No User-Agent header. ESPN's site API returns 403 when one is sent and
+        # 200 when none is. The sibling game-context module was fixed for this on
+        # 2026-08-05; that commit claimed availability was unaffected, which was
+        # wrong - the header here is set on the request rather than the client,
+        # so a check of the AsyncClient constructor alone missed it, and this feed
+        # had already been dark for a day.
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
-            response = await client.get(target, headers={"User-Agent": USER_AGENT})
+            response = await client.get(target)
         response.raise_for_status()
         payload = response.json()
     except Exception as exc:  # network, HTTP, or JSON decode
@@ -169,6 +174,7 @@ async def refresh_espn_injuries(*, url: str | None = None) -> dict[str, Any]:
     rows, warnings = parse_espn_injuries(payload)
     inserted = 0
     matched_rows: list[dict[str, Any]] = []
+    matched_player_ids: list[int] = []
     unmatched: list[dict[str, Any]] = []
     for row in rows:
         player_id = _player_by_espn_id(row.get("espn_athlete_id")) or _player_by_name(row.get("player_name"))
@@ -201,6 +207,32 @@ async def refresh_espn_injuries(*, url: str | None = None) -> dict[str, Any]:
         if stored:
             inserted += 1
             matched_rows.append(row)
+            matched_player_ids.append(int(player_id))
+
+    # A player who has dropped off the injury report has returned. Nothing else
+    # ever says so, and without this an 'out' flag lives forever: teammates keep
+    # getting minutes redistributed around an absence that ended days ago, which
+    # is the exact error the absence work exists to remove, applied backwards.
+    #
+    # Guarded on rows being non-empty so a dark or empty feed is never read as
+    # "the whole league is healthy". If nothing matched, the NOT IN comparison
+    # against an empty set updates nothing, which is the safe direction.
+    expired = 0
+    if rows and matched_player_ids:
+        placeholders = ",".join("?" for _ in matched_player_ids)
+        with connect() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE player_status_snapshots
+                SET expired_at = ?, freshness_status = 'stale', updated_at = CURRENT_TIMESTAMP
+                WHERE source = ? AND expired_at IS NULL AND player_id IS NOT NULL
+                  AND player_id NOT IN ({placeholders})
+                """,
+                (fetched_at, ESPN_SOURCE, *matched_player_ids),
+            )
+            expired = int(cur.rowcount or 0)
+    if expired:
+        warnings.append(f"{expired} player(s) dropped off the injury report and were marked returned.")
 
     status = "success"
     if not rows:
@@ -246,6 +278,7 @@ async def refresh_espn_injuries(*, url: str | None = None) -> dict[str, Any]:
         "report_id": report_id,
         "status": status,
         "statuses_inserted": inserted,
+        "statuses_expired": expired,
         "entries_parsed": len(rows),
         "matched": inserted,
         "unmatched": unmatched,

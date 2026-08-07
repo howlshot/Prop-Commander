@@ -328,3 +328,79 @@ def test_report_payload_records_what_was_seen(temp_db: Path, fake_feed) -> None:
     assert payload["matched"] == 1
     assert payload["status_counts"] == {"out": 1}
     assert payload["unmatched"]
+
+
+# --------------------------------------------------------------------------- #
+# Return signal: dropping off the report means the player is back
+# --------------------------------------------------------------------------- #
+
+
+def test_dropping_off_the_report_expires_the_absence(temp_db: Path, fake_feed) -> None:
+    """The feed's silence about a player is the only signal that they returned.
+
+    Nothing else ever retires an 'out' flag. Without this the absence is
+    permanent: teammates keep getting minutes redistributed around a player who
+    came back days ago, which is the error the absence model exists to remove,
+    applied in reverse. Measured on live data before the fix - Kelsey Plum was
+    flagged out on 08-03 and played on 08-04, and five of thirty-eight flagged
+    players had already returned.
+    """
+    ensure_player("espn", "44334", "Te-Hina Paopao")
+    ensure_player("espn", "55555", "Rotation Regular")
+
+    fake_feed(payload=_payload())
+    _run(refresh_espn_injuries())
+    with connect() as conn:
+        live = conn.execute(
+            "SELECT COUNT(DISTINCT player_id) FROM player_status_snapshots "
+            "WHERE source='espn' AND expired_at IS NULL AND status IN ('out','questionable')"
+        ).fetchone()[0]
+    assert live == 2
+
+    # Paopao is still hurt; Rotation Regular has dropped off the report.
+    fake_feed(
+        payload=_payload(
+            [
+                {
+                    "id": "1",
+                    "status": "Out",
+                    "date": "2026-08-02T21:27Z",
+                    "athlete": {"id": "44334", "displayName": "Te-Hina Paopao"},
+                    "details": {"type": "Leg", "side": "Right"},
+                }
+            ]
+        )
+    )
+    result = _run(refresh_espn_injuries())
+
+    assert result["statuses_expired"] >= 1
+    with connect() as conn:
+        still_out = [
+            row["player_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT player_id FROM player_status_snapshots "
+                "WHERE source='espn' AND expired_at IS NULL AND status IN ('out','questionable')"
+            ).fetchall()
+        ]
+    assert len(still_out) == 1
+
+
+def test_a_dark_feed_never_clears_the_injury_list(temp_db: Path, fake_feed) -> None:
+    """An empty or failed fetch must not be read as 'the whole league is healthy'.
+
+    This is the dangerous direction of the same mechanism: silence from a broken
+    feed looks identical to silence about a recovered player.
+    """
+    ensure_player("espn", "44334", "Te-Hina Paopao")
+    fake_feed(payload=_payload())
+    _run(refresh_espn_injuries())
+
+    fake_feed(payload={"timestamp": "2026-08-05T00:00Z", "injuries": []})
+    result = _run(refresh_espn_injuries())
+    assert result["status"] == "failed"
+    with connect() as conn:
+        live = conn.execute(
+            "SELECT COUNT(*) FROM player_status_snapshots "
+            "WHERE source='espn' AND expired_at IS NULL AND status IN ('out','questionable')"
+        ).fetchone()[0]
+    assert live >= 1, "a dark feed cleared the injury list"
