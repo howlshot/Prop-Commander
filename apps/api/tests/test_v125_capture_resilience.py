@@ -396,6 +396,12 @@ def _eligible_sample(game_id: int, commence_time: str, player_seq: int) -> None:
             """,
             (game_id, player, snapshot, commence_time, commence_time, commence_time, commence_time),
         )
+        # Graded, because only a graded sample counts toward the activation gate.
+        conn.execute(
+            "INSERT INTO outcomes(prop_snapshot_id, actual_value, result, graded_at) "
+            "VALUES (?, 20.0, 'over', datetime('now'))",
+            (snapshot,),
+        )
 
 
 def test_one_evening_counts_as_one_game_date(temp_db: Path) -> None:

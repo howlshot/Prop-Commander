@@ -130,51 +130,83 @@ def cmd_status(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _step(title: str, run) -> tuple[bool, Any]:
+    """Run one free step, reporting failure without aborting the rest.
+
+    These steps are independent, and one of them - grading - needs no network at
+    all. When they were chained bare, a single unreachable host took down
+    everything after it: a DNS failure at 10:00, before the machine's network was
+    up, skipped grading entirely even though it only reads the local database.
+    A step that cannot run should cost its own output, not the whole routine.
+    """
+    _rule(title)
+    try:
+        return True, run()
+    except Exception as exc:
+        print(f"  FAILED: {exc}")
+        return False, None
+
+
 def cmd_free(_args: argparse.Namespace) -> int:
     """Everything that costs nothing. Safe to run as often as you like."""
-    _rule("Availability (ESPN)")
-    availability = asyncio.run(refresh_injuries())
-    print(f"  status {availability['status']}  parsed {availability.get('entries_parsed')}  matched {availability.get('matched')}")
-    for warning in availability.get("warnings") or []:
-        print(f"  ! {warning}")
+    failures: list[str] = []
 
-    _rule("Box scores (ESPN)")
+    ok, availability = _step("Availability (ESPN)", lambda: asyncio.run(refresh_injuries()))
+    if ok:
+        print(f"  status {availability['status']}  parsed {availability.get('entries_parsed')}  matched {availability.get('matched')}")
+        for warning in availability.get("warnings") or []:
+            print(f"  ! {warning}")
+    else:
+        failures.append("availability")
+
     # Without this the logs fall behind, grading stalls, and coverage has no games
     # to score. It costs nothing, so it belongs in the free routine.
-    stats = asyncio.run(refresh_recent(days=STATS_REFRESH_DAYS))
-    print(f"  games seen {stats.get('games_seen')}  player logs upserted {stats.get('logs_upserted')}")
+    ok, stats = _step("Box scores (ESPN)", lambda: asyncio.run(refresh_recent(days=STATS_REFRESH_DAYS)))
+    if ok:
+        print(f"  games seen {stats.get('games_seen')}  player logs upserted {stats.get('logs_upserted')}")
+    else:
+        failures.append("box scores")
 
-    _rule("Upcoming slate (free event index)")
     # Must run before the context step below, which can only attach spread and
     # total to games the board already knows about. Without this the board does
     # not learn about a game until a paid capture buys it, so the free context
     # job ran a slate too early every morning and matched nothing.
-    index = asyncio.run(refresh_event_index())
-    print(f"  status {index['status']}  games on the board {index.get('games_upserted', 0)}  credits {index.get('credits_spent', 0)}")
-    if index.get("reason"):
-        print(f"  ! {index['reason']}")
+    ok, index = _step("Upcoming slate (free event index)", lambda: asyncio.run(refresh_event_index()))
+    if ok:
+        print(f"  status {index['status']}  games on the board {index.get('games_upserted', 0)}  credits {index.get('credits_spent', 0)}")
+        if index.get("reason"):
+            print(f"  ! {index['reason']}")
+    else:
+        failures.append("event index")
 
-    _rule("Game context: spread and total (ESPN)")
-    context = asyncio.run(refresh_espn_game_context(days_ahead=1))
-    print(
-        f"  status {context['status']}  games updated {context['games_updated']}  "
-        f"credits saved {context['estimated_credits_saved']}"
+    ok, context = _step(
+        "Game context: spread and total (ESPN)", lambda: asyncio.run(refresh_espn_game_context(days_ahead=1))
     )
-    for warning in context.get("warnings") or []:
-        print(f"  ! {warning}")
+    if ok:
+        print(
+            f"  status {context['status']}  games updated {context['games_updated']}  "
+            f"credits saved {context['estimated_credits_saved']}"
+        )
+        for warning in context.get("warnings") or []:
+            print(f"  ! {warning}")
+    else:
+        failures.append("game context")
 
-    _rule("Grading finished games")
-    # Grading only ever ran from the API scheduler, which needs the dev server up.
-    # With captures running unattended, nothing scored them: three games' worth of
-    # paid prospective evidence sat ungraded, and the last grading of any kind was
-    # nine days earlier. It is pure local computation over data already fetched
-    # above, so it belongs here, next to the box scores it depends on.
-    graded = grade_final_games()
-    print(f"  newly graded props: {graded.get('graded')}   skipped: {graded.get('skipped')}")
-    readiness = capture_readiness_status()
-    print(f"  evidence: {readiness['message']}")
+    # Grading only ever ran from the API scheduler, which needs the dev server up,
+    # so nothing scored the captures for nine days. It is pure local computation
+    # over data already fetched above, which is also why it must not be skipped
+    # when a network step fails.
+    ok, graded = _step("Grading finished games", grade_final_games)
+    if ok:
+        print(f"  newly graded props: {graded.get('graded')}   skipped: {graded.get('skipped')}")
+        print(f"  evidence: {capture_readiness_status()['message']}")
+    else:
+        failures.append("grading")
 
-    print("\n  Run this before the paid capture so game context is already in place.")
+    if failures:
+        print(f"\n  {len(failures)} step(s) failed: {', '.join(failures)}. The rest completed.")
+        return 1
+    return 0
     return 0
 
 

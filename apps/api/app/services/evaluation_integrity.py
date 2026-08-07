@@ -1116,11 +1116,27 @@ def capture_readiness_status() -> dict[str, Any]:
                 """
                 SELECT COUNT(*) AS prospective_samples,
                   SUM(CASE WHEN learning_eligible=1 THEN 1 ELSE 0 END) AS learning_eligible,
-                  SUM(CASE WHEN learning_eligible=1 AND cluster_primary=1 THEN 1 ELSE 0 END) AS learning_primary,
-                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1
-                                      THEN COALESCE(slate_date, game_date) END) AS learning_dates
+                  SUM(CASE WHEN learning_eligible=1 AND cluster_primary=1 THEN 1 ELSE 0 END)
+                    AS captured_primary,
+                  SUM(CASE WHEN learning_eligible=1 AND cluster_primary=1 AND graded=1 THEN 1 ELSE 0 END)
+                    AS learning_primary,
+                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1 AND graded=1
+                                      THEN COALESCE(slate_date, game_date) END) AS learning_dates,
+                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1 AND graded=1
+                                      THEN player_id || '-' || game_id END) AS learning_player_games,
+                  COUNT(DISTINCT CASE WHEN learning_eligible=1 AND cluster_primary=1 AND graded=1
+                                      THEN game_id END) AS learning_games,
+                  SUM(CASE WHEN learning_eligible=1 AND cluster_primary=1 AND graded=0 THEN 1 ELSE 0 END)
+                    AS awaiting_grade
                 FROM (
                   SELECT m.*,
+                    -- Only a graded sample is evidence. Counting captures instead
+                    -- overstated progress by the entire backlog whenever grading
+                    -- fell behind - and it silently fell behind for nine days.
+                    CASE WHEN EXISTS (
+                      SELECT 1 FROM outcomes o
+                      WHERE o.prop_snapshot_id = m.prop_snapshot_id AND o.actual_value IS NOT NULL
+                    ) THEN 1 ELSE 0 END AS graded,
                     -- The activation gate counts independent game DATES because
                     -- samples from one evening share an information environment
                     -- and are not independent evidence. game_date is UTC, which
@@ -1150,7 +1166,10 @@ def capture_readiness_status() -> dict[str, Any]:
         )
     learning_primary = int(totals.get("learning_primary") or 0)
     learning_dates = int(totals.get("learning_dates") or 0)
-    chain_proven = learning_primary > 0
+    # The capture chain is proven the moment it produces a learning-eligible
+    # primary. Grading is a separate downstream step, so a captured-but-ungraded
+    # sample still proves capture works - it just does not count as evidence yet.
+    chain_proven = int(totals.get("captured_primary") or 0) > 0
     return {
         "chain_proven": chain_proven,
         "trusted_immutable_decisions": trusted_decisions,
@@ -1158,13 +1177,25 @@ def capture_readiness_status() -> dict[str, Any]:
         "learning_eligible_samples": int(totals.get("learning_eligible") or 0),
         "learning_eligible_cluster_primary": learning_primary,
         "learning_eligible_game_dates": learning_dates,
+        # Reported alongside the row count because the row count is not a count of
+        # independent observations. Up to three props share one player-game and so
+        # one minutes outcome; a whole slate shares one information environment.
+        # 364 rows was 147 player-games from 14 games - roughly an order of
+        # magnitude less evidence than the headline implies.
+        "learning_eligible_player_games": int(totals.get("learning_player_games") or 0),
+        "learning_eligible_games": int(totals.get("learning_games") or 0),
+        "awaiting_grade": int(totals.get("awaiting_grade") or 0),
         "required_samples": 200,
         "required_game_dates": 20,
         "samples_remaining": max(0, 200 - learning_primary),
         "game_dates_remaining": max(0, 20 - learning_dates),
         "message": (
-            f"{learning_primary} of 200 learning-eligible cluster-primary samples across "
-            f"{learning_dates} of 20 game dates."
+            f"{learning_primary} of 200 graded cluster-primary samples across "
+            f"{learning_dates} of 20 game dates "
+            f"({int(totals.get('learning_player_games') or 0)} player-games, "
+            f"{int(totals.get('learning_games') or 0)} games"
+            + (f", {int(totals.get('awaiting_grade') or 0)} awaiting grade" if totals.get("awaiting_grade") else "")
+            + ")."
             if chain_proven
             else (
                 "The trusted capture chain has never produced a learning-eligible sample. "
