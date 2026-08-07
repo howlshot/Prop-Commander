@@ -14,10 +14,28 @@ Prop Commander projects WNBA player-prop outcomes and compares them to sportsboo
 question the whole system exists to answer is whether its projections know anything the market
 does not.
 
-They do not. On 1,010 graded samples across 13 game dates, a joint logistic fit gives the market
-a coefficient of 1.129 and the model a coefficient of 0.055 with a 95% date-bootstrap confidence
-interval of [-0.139, +0.359]. Adding the model's probability to the market's makes out-of-sample
-predictions **worse**, not better. Conditional on the price, the model contributes nothing.
+They do not. Fit a logistic model of the outcome on both the market's price and the model's
+probability, and ask what the model's coefficient is once the price is already in the equation.
+It is indistinguishable from zero. Adding the model's probability to the market's makes
+out-of-sample predictions **worse**, not better.
+
+This was measured on two different row selections, and the conclusion is the same on both:
+
+| Universe | n / dates | market coef | model coef | model 95% CI |
+| --- | --- | --- | --- | --- |
+| Frozen decision records | 513 / 6 | +0.445 | +0.137 | [-0.187, +0.546] |
+| Broader stored projections | 1,010 / 13 | +1.129 | +0.055 | [-0.139, +0.359] |
+
+The first row is the stricter set — only props with an immutable `prediction_decisions` row, one
+per player-market-game — and it is the one independently reproduced with a converged BFGS solve
+and a 2,000-draw date bootstrap. The second comes from a wider selection using stored projections
+and is reported as supporting evidence, not as the primary result.
+
+The market coefficient differing between the two (0.445 versus 1.129) is itself informative. A
+well-calibrated market should sit near 1.0. On the smaller, more recent set it does not, which is
+the same small-sample instability that made the market look worse than a coin flip on the 4-date
+prospective sample. It is a reason to distrust precision at this scale, not a reason to doubt the
+direction: **on both selections the model's coefficient is small and its interval contains zero.**
 
 That result is not a near miss to be closed with tuning. Every route to closing it was tested
 and every one is shut:
@@ -212,12 +230,17 @@ Absent that, this project is complete and correctly answered.
 
 ## Appendix: key measurements
 
+Measurements marked **(reproduced)** were re-derived independently from the database with a
+converged solver, separately from the analysis that first produced them. The rest are single-source
+and should be read as such.
+
 | Measurement | Value | Sample |
 | --- | --- | --- |
-| Market Brier (no-vig) | 0.2464 | 1,010 rows / 13 dates |
-| Production model Brier | 0.2556 | 1,010 rows / 13 dates |
+| Market Brier (no-vig) | 0.2506 **(reproduced)** / 0.2464 | 513 / 6 dates; 1,010 / 13 dates |
+| Production model Brier | 0.2559 **(reproduced)** / 0.2556 | 513 / 6 dates; 1,010 / 13 dates |
 | Coin-flip baseline | 0.2500 | — |
-| Model coefficient given market | 0.055, CI [-0.139, +0.359] | 1,010 rows / 13 dates |
+| Model coefficient given market | +0.137, CI [-0.187, +0.546] **(reproduced)** | 513 rows / 6 dates |
+| Model coefficient given market | +0.055, CI [-0.139, +0.359] | 1,010 rows / 13 dates |
 | Out-of-sample Brier, market alone | 0.2468 | leave-one-slate-out |
 | Out-of-sample Brier, market + model | 0.2472 (worse) | leave-one-slate-out |
 | Error variance: rate / minutes / cov | 0.807 / 0.155 / 0.038 | 1,010 rows |
@@ -232,3 +255,36 @@ Absent that, this project is complete and correctly answered.
 Confidence intervals are date-bootstrapped, because samples within a slate are not independent.
 Where a sample is small enough that the interval is uninformative, that is stated rather than
 suppressed.
+
+---
+
+## Reproducing the primary result
+
+The decisive figure — the model's coefficient once the market price is already in the equation —
+is reproducible from the database with the row selection below. One row per
+(game, player, prop type, line); pushes excluded; slate date shifted five hours so a late tip does
+not land on the next UTC day.
+
+```sql
+SELECT d.probability_more, d.market_probability_more, o.actual_value, s.line_value,
+       date(g.commence_time,'-5 hours') AS slate
+FROM prediction_decisions d
+JOIN player_prop_snapshots s ON s.id = d.prop_snapshot_id
+JOIN outcomes o             ON o.prop_snapshot_id = s.id
+JOIN games g                ON g.id = s.game_id
+WHERE d.probability_more IS NOT NULL
+  AND d.market_probability_more IS NOT NULL
+  AND o.actual_value IS NOT NULL
+  AND s.source = 'the_odds_api';
+```
+
+Fit `outcome ~ logit(market) + logit(model)` and bootstrap by slate date, not by row — props
+within a slate share an information environment and props within a player-game share a single
+minutes outcome, so row-level intervals are far too narrow.
+
+A note on discipline, since it applies to everything above. Two claims in earlier drafts of this
+document did not survive being checked: an apparent capture-distance effect that was confounded
+beyond recovery, and a shadow-model ranking that dissolved under multiplicity. A third — that a
+credential had leaked — was wrong on inspection of the value's actual structure. Every number here
+that carries decision weight should be re-derived before it is relied on, including by whoever
+wrote it down.
