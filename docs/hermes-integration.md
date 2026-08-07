@@ -8,7 +8,7 @@ Hermes is disabled by default.
 
 ```bash
 HERMES_ENABLED=false
-HERMES_BIN=/Users/user/.local/bin/hermes
+HERMES_BIN=$HOME/.local/bin/hermes
 HERMES_TIMEOUT_SECONDS=180
 HERMES_TOOLSETS=web,browser
 HERMES_MAX_PROMPT_CHARS=24000

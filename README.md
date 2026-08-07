@@ -37,7 +37,7 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
    - `BOVADA_MAX_EVENTS_PER_PROBE=12`
    - `BOVADA_MIN_SECONDS_BETWEEN_REQUESTS=2`
    - `HERMES_ENABLED=false`
-   - `HERMES_BIN=/Users/user/.local/bin/hermes`
+   - `HERMES_BIN=$HOME/.local/bin/hermes`
    - `HERMES_TOOLSETS=web,browser`
    - `HERMES_SCHEDULE_MAX_GAMES=6`
    - `HERMES_REVIEW_BEFORE_TIP_MINUTES=90`

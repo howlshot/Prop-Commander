@@ -24,3 +24,11 @@ data/models/
 .playwright-cli/
 output/
 logs/
+
+# Separate projects that happen to live in this working directory. They were
+# untracked but not ignored, which is not the same thing: a single `git add -A`
+# would have swept in 40 files, including runtime logs, LaunchAgent examples
+# containing local paths, and a live service token in plaintext.
+nfl_beat_writer_roster.csv
+nfl_beat_writer_roster.md
+tools/
