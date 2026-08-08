@@ -311,7 +311,17 @@ class BovadaExperimentalProvider:
         )
 
     def _fetch_url(self, url: str, timeout: int) -> tuple[int, str, dict[str, str]]:
-        request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        # Identifies itself honestly rather than posing as a browser. This module
+        # is off by default and probes at a couple of requests per minute; a host
+        # that would rather not serve it should be able to tell what it is and
+        # decline. The ESPN client in this repo makes the same argument in the
+        # opposite direction - a spoofed string is a lie, and there it also got
+        # blocked - and it would be incoherent to be honest with the league and
+        # not with a sportsbook.
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "PropCommander/1.1 (+https://github.com/howlshot/Prop-Commander)"},
+        )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(response.status), response.read().decode("utf-8"), dict(response.headers.items())
 

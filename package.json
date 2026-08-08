@@ -14,5 +14,6 @@
     "test:web": "cd apps/web && ./node_modules/.bin/tsc --noEmit",
     "setup": "python3 -m venv .venv && .venv/bin/python -m pip install -r apps/api/requirements.txt && pnpm install"
   },
-  "packageManager": "pnpm@11.7.0"
+  "packageManager": "pnpm@11.7.0",
+  "license": "MIT"
 }

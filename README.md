@@ -1,6 +1,6 @@
 # Prop Commander
 
-Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed projections, identity matching, availability context, game-market context, grouped prop review, readiness checks, and grading.
+A WNBA player-prop research system, and the evaluation harness that proved its own model has no edge over the market.
 
 > **Status: the projection model was evaluated and retired in August 2026.** Measured against
 > sportsbook prices on 1,010 graded samples across 13 game dates, it carries no information the
@@ -8,6 +8,34 @@ Private WNBA-first prop intelligence dashboard for odds ingestion, stat-backed p
 > the free ESPN data pipeline, and the graded dataset all remain in use. Read
 > [docs/model-evaluation-findings.md](docs/model-evaluation-findings.md) before treating any
 > projection or PLAY label in this app as a bet signal — they are research output, not advice.
+
+## Licence, disclaimer, and third-party services
+
+**Licence.** MIT — see [LICENSE](LICENSE). Provided as-is, without warranty of any kind.
+
+**Not betting advice.** This is research tooling. The projections, confidence scores and
+PLAY/LEAN/PASS labels are preserved so the negative result stays reproducible — not because they
+work. They do not: the model was measured against sportsbook prices and carries no information the
+market does not already have. Nothing here is betting, investment or financial advice.
+
+**Gambling.** Sports betting is age-restricted, regulated, and legal only in some jurisdictions.
+Complying with the law where you are is your responsibility. If gambling is causing you harm, in
+the US call 1-800-GAMBLER.
+
+**Third-party services.** You are responsible for complying with the terms of every service this
+code talks to. Nothing here ships their data.
+
+- **The Odds API** — paid and keyed. No key and no odds data are included; bring your own. Paid
+  capture is opt-in (`install-daily-capture.sh --with-paid-auto`) and will bill your key.
+- **ESPN** — an undocumented public endpoint, unsupported and liable to change. It currently
+  returns 403 to requests carrying a `User-Agent`, so none is sent. Be conservative with request
+  volume; this repo is not a licence to hammer it.
+- **wnba.com** — best-effort injury report parsing, identified honestly.
+- **Bovada** — experimental, off by default at several layers, and rate-limited. `robots.txt`
+  permitting a path is not the same as a sportsbook consenting to automated access.
+
+**Affiliation.** This project is unaffiliated with and unendorsed by the WNBA, ESPN, The Odds API,
+or any sportsbook. All trademarks belong to their owners.
 
 ## Architecture
 
@@ -825,6 +853,8 @@ The matching evaluation sample freezes the same decision, its v3.2 shadow predic
 Only learning-eligible trusted T-60 cluster-primary rows enter calibration, context-profile training, or activation evidence. Bovada, retrospective rows, early snapshots, post-tip rows, and legacy rows without frozen decisions remain visible but cannot promote a model.
 
 Model Quality now reports probability and model-edge buckets, monotonicity checks, and separate milestones. The first `50` samples across `5` game dates allow directional review only. Activation remains unavailable until at least `200` prospective samples across `20` dates pass the existing paired MAE, Brier, log-loss, and market-family gates.
+
+**That 200/20 rule was later found to be underpowered, and is kept here as a lesson rather than a target.** At 20 game dates the smallest Brier difference detectable at 80% power is roughly 0.0086-0.0116, while an economically meaningful edge is about 0.0035 - so reaching the target and reporting "no significant difference" would not have distinguished "no edge" from "an edge worth having". Detecting an edge that size needs 122-219 dates. See [docs/model-evaluation-findings.md](docs/model-evaluation-findings.md); do not spend money collecting toward this number.
 
 ```bash
 curl http://127.0.0.1:8000/api/operator/slate

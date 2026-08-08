@@ -27,8 +27,14 @@ logs/
 
 # Separate projects that happen to live in this working directory. They were
 # untracked but not ignored, which is not the same thing: a single `git add -A`
-# would have swept in 40 files, including runtime logs, LaunchAgent examples
-# containing local paths, and a live service token in plaintext.
+# would have swept in 40 files, including ~1.7 MB of runtime browser logs and
+# LaunchAgent examples containing local paths.
 nfl_beat_writer_roster.csv
 nfl_beat_writer_roster.md
 tools/
+
+# Pre-audit product plans. They contain a worked dashboard mock-up naming real
+# players against real sportsbooks with invented numbers - harmless as private
+# planning, a fabricated betting recommendation about identifiable people once
+# public and indexable. They also predate, and contradict, the finding.
+*.docx

@@ -6,9 +6,13 @@
 # remembering to run it is why the history was empty for six weeks. This makes it
 # happen on its own.
 #
-# It never spends Odds API credits. The paid T-60 capture stays manual by design.
+# The bare command installs ONLY the free routine and spends nothing. The paid
+# T-60 capture is opt-in behind --with-paid-auto, because it bills your own Odds
+# API key on a timer. Before enabling it, read docs/model-evaluation-findings.md:
+# the model whose evidence it collects was measured to have no edge.
 #
-#   ./scripts/install-daily-capture.sh            install, runs daily at 10:00
+#   ./scripts/install-daily-capture.sh            install the free routine only
+#   ./scripts/install-daily-capture.sh --with-paid-auto   also install paid capture
 #   ./scripts/install-daily-capture.sh --at 16:30 install at a different time
 #   ./scripts/install-daily-capture.sh --status   is it loaded, when did it last run
 #   ./scripts/install-daily-capture.sh --remove   unload and delete it
@@ -27,9 +31,18 @@ AUTO_LOG="$REPO/logs/auto-capture.log"
 AUTO_INTERVAL=1800
 HOUR=10
 MINUTE=0
+# Opt-in. The bare command used to install the paid agent too, while this file's
+# own header and its console output both promised it spent nothing. Anyone who
+# cloned the repo, believed either statement, and ran the documented command got
+# a job billing their own Odds API key every thirty minutes.
+WITH_PAID_AUTO=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --with-paid-auto)
+      WITH_PAID_AUTO=1
+      shift
+      ;;
     --remove)
       launchctl unload "$PLIST" 2>/dev/null || true
       launchctl unload "$AUTO_PLIST" 2>/dev/null || true
@@ -133,6 +146,16 @@ printf '  runs      daily at %02d:%02d\n' "$HOUR" "$MINUTE"
 printf '  command   .venv/bin/python scripts/capture.py free\n'
 printf '  log       %s\n' "$LOG"
 printf '  spends    nothing - paid capture stays manual\n\n'
+
+if [[ "$WITH_PAID_AUTO" -ne 1 ]]; then
+  printf 'Paid capture was NOT installed. It spends Odds API credits against your own key.\n'
+  printf 'Add --with-paid-auto if you want it, and read docs/model-evaluation-findings.md first:\n'
+  printf 'the model it collects evidence for was measured to have no edge over the market.\n\n'
+  printf 'Check it:      ./scripts/install-daily-capture.sh --status\n'
+  printf 'Remove it:     ./scripts/install-daily-capture.sh --remove\n'
+  exit 0
+fi
+
 cat > "$AUTO_PLIST" <<AUTO_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

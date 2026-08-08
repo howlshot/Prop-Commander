@@ -275,8 +275,13 @@ JOIN games g                ON g.id = s.game_id
 WHERE d.probability_more IS NOT NULL
   AND d.market_probability_more IS NOT NULL
   AND o.actual_value IS NOT NULL
-  AND s.source = 'the_odds_api';
+  AND s.source = 'the_odds_api'
+GROUP BY s.game_id, s.player_id, s.prop_type, s.line_value;
 ```
+
+The `GROUP BY` is load-bearing and was missing from the first published version of this query,
+which returned 1,239 rows instead of 513 — the same prop quoted by several bookmakers counted
+several times. Excluding pushes drops zero further rows on this dataset.
 
 Fit `outcome ~ logit(market) + logit(model)` and bootstrap by slate date, not by row — props
 within a slate share an information environment and props within a player-game share a single
