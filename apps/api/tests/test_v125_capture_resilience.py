@@ -164,7 +164,16 @@ def test_reaper_closes_out_runs_that_died_before_recording_it(temp_db: Path) -> 
     # Derived from started_at, not stamped with "now": credit accounting buckets a
     # run by COALESCE(finished_at, started_at), so a wall-clock stamp would move a
     # hung run's credits onto the day of the cleanup and eat that day's ceiling.
-    assert row["finished_at"].startswith(stale[:10])
+    #
+    # Asserted as an exact offset from started_at rather than as a shared calendar
+    # date. The date-prefix version of this check passed for months and then failed
+    # the first time the run was reaped within 90 minutes of UTC midnight, because
+    # started_at and started_at + 90 minutes legitimately fall on different days.
+    finished = datetime.strptime(row["finished_at"], "%Y-%m-%d %H:%M:%S")
+    started = datetime.strptime(stale, "%Y-%m-%d %H:%M:%S")
+    assert finished - started == timedelta(minutes=STALE_RUN_MINUTES)
+    # And decisively: nowhere near the wall clock, which is what the bug would look like.
+    assert abs((datetime.now(timezone.utc).replace(tzinfo=None) - finished).total_seconds()) > 60
 
 
 def test_reaper_leaves_a_live_run_alone(temp_db: Path) -> None:

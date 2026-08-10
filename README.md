@@ -64,11 +64,6 @@ or any sportsbook. All trademarks belong to their owners.
    - `BOVADA_REQUEST_TIMEOUT_SECONDS=15`
    - `BOVADA_MAX_EVENTS_PER_PROBE=12`
    - `BOVADA_MIN_SECONDS_BETWEEN_REQUESTS=2`
-   - `HERMES_ENABLED=false`
-   - `HERMES_BIN=$HOME/.local/bin/hermes`
-   - `HERMES_TOOLSETS=web,browser`
-   - `HERMES_SCHEDULE_MAX_GAMES=6`
-   - `HERMES_REVIEW_BEFORE_TIP_MINUTES=90`
 4. Install dependencies:
 
 ```bash
@@ -105,7 +100,7 @@ cd apps/api
 
 FastAPI serves `apps/web/dist` when it exists. Direct frontend routes such as `/dashboard`, `/settings`, `/watchlist`, `/results`, and `/props/{id}` fall back to `index.html`; `/api/*`, `/docs`, `/openapi.json`, `/redoc`, and static assets keep their normal behavior. The private deployment target remains a Cloudflare Tunnel or Cloudflare Access-protected origin pointed at the FastAPI service, with no public app accounts required for MVP/private use.
 
-See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow. See [docs/pre-game-context-refresh.md](docs/pre-game-context-refresh.md) for the late availability, role-context, and AI analyst refresh workflow. See [docs/hermes-integration.md](docs/hermes-integration.md) for the local-only Hermes analyst adapter. See [docs/model-evaluation-findings.md](docs/model-evaluation-findings.md) for the model evaluation, what was tested, and why paid capture was stopped.
+See [docs/cloudflare-access.md](docs/cloudflare-access.md) for the Cloudflare Tunnel + Access checklist, route validation steps, mobile/friend-access checks, scheduler caveats, and public-repo hygiene checks. See [docs/roadmap-status.md](docs/roadmap-status.md) for the current implementation-to-roadmap comparison. See [docs/conviction-evaluation.md](docs/conviction-evaluation.md) for the live-use conviction evaluation workflow. See [docs/pre-game-context-refresh.md](docs/pre-game-context-refresh.md) for the late availability, role-context, and AI analyst refresh workflow. See [docs/model-evaluation-findings.md](docs/model-evaluation-findings.md) for the model evaluation, what was tested, and why paid capture was stopped.
 
 ## Operating Workflow
 
