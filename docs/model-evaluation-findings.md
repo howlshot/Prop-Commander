@@ -265,6 +265,16 @@ is reproducible from the database with the row selection below. One row per
 (game, player, prop type, line); pushes excluded; slate date shifted five hours so a late tip does
 not land on the next UTC day.
 
+The extracted data and a self-contained script are committed alongside this document, so the
+central result can be checked without the database:
+
+```bash
+python docs/evidence/reproduce_findings.py
+```
+
+`docs/evidence/frozen_decisions.csv` is the 513-row primary set;
+`prospective_t60_primaries.csv` is the 359-row prospective cohort. The query that produced them:
+
 ```sql
 SELECT d.probability_more, d.market_probability_more, o.actual_value, s.line_value,
        date(g.commence_time,'-5 hours') AS slate

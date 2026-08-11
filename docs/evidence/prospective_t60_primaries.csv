@@ -1,0 +1,360 @@
+slate_date,away_team,home_team,player,prop_type,line_value,minutes_to_tip,availability_status,availability_policy_default,model_probability_more,market_probability_more,actual_value
+2026-08-01,New York Liberty,Phoenix Mercury,Alyssa Thomas,player_assists,8.5,127.383,available,1,0.6415,0.539576802507837,7.0
+2026-08-01,New York Liberty,Phoenix Mercury,Alyssa Thomas,player_points,14.5,127.367,available,1,0.5289,0.5185070943861814,17.0
+2026-08-01,New York Liberty,Phoenix Mercury,Alyssa Thomas,player_rebounds,7.5,127.3,available,1,0.5461,0.4969046636401156,6.0
+2026-08-01,New York Liberty,Phoenix Mercury,Breanna Stewart,player_assists,3.5,127.4,available,1,0.638,0.41985715204941765,2.0
+2026-08-01,New York Liberty,Phoenix Mercury,Breanna Stewart,player_rebounds,8.5,127.317,available,1,0.66,0.46526552222043954,11.0
+2026-08-01,New York Liberty,Phoenix Mercury,Breanna Stewart,player_threes,0.5,127.25,available,1,0.6399,0.6437721940036859,0.0
+2026-08-01,New York Liberty,Phoenix Mercury,DeWanna Bonner,player_points,10.5,127.367,available,1,0.6561,0.483560743054414,25.0
+2026-08-01,New York Liberty,Phoenix Mercury,DeWanna Bonner,player_rebounds,5.5,127.283,available,1,0.6771,0.5462570956657111,7.0
+2026-08-01,New York Liberty,Phoenix Mercury,Jonquel Jones,player_assists,2.5,127.417,available,1,0.7605,0.4693877551020409,5.0
+2026-08-01,New York Liberty,Phoenix Mercury,Jonquel Jones,player_rebounds,8.5,127.317,available,1,0.6599,0.5256105556466153,9.0
+2026-08-01,New York Liberty,Phoenix Mercury,Jonquel Jones,player_threes,1.5,127.267,available,1,0.6114,0.5164392569455861,0.0
+2026-08-01,New York Liberty,Phoenix Mercury,Kahleah Copper,player_assists,2.5,127.4,available,1,0.3753,0.3852511464220966,0.0
+2026-08-01,New York Liberty,Phoenix Mercury,Kahleah Copper,player_points,22.5,127.333,available,1,0.4141,0.48149290561381863,25.0
+2026-08-01,New York Liberty,Phoenix Mercury,Kahleah Copper,player_rebounds,3.5,127.3,available,1,0.6046,0.5256105556466153,2.0
+2026-08-01,New York Liberty,Phoenix Mercury,Monique Akoa Makani,player_assists,2.5,127.383,available,1,0.4326,0.4090010643150372,3.0
+2026-08-01,New York Liberty,Phoenix Mercury,Monique Akoa Makani,player_points,8.5,127.35,available,1,0.5235,0.5164392569455861,4.0
+2026-08-01,New York Liberty,Phoenix Mercury,Monique Akoa Makani,player_rebounds,2.5,127.267,available,1,0.3622,0.34707112304573484,3.0
+2026-08-01,New York Liberty,Phoenix Mercury,Natasha Mack,player_points,6.5,127.333,available,1,0.527,0.48974190636412124,5.0
+2026-08-01,New York Liberty,Phoenix Mercury,Natasha Mack,player_rebounds,5.5,127.283,available,1,0.4979,0.4876847290640395,3.0
+2026-08-01,New York Liberty,Phoenix Mercury,Pauline Astier,player_assists,3.5,127.383,available,1,0.5493,0.3933164104995955,2.0
+2026-08-01,New York Liberty,Phoenix Mercury,Pauline Astier,player_points,8.5,127.35,available,1,0.5288,0.48974190636412124,6.0
+2026-08-01,New York Liberty,Phoenix Mercury,Rebecca Allen,player_rebounds,2.5,127.283,available,1,0.49,0.559015193444145,2.0
+2026-08-01,New York Liberty,Phoenix Mercury,Rebecca Allen,player_threes,1.5,127.233,available,1,0.2976,0.44098480655585515,1.0
+2026-08-01,New York Liberty,Phoenix Mercury,Sabrina Ionescu,player_assists,5.5,127.4,available,1,0.2607,0.5,10.0
+2026-08-01,New York Liberty,Phoenix Mercury,Sabrina Ionescu,player_rebounds,4.5,127.317,available,1,0.3804,0.41985715204941765,7.0
+2026-08-01,New York Liberty,Phoenix Mercury,Sabrina Ionescu,player_threes,2.5,127.25,available,1,0.4319,0.5462570956657111,4.0
+2026-08-02,Connecticut Sun,Dallas Wings,Arike Ogunbowale,player_assists,3.5,88.35,available,1,0.533,0.42723631508678234,5.0
+2026-08-02,Connecticut Sun,Dallas Wings,Arike Ogunbowale,player_points,15.5,88.333,available,1,0.7076,0.5102580936358787,15.0
+2026-08-02,Connecticut Sun,Dallas Wings,Arike Ogunbowale,player_rebounds,2.5,88.3,available,1,0.6828,0.539576802507837,5.0
+2026-08-02,Connecticut Sun,Dallas Wings,Azzi Fudd,player_points,13.5,88.317,available,1,0.5638,0.48974190636412124,12.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Cecilia Zandalasini,player_points,8.5,178.0,available,1,0.5195,0.5102580936358787,7.0
+2026-08-02,Connecticut Sun,Dallas Wings,Charlisse Leger-Walker,player_assists,3.5,88.333,available,1,0.6231,0.5704089571423739,2.0
+2026-08-02,Connecticut Sun,Dallas Wings,Charlisse Leger-Walker,player_points,7.5,88.317,available,1,0.3991,0.48974190636412124,0.0
+2026-08-02,Connecticut Sun,Dallas Wings,Diamond Miller,player_points,9.5,88.317,available,1,0.5686,0.4773429454170958,22.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Gabby Williams,player_assists,2.5,178.033,questionable,0,0.5636,0.4090010643150372,1.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Gabby Williams,player_rebounds,2.5,177.983,questionable,0,0.545,0.5306122448979592,2.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Gabby Williams,player_threes,1.5,177.933,questionable,0,0.576,0.5,3.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Isabelle Harrison,player_points,12.5,178.0,out,0,0.5778,0.4876847290640395,4.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Isabelle Harrison,player_rebounds,5.5,177.967,out,0,0.6073,0.5318542641970282,2.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Janelle Salaun,player_assists,1.5,178.267,available,1,0.4446,0.5,2.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Janelle Salaun,player_points,12.5,178.017,available,1,0.5175,0.48974190636412124,24.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Janelle Salaun,player_rebounds,3.5,177.983,available,1,0.5387,0.5692871193108593,3.0
+2026-08-02,Connecticut Sun,Dallas Wings,Jessica Shepard,player_assists,5.5,88.35,available,1,0.5092,0.519675254742772,2.0
+2026-08-02,Connecticut Sun,Dallas Wings,Jessica Shepard,player_points,13.5,88.333,available,1,0.461,0.5185070943861814,15.0
+2026-08-02,Connecticut Sun,Dallas Wings,Jessica Shepard,player_rebounds,11.5,88.3,available,1,0.4207,0.5226570545829042,9.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Julie Allemand,player_assists,6.5,178.033,available,1,0.4801,0.42321644498186217,6.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Julie Allemand,player_points,6.5,178.017,available,1,0.5383,0.5123152709359606,11.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Kayla Thornton,player_rebounds,5.5,177.967,available,1,0.5118,0.44098480655585515,1.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Kayla Thornton,player_threes,1.5,177.933,available,1,0.566,0.5306122448979592,1.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Kiki Rice,player_points,11.5,177.983,available,1,0.406,0.48974190636412124,16.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Kiki Rice,player_rebounds,4.5,177.95,available,1,0.5004,0.48974190636412124,5.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Laura Juskaite,player_points,9.5,178.0,available,1,0.566,0.5462570956657111,15.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Laura Juskaite,player_rebounds,4.5,177.95,available,1,0.3997,0.43734082725915513,4.0
+2026-08-02,Connecticut Sun,Dallas Wings,Leila Lacan,player_assists,4.5,88.35,available,1,0.5466,0.5564808110065169,2.0
+2026-08-02,Connecticut Sun,Dallas Wings,Leila Lacan,player_points,12.5,88.333,available,1,0.499,0.5,7.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Maria Conde,player_points,10.5,178.0,available,1,0.4932,0.48149290561381863,10.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Maria Conde,player_rebounds,4.5,177.95,available,1,0.5811,0.48149290561381863,5.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Nyara Sabally,player_points,10.5,178.017,available,1,0.5366,0.5030953363598845,19.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Nyara Sabally,player_rebounds,4.5,177.967,available,1,0.3835,0.44098480655585515,8.0
+2026-08-02,Connecticut Sun,Dallas Wings,Olivia Nelson-Ododa,player_points,13.5,88.317,available,1,0.4378,0.4693877551020409,8.0
+2026-08-02,Connecticut Sun,Dallas Wings,Olivia Nelson-Ododa,player_rebounds,7.5,88.3,available,1,0.4547,0.4948402542722694,11.0
+2026-08-02,Connecticut Sun,Dallas Wings,Paige Bueckers,player_assists,5.5,88.35,available,1,0.543,0.56575682382134,4.0
+2026-08-02,Connecticut Sun,Dallas Wings,Paige Bueckers,player_points,21.5,88.333,available,1,0.4275,0.5185070943861814,6.0
+2026-08-02,Connecticut Sun,Dallas Wings,Paige Bueckers,player_rebounds,3.5,88.283,available,1,0.5611,0.5829383886255923,3.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Veronica Burton,player_assists,6.5,178.033,available,1,0.4478,0.46322988528598974,6.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Veronica Burton,player_rebounds,3.5,177.983,available,1,0.4891,0.44988706154679015,2.0
+2026-08-02,Toronto Tempo,Golden State Valkyries,Veronica Burton,player_threes,1.5,177.933,available,1,0.3738,0.3852511464220966,3.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,A'ja Wilson,player_assists,3.5,236.817,available,1,0.5532,0.49179655455291227,4.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,A'ja Wilson,player_points,26.5,236.75,available,1,0.6262,0.5051597457277305,23.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,A'ja Wilson,player_rebounds,9.5,236.55,available,1,0.5768,0.5276888998277135,6.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Allisha Gray,player_assists,2.5,236.833,available,1,0.4099,0.46322988528598974,2.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Allisha Gray,player_rebounds,3.5,236.6,available,1,0.3261,0.43310875842155927,1.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Allisha Gray,player_threes,1.5,236.417,available,1,0.5385,0.5407914020517831,0.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Alyssa Thomas,player_assists,8.5,235.367,available,1,0.5785,0.483560743054414,12.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Alyssa Thomas,player_points,14.5,235.333,available,1,0.6525,0.5082034454470877,19.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Alyssa Thomas,player_rebounds,7.5,235.217,available,1,0.5866,0.5347344777795604,15.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Angel Reese,player_assists,2.5,236.8,available,1,0.4938,0.43071288068914054,2.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Angel Reese,player_points,15.5,236.717,available,1,0.4814,0.5051597457277305,23.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Angel Reese,player_rebounds,11.5,236.5,available,1,0.3906,0.539576802507837,16.0
+2026-08-03,Seattle Storm,New York Liberty,Awa Fam,player_assists,2.5,238.65,available,1,0.4363,0.43071288068914054,1.0
+2026-08-03,Seattle Storm,New York Liberty,Awa Fam,player_points,11.5,238.533,available,1,0.396,0.5030953363598845,4.0
+2026-08-03,Seattle Storm,New York Liberty,Awa Fam,player_rebounds,5.5,238.367,available,1,0.6749,0.4948402542722694,9.0
+2026-08-03,Seattle Storm,New York Liberty,Breanna Stewart,player_assists,3.5,238.667,available,1,0.535,0.46322988528598974,6.0
+2026-08-03,Seattle Storm,New York Liberty,Breanna Stewart,player_rebounds,8.5,238.433,available,1,0.5338,0.5347344777795604,8.0
+2026-08-03,Seattle Storm,New York Liberty,Breanna Stewart,player_threes,0.5,238.283,available,1,0.6535,0.599271402550091,0.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Brionna Jones,player_points,10.5,236.633,available,1,0.354,0.5123152709359606,9.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Brionna Jones,player_rebounds,5.5,236.483,available,1,0.718,0.552733296521259,7.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Chelsea Gray,player_assists,6.5,236.8,available,1,0.5079,0.4948402542722694,6.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Chelsea Gray,player_points,11.5,236.683,available,1,0.5806,0.4948402542722694,17.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Chelsea Gray,player_rebounds,2.5,236.533,available,1,0.4877,0.5878103001111522,3.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Courtney Vandersloot,player_assists,4.5,235.367,available,1,0.5436,0.5306122448979592,10.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Courtney Vandersloot,player_rebounds,2.5,235.167,available,1,0.5418,0.552733296521259,5.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Courtney Vandersloot,player_threes,0.5,235.083,available,1,0.6139,0.5185070943861814,4.0
+2026-08-03,Phoenix Mercury,Chicago Sky,DeWanna Bonner,player_points,10.5,235.317,available,1,0.6636,0.5051597457277305,14.0
+2026-08-03,Phoenix Mercury,Chicago Sky,DeWanna Bonner,player_rebounds,6.5,235.2,available,1,0.5999,0.46322988528598974,8.0
+2026-08-03,Phoenix Mercury,Chicago Sky,DiJonai Carrington,player_points,9.5,235.283,available,1,0.5056,0.49179655455291227,16.0
+2026-08-03,Phoenix Mercury,Chicago Sky,DiJonai Carrington,player_rebounds,3.5,235.133,available,1,0.1072,0.39775319343065696,1.0
+2026-08-03,Seattle Storm,New York Liberty,Dominique Malonga,player_assists,1.5,238.6,questionable,0,0.5448,0.5226570545829042,1.0
+2026-08-03,Seattle Storm,New York Liberty,Dominique Malonga,player_points,14.5,238.517,questionable,0,0.581,0.519675254742772,17.0
+2026-08-03,Seattle Storm,New York Liberty,Dominique Malonga,player_rebounds,8.5,238.4,questionable,0,0.6563,0.44098480655585515,6.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Elizabeth Williams,player_points,6.5,235.283,available,1,0.4732,0.46322988528598974,5.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Elizabeth Williams,player_rebounds,3.5,235.133,available,1,0.4585,0.5878103001111522,6.0
+2026-08-03,Seattle Storm,New York Liberty,Flau'jae Johnson,player_assists,2.5,238.633,available,1,0.6555,0.5840161351317281,3.0
+2026-08-03,Seattle Storm,New York Liberty,Flau'jae Johnson,player_points,14.5,238.5,available,1,0.5394,0.4723111001722865,25.0
+2026-08-03,Seattle Storm,New York Liberty,Flau'jae Johnson,player_rebounds,4.5,238.35,available,1,0.4629,0.5306122448979592,3.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jackie Young,player_assists,6.5,236.883,available,1,0.4811,0.48149290561381863,10.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jackie Young,player_points,19.5,236.783,available,1,0.5026,0.4969046636401156,28.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jackie Young,player_rebounds,4.5,236.467,available,1,0.4898,0.42723631508678234,11.0
+2026-08-03,Seattle Storm,New York Liberty,Jade Melbourne,player_assists,3.5,238.617,available,1,0.6445,0.5727636849132176,4.0
+2026-08-03,Seattle Storm,New York Liberty,Jade Melbourne,player_points,7.5,238.5,available,1,0.554,0.5102580936358787,5.0
+2026-08-03,Seattle Storm,New York Liberty,Jade Melbourne,player_rebounds,2.5,238.333,available,1,0.2919,0.3731343283582089,1.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jewell Loyd,player_threes,1.5,236.35,available,1,0.6184,0.5226570545829042,2.0
+2026-08-03,Seattle Storm,New York Liberty,Jonquel Jones,player_assists,2.5,238.683,available,1,0.6779,0.5626591727408448,2.0
+2026-08-03,Seattle Storm,New York Liberty,Jonquel Jones,player_rebounds,9.5,238.417,available,1,0.3845,0.42321644498186217,7.0
+2026-08-03,Seattle Storm,New York Liberty,Jonquel Jones,player_threes,1.5,238.267,available,1,0.599,0.539576802507837,4.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jordin Canada,player_assists,8.5,236.867,available,1,0.485,0.42321644498186217,7.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jordin Canada,player_rebounds,3.5,236.617,available,1,0.5654,0.4693877551020409,2.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Jordin Canada,player_threes,0.5,236.367,available,1,0.5703,0.5276888998277135,0.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Kahleah Copper,player_assists,2.5,235.4,available,1,0.42,0.4053409632808775,1.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Kahleah Copper,player_rebounds,3.5,235.25,available,1,0.5626,0.5256105556466153,4.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Kahleah Copper,player_threes,2.5,235.117,available,1,0.3506,0.3852511464220966,4.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Kamilla Cardoso,player_assists,2.5,235.4,available,1,0.6018,0.44726670347874103,5.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Kamilla Cardoso,player_points,13.5,235.333,available,1,0.5917,0.5102580936358787,16.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Kamilla Cardoso,player_rebounds,8.5,235.233,available,1,0.4061,0.4564539116366858,13.0
+2026-08-03,Seattle Storm,New York Liberty,Marine Johannes,player_threes,1.5,238.183,available,1,0.522,0.4017531044558072,2.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,NaLyssa Smith,player_points,10.5,236.7,available,1,0.5665,0.4948402542722694,18.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,NaLyssa Smith,player_rebounds,5.5,236.517,available,1,0.4542,0.46322988528598974,4.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Natasha Cloud,player_assists,4.5,235.35,available,1,0.7068,0.5878103001111522,7.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Natasha Cloud,player_points,10.5,235.3,available,1,0.5391,0.4693877551020409,13.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Natasha Cloud,player_rebounds,2.5,235.15,available,1,0.5254,0.5946590367191226,5.0
+2026-08-03,Seattle Storm,New York Liberty,Natisha Hiedeman,player_assists,5.5,238.617,available,1,0.4258,0.47438944435338465,7.0
+2026-08-03,Seattle Storm,New York Liberty,Natisha Hiedeman,player_points,16.5,238.533,available,1,0.6103,0.5,17.0
+2026-08-03,Seattle Storm,New York Liberty,Natisha Hiedeman,player_rebounds,2.5,238.383,available,1,0.6413,0.56575682382134,1.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Naz Hillmon,player_points,7.5,236.667,available,1,0.5874,0.49179655455291227,7.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Naz Hillmon,player_rebounds,3.5,236.483,available,1,0.5183,0.45374290433428893,1.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Noemie Brochant,player_threes,0.5,235.067,available,1,0.6281,0.5909989356849628,0.0
+2026-08-03,Seattle Storm,New York Liberty,Pauline Astier,player_assists,3.5,238.583,available,1,0.4588,0.36884251395292406,2.0
+2026-08-03,Seattle Storm,New York Liberty,Pauline Astier,player_points,8.5,238.483,available,1,0.5493,0.4693877551020409,12.0
+2026-08-03,Seattle Storm,New York Liberty,Rebecca Allen,player_rebounds,3.5,238.317,available,1,0.2369,0.35201259374248417,5.0
+2026-08-03,Seattle Storm,New York Liberty,Rebecca Allen,player_threes,1.5,238.2,available,1,0.3435,0.4090010643150372,0.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Rhyne Howard,player_assists,3.5,236.85,available,1,0.5705,0.4693877551020409,2.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Rhyne Howard,player_points,16.5,236.767,available,1,0.2758,0.5082034454470877,19.0
+2026-08-03,Las Vegas Aces,Atlanta Dream,Rhyne Howard,player_rebounds,3.5,236.567,available,1,0.5359,0.5,1.0
+2026-08-03,Seattle Storm,New York Liberty,Sabrina Ionescu,player_assists,5.5,238.7,available,1,0.4729,0.5164392569455861,5.0
+2026-08-03,Seattle Storm,New York Liberty,Sabrina Ionescu,player_points,19.5,238.583,available,1,0.6039,0.5226570545829042,18.0
+2026-08-03,Seattle Storm,New York Liberty,Sabrina Ionescu,player_rebounds,4.5,238.45,available,1,0.5582,0.46042319749216293,2.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Sydney Taylor,player_assists,2.5,235.383,available,1,0.4905,0.3646523962871756,3.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Sydney Taylor,player_rebounds,2.5,235.183,available,1,0.3969,0.3933164104995955,2.0
+2026-08-03,Phoenix Mercury,Chicago Sky,Sydney Taylor,player_threes,2.5,235.1,available,1,0.6333,0.5030953363598845,3.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Cecilia Zandalasini,player_threes,1.5,230.35,available,1,0.3809,0.39775319343065696,2.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Gabby Williams,player_assists,2.5,230.933,questionable,0,0.5063,0.44098480655585515,0.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Gabby Williams,player_rebounds,2.5,230.633,questionable,0,0.5285,0.5668912415784408,7.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Gabby Williams,player_threes,1.5,230.433,questionable,0,0.5744,0.5030953363598845,0.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Janelle Salaun,player_points,13.5,230.717,available,1,0.5742,0.5226570545829042,21.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Janelle Salaun,player_rebounds,3.5,230.533,available,1,0.5089,0.5407914020517831,1.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Julie Allemand,player_assists,5.5,230.917,available,1,0.55,0.48149290561381863,8.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Julie Allemand,player_points,5.5,230.667,available,1,0.6005,0.5226570545829042,7.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Julie Allemand,player_rebounds,3.5,230.467,available,1,0.4597,0.33812172382057537,1.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Kaitlyn Chen,player_assists,2.5,230.9,available,1,0.6047,0.49179655455291227,2.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Kaitlyn Chen,player_points,7.5,230.7,available,1,0.5698,0.5,2.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Kayla Thornton,player_rebounds,4.5,230.567,available,1,0.5171,0.5601695217066134,2.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Kayla Thornton,player_threes,1.5,230.383,available,1,0.5056,0.5256105556466153,4.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Kiki Rice,player_threes,1.5,230.267,available,1,0.2755,0.3187425912104316,0.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Laura Juskaite,player_points,9.5,230.767,available,1,0.6123,0.46042319749216293,11.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Laura Juskaite,player_rebounds,3.5,230.517,available,1,0.604,0.573873094080831,3.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Maria Conde,player_assists,2.5,230.867,available,1,0.5979,0.4053409632808775,4.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Maria Conde,player_rebounds,3.5,230.483,available,1,0.6808,0.5367701147140101,6.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Maria Conde,player_threes,1.5,230.317,available,1,0.5828,0.49179655455291227,5.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Marina Mabrey,player_assists,3.5,230.967,questionable,0,0.5871,0.46042319749216293,6.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Marina Mabrey,player_points,16.5,230.683,questionable,0,0.6387,0.49179655455291227,12.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Marina Mabrey,player_rebounds,3.5,230.617,questionable,0,0.5288,0.41985715204941765,5.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Nyara Sabally,player_points,10.5,230.783,available,1,0.6083,0.5367701147140101,21.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Nyara Sabally,player_rebounds,4.5,230.5,available,1,0.4952,0.46042319749216293,6.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Veronica Burton,player_assists,6.5,230.983,available,1,0.4076,0.43310875842155927,7.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Veronica Burton,player_rebounds,3.5,230.583,available,1,0.4417,0.44098480655585515,8.0
+2026-08-04,Toronto Tempo,Golden State Valkyries,Veronica Burton,player_threes,1.5,230.4,available,1,0.382,0.43310875842155927,1.0
+2026-08-05,Dallas Wings,Washington Mystics,Alanna Smith,player_points,5.5,207.067,available,1,0.4563,0.45374290433428893,21.0
+2026-08-05,Dallas Wings,Washington Mystics,Alanna Smith,player_rebounds,3.5,206.85,available,1,0.3505,0.5164392569455861,11.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Allisha Gray,player_assists,2.5,211.6,available,1,0.4019,0.43734082725915513,3.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Allisha Gray,player_points,18.5,211.4,available,1,0.5427,0.5051597457277305,20.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Allisha Gray,player_rebounds,3.5,211.017,available,1,0.3109,0.3933164104995955,3.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Alyssa Thomas,player_assists,8.5,211.55,available,1,0.5727,0.46526552222043954,7.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Alyssa Thomas,player_points,15.5,211.3,available,1,0.6655,0.5,17.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Alyssa Thomas,player_rebounds,7.5,211.033,available,1,0.6067,0.5306122448979592,5.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Angel Reese,player_assists,2.5,211.5,available,1,0.6023,0.44726670347874103,4.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Angel Reese,player_points,15.5,211.367,available,1,0.5997,0.5226570545829042,14.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Angel Reese,player_rebounds,11.5,211.083,available,1,0.5237,0.5276888998277135,10.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Ariel Atkins,player_assists,3.5,235.05,available,1,0.5263,0.4121896998888477,3.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Ariel Atkins,player_points,10.5,234.883,available,1,0.6587,0.5082034454470877,8.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Ariel Atkins,player_rebounds,3.5,234.633,available,1,0.5071,0.44351918899348297,1.0
+2026-08-05,Dallas Wings,Washington Mystics,Arike Ogunbowale,player_assists,3.5,207.267,available,1,0.5237,0.44726670347874103,5.0
+2026-08-05,Dallas Wings,Washington Mystics,Arike Ogunbowale,player_points,14.5,207.117,available,1,0.694,0.5226570545829042,15.0
+2026-08-05,Dallas Wings,Washington Mystics,Arike Ogunbowale,player_rebounds,2.5,206.983,available,1,0.6709,0.5982468955441929,3.0
+2026-08-05,Seattle Storm,New York Liberty,Awa Fam,player_points,8.5,209.033,available,1,0.5293,0.5256105556466153,13.0
+2026-08-05,Seattle Storm,New York Liberty,Awa Fam,player_rebounds,5.5,208.917,available,1,0.6869,0.483560743054414,5.0
+2026-08-05,Dallas Wings,Washington Mystics,Azzi Fudd,player_points,12.5,207.1,available,1,0.6101,0.5226570545829042,9.0
+2026-08-05,Seattle Storm,New York Liberty,Breanna Stewart,player_assists,3.5,209.367,available,1,0.5495,0.48974190636412124,2.0
+2026-08-05,Seattle Storm,New York Liberty,Breanna Stewart,player_rebounds,8.5,209.0,available,1,0.5726,0.5,8.0
+2026-08-05,Seattle Storm,New York Liberty,Breanna Stewart,player_threes,0.5,208.783,available,1,0.6381,0.5909989356849628,1.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Brionna Jones,player_assists,1.5,211.467,available,1,0.4224,0.48974190636412124,6.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Brionna Jones,player_points,9.5,211.233,available,1,0.5254,0.5306122448979592,9.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Brionna Jones,player_rebounds,6.5,210.95,available,1,0.5392,0.44726670347874103,4.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Cameron Brink,player_points,9.5,234.867,available,1,0.5482,0.5306122448979592,11.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Cameron Brink,player_rebounds,5.5,234.667,available,1,0.4202,0.483560743054414,6.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Courtney Vandersloot,player_assists,6.5,235.033,available,1,0.4175,0.46322988528598974,5.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Courtney Vandersloot,player_points,11.5,234.833,available,1,0.4095,0.4948402542722694,9.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Courtney Vandersloot,player_rebounds,3.5,234.6,available,1,0.5111,0.43071288068914054,4.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,DeWanna Bonner,player_assists,2.5,211.483,available,1,0.4613,0.4017531044558072,1.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,DeWanna Bonner,player_points,9.5,211.2,available,1,0.7423,0.5462570956657111,11.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,DeWanna Bonner,player_rebounds,6.5,211.067,available,1,0.5471,0.44726670347874103,11.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Dearica Hamby,player_assists,2.5,235.133,available,1,0.6421,0.5256105556466153,4.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Dearica Hamby,player_points,16.5,234.917,available,1,0.5114,0.47438944435338465,22.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Dearica Hamby,player_rebounds,7.5,234.733,available,1,0.4349,0.47438944435338465,14.0
+2026-08-05,Seattle Storm,New York Liberty,Dominique Malonga,player_points,15.5,209.117,questionable,0,0.5289,0.46042319749216293,31.0
+2026-08-05,Seattle Storm,New York Liberty,Dominique Malonga,player_rebounds,8.5,208.817,questionable,0,0.6701,0.4693877551020409,10.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Erica Wheeler,player_assists,5.5,235.0,available,1,0.7041,0.559015193444145,5.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Erica Wheeler,player_points,9.5,234.967,available,1,0.666,0.5123152709359606,14.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Erica Wheeler,player_rebounds,2.5,234.717,available,1,0.3731,0.3775317585837457,2.0
+2026-08-05,Seattle Storm,New York Liberty,Ezi Magbegor,player_points,6.5,209.183,available,1,0.4132,0.5,7.0
+2026-08-05,Seattle Storm,New York Liberty,Ezi Magbegor,player_rebounds,4.5,208.95,available,1,0.4317,0.5462570956657111,5.0
+2026-08-05,Seattle Storm,New York Liberty,Flau'jae Johnson,player_assists,3.5,209.3,available,1,0.3916,0.41985715204941765,3.0
+2026-08-05,Seattle Storm,New York Liberty,Flau'jae Johnson,player_points,16.5,209.067,available,1,0.5656,0.4693877551020409,11.0
+2026-08-05,Seattle Storm,New York Liberty,Flau'jae Johnson,player_rebounds,4.5,208.867,available,1,0.4038,0.5123152709359606,4.0
+2026-08-05,Dallas Wings,Washington Mystics,Georgia Amoore,player_assists,3.5,207.233,available,1,0.4452,0.4876847290640395,5.0
+2026-08-05,Dallas Wings,Washington Mystics,Georgia Amoore,player_points,5.5,207.017,available,1,0.6036,0.5306122448979592,12.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Isobel Borlase,player_threes,0.5,210.783,available,1,0.5116,0.4876847290640395,0.0
+2026-08-05,Seattle Storm,New York Liberty,Jade Melbourne,player_assists,3.5,209.267,available,1,0.6885,0.573873094080831,7.0
+2026-08-05,Seattle Storm,New York Liberty,Jade Melbourne,player_points,7.5,209.1,available,1,0.561,0.4876847290640395,13.0
+2026-08-05,Dallas Wings,Washington Mystics,Jessica Shepard,player_assists,5.5,207.217,available,1,0.509,0.5,7.0
+2026-08-05,Dallas Wings,Washington Mystics,Jessica Shepard,player_points,13.5,207.1,available,1,0.5736,0.5030953363598845,22.0
+2026-08-05,Dallas Wings,Washington Mystics,Jessica Shepard,player_rebounds,11.5,206.9,available,1,0.4398,0.44988706154679015,11.0
+2026-08-05,Seattle Storm,New York Liberty,Jonquel Jones,player_assists,3.5,209.25,available,1,0.5288,0.39775319343065696,7.0
+2026-08-05,Seattle Storm,New York Liberty,Jonquel Jones,player_points,14.5,209.233,available,1,0.635,0.5030953363598845,14.0
+2026-08-05,Seattle Storm,New York Liberty,Jonquel Jones,player_rebounds,8.5,209.017,available,1,0.5322,0.5030953363598845,15.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Jordin Canada,player_assists,8.5,211.567,available,1,0.5648,0.5185070943861814,4.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Jordin Canada,player_rebounds,3.5,211.117,available,1,0.4893,0.48974190636412124,5.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Jordin Canada,player_threes,0.5,210.8,available,1,0.5432,0.5790526264858151,2.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Kahleah Copper,player_assists,1.5,211.45,available,1,0.5771,0.5982468955441929,5.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Kahleah Copper,player_points,20.5,211.383,available,1,0.6365,0.5051597457277305,14.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Kahleah Copper,player_rebounds,3.5,211.15,available,1,0.5599,0.44098480655585515,2.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Kamilla Cardoso,player_assists,2.5,235.117,available,1,0.653,0.5,3.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Kamilla Cardoso,player_points,16.5,234.85,available,1,0.4432,0.4948402542722694,15.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Kamilla Cardoso,player_rebounds,8.5,234.8,available,1,0.5424,0.5347344777795604,7.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Kelsey Plum,player_assists,4.5,211.517,out,0,0.6848,0.5164392569455861,4.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Kelsey Plum,player_points,15.5,211.267,out,0,0.6924,0.5318542641970282,19.0
+2026-08-05,Dallas Wings,Washington Mystics,Kiki Iriafen,player_assists,1.5,207.167,available,1,0.449,0.5185070943861814,3.0
+2026-08-05,Dallas Wings,Washington Mystics,Kiki Iriafen,player_points,15.5,207.15,available,1,0.517,0.5185070943861814,11.0
+2026-08-05,Dallas Wings,Washington Mystics,Kiki Iriafen,player_rebounds,9.5,206.967,available,1,0.4659,0.5,6.0
+2026-08-05,Dallas Wings,Washington Mystics,Lauren Betts,player_points,6.5,207.05,available,1,0.5854,0.46042319749216293,6.0
+2026-08-05,Dallas Wings,Washington Mystics,Lauren Betts,player_rebounds,3.5,206.867,available,1,0.701,0.5102580936358787,7.0
+2026-08-05,Dallas Wings,Washington Mystics,Michaela Onyenwere,player_assists,2.5,207.183,available,1,0.457,0.3602131356956257,1.0
+2026-08-05,Dallas Wings,Washington Mystics,Michaela Onyenwere,player_points,8.5,207.067,available,1,0.4745,0.5226570545829042,10.0
+2026-08-05,Dallas Wings,Washington Mystics,Michaela Onyenwere,player_rebounds,3.5,206.833,available,1,0.4581,0.4053409632808775,2.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Natasha Cloud,player_assists,6.5,235.017,available,1,0.3527,0.46042319749216293,9.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Natasha Cloud,player_points,13.5,234.817,available,1,0.3042,0.4773429454170958,15.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Natasha Cloud,player_rebounds,3.5,234.683,available,1,0.3658,0.4948402542722694,5.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Natasha Mack,player_points,6.5,211.283,available,1,0.6423,0.5123152709359606,2.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Natasha Mack,player_rebounds,4.5,210.967,available,1,0.5363,0.5030953363598845,1.0
+2026-08-05,Seattle Storm,New York Liberty,Natisha Hiedeman,player_assists,5.5,209.317,available,1,0.4834,0.4121896998888477,6.0
+2026-08-05,Seattle Storm,New York Liberty,Natisha Hiedeman,player_points,16.5,209.15,available,1,0.6442,0.5030953363598845,2.0
+2026-08-05,Seattle Storm,New York Liberty,Natisha Hiedeman,player_rebounds,2.5,208.9,available,1,0.6133,0.5,2.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Naz Hillmon,player_points,7.5,211.317,available,1,0.5558,0.5082034454470877,10.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Naz Hillmon,player_rebounds,3.5,210.983,available,1,0.4138,0.46042319749216293,5.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Nneka Ogwumike,player_assists,3.5,235.067,available,1,0.5735,0.4121896998888477,3.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Nneka Ogwumike,player_points,18.5,234.95,available,1,0.5829,0.4723111001722865,10.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Nneka Ogwumike,player_rebounds,9.5,234.75,available,1,0.4557,0.4876847290640395,7.0
+2026-08-05,Dallas Wings,Washington Mystics,Paige Bueckers,player_assists,5.5,207.283,available,1,0.492,0.4948402542722694,4.0
+2026-08-05,Dallas Wings,Washington Mystics,Paige Bueckers,player_rebounds,3.5,207.0,available,1,0.5403,0.559015193444145,5.0
+2026-08-05,Dallas Wings,Washington Mystics,Paige Bueckers,player_threes,1.5,206.817,available,1,0.5406,0.46322988528598974,3.0
+2026-08-05,Seattle Storm,New York Liberty,Pauline Astier,player_assists,2.5,209.283,available,1,0.6323,0.5704089571423739,5.0
+2026-08-05,Seattle Storm,New York Liberty,Pauline Astier,player_points,8.5,209.167,available,1,0.613,0.5082034454470877,11.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Rae Burrell,player_assists,2.5,235.083,available,1,0.6266,0.5226570545829042,5.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Rae Burrell,player_rebounds,2.5,234.767,available,1,0.4857,0.46042319749216293,2.0
+2026-08-05,Los Angeles Sparks,Chicago Sky,Rae Burrell,player_threes,1.5,234.567,available,1,0.5601,0.5051597457277305,2.0
+2026-08-05,Seattle Storm,New York Liberty,Rebecca Allen,player_rebounds,3.5,208.85,available,1,0.3398,0.3646523962871756,1.0
+2026-08-05,Seattle Storm,New York Liberty,Rebecca Allen,player_threes,1.5,208.717,available,1,0.3325,0.35201259374248417,2.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Rhyne Howard,player_assists,3.5,211.583,available,1,0.5198,0.483560743054414,8.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Rhyne Howard,player_points,17.5,211.35,available,1,0.2661,0.4693877551020409,23.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Rhyne Howard,player_rebounds,3.5,211.133,available,1,0.5129,0.483560743054414,6.0
+2026-08-05,Seattle Storm,New York Liberty,Sabrina Ionescu,player_assists,5.5,209.333,available,1,0.473,0.5306122448979592,6.0
+2026-08-05,Seattle Storm,New York Liberty,Sabrina Ionescu,player_points,19.5,209.2,available,1,0.5548,0.48974190636412124,15.0
+2026-08-05,Seattle Storm,New York Liberty,Sabrina Ionescu,player_rebounds,4.5,208.967,available,1,0.5004,0.4121896998888477,5.0
+2026-08-05,Dallas Wings,Washington Mystics,Shakira Austin,player_assists,2.5,207.25,available,1,0.4637,0.552733296521259,2.0
+2026-08-05,Dallas Wings,Washington Mystics,Shakira Austin,player_points,16.5,207.133,available,1,0.696,0.5164392569455861,27.0
+2026-08-05,Dallas Wings,Washington Mystics,Shakira Austin,player_rebounds,9.5,206.933,available,1,0.5586,0.46526552222043954,13.0
+2026-08-05,Dallas Wings,Washington Mystics,Sonia Citron,player_assists,3.5,207.2,available,1,0.5856,0.539576802507837,3.0
+2026-08-05,Dallas Wings,Washington Mystics,Sonia Citron,player_rebounds,3.5,206.917,available,1,0.4786,0.5102580936358787,2.0
+2026-08-05,Dallas Wings,Washington Mystics,Sonia Citron,player_threes,0.5,206.733,available,1,0.621,0.6234096692111959,1.0
+2026-08-05,Phoenix Mercury,Atlanta Dream,Valeriane Ayayi,player_threes,0.5,210.75,available,1,0.5571,0.5553135493238951,0.0
+2026-08-06,Las Vegas Aces,Indiana Fever,A'ja Wilson,player_assists,3.5,232.967,available,1,0.5951,0.4281949934123847,3.0
+2026-08-06,Las Vegas Aces,Indiana Fever,A'ja Wilson,player_rebounds,9.5,232.033,available,1,0.5204,0.5407914020517831,13.0
+2026-08-06,Las Vegas Aces,Indiana Fever,A'ja Wilson,player_threes,0.5,231.833,available,1,0.6469,0.599271402550091,0.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Aliyah Boston,player_assists,3.5,232.35,questionable,0,0.4758,0.41598386486827177,2.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Aliyah Boston,player_points,16.5,232.183,questionable,0,0.4343,0.4948402542722694,21.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Aliyah Boston,player_rebounds,9.5,231.967,questionable,0,0.3052,0.43734082725915513,12.0
+2026-08-06,Toronto Tempo,Portland Fire,Bridget Carleton,player_points,15.5,224.4,available,1,0.6591,0.5,10.0
+2026-08-06,Toronto Tempo,Portland Fire,Bridget Carleton,player_rebounds,3.5,224.267,available,1,0.7118,0.5704089571423739,11.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Caitlin Clark,player_assists,8.5,232.283,questionable,0,0.5068,0.5,8.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Caitlin Clark,player_points,21.5,232.25,questionable,0,0.6005,0.4969046636401156,20.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Caitlin Clark,player_rebounds,4.5,231.933,questionable,0,0.5227,0.44726670347874103,3.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Cameron Brink,player_points,9.5,226.917,available,1,0.4842,0.46042319749216293,12.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Cameron Brink,player_rebounds,5.5,225.817,available,1,0.4437,0.4564539116366858,8.0
+2026-08-06,Toronto Tempo,Portland Fire,Carla Leite,player_assists,7.5,224.533,available,1,0.4928,0.5306122448979592,11.0
+2026-08-06,Toronto Tempo,Portland Fire,Carla Leite,player_points,17.5,224.433,available,1,0.4945,0.4969046636401156,27.0
+2026-08-06,Toronto Tempo,Portland Fire,Carla Leite,player_rebounds,2.5,224.25,available,1,0.3777,0.45374290433428893,4.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Chelsea Gray,player_assists,6.5,232.317,available,1,0.5719,0.4969046636401156,7.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Chelsea Gray,player_rebounds,3.5,231.9,available,1,0.2059,0.3731343283582089,2.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Chelsea Gray,player_threes,1.5,231.867,available,1,0.5824,0.44351918899348297,3.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Courtney Williams,player_assists,3.5,226.15,available,1,0.685,0.6090534979423868,0.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Courtney Williams,player_rebounds,4.5,225.95,available,1,0.5016,0.44726670347874103,8.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Courtney Williams,player_threes,0.5,225.8,available,1,0.7493,0.6147488535779034,1.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Dearica Hamby,player_assists,2.5,226.117,available,1,0.6744,0.4948402542722694,2.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Dearica Hamby,player_points,13.5,226.0,available,1,0.7112,0.5226570545829042,16.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Dearica Hamby,player_rebounds,7.5,225.883,available,1,0.4349,0.45374290433428893,9.0
+2026-08-06,Toronto Tempo,Portland Fire,Emily Engstler,player_assists,2.5,224.517,available,1,0.5311,0.4693877551020409,2.0
+2026-08-06,Toronto Tempo,Portland Fire,Emily Engstler,player_points,9.5,224.333,available,1,0.5698,0.5102580936358787,7.0
+2026-08-06,Toronto Tempo,Portland Fire,Emily Engstler,player_rebounds,5.5,224.167,available,1,0.4959,0.5,6.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Erica Wheeler,player_assists,5.5,227.033,available,1,0.6278,0.47591522157996147,9.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Erica Wheeler,player_points,8.5,225.967,available,1,0.6505,0.5102580936358787,12.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Jackie Young,player_assists,6.5,232.3,available,1,0.5799,0.48974190636412124,9.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Jackie Young,player_rebounds,4.5,232.067,available,1,0.5429,0.5082034454470877,4.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Jackie Young,player_threes,1.5,231.8,available,1,0.6488,0.6032592466191715,2.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Jewell Loyd,player_threes,1.5,231.783,available,1,0.652,0.5306122448979592,0.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Kayla McBride,player_assists,2.5,226.15,available,1,0.4248,0.38203893657106974,1.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Kayla McBride,player_rebounds,2.5,225.917,available,1,0.5328,0.5347344777795604,0.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Kayla McBride,player_threes,2.5,225.767,available,1,0.6541,0.5564808110065169,3.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Kelsey Mitchell,player_assists,2.5,232.367,available,1,0.5239,0.46526552222043954,4.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Kelsey Mitchell,player_threes,2.5,231.733,available,1,0.8376,0.5956953445508056,2.0
+2026-08-06,Toronto Tempo,Portland Fire,Maria Conde,player_assists,3.5,224.467,available,1,0.5061,0.4170616113744075,2.0
+2026-08-06,Toronto Tempo,Portland Fire,Maria Conde,player_rebounds,4.5,224.15,available,1,0.5391,0.4592085979482169,6.0
+2026-08-06,Toronto Tempo,Portland Fire,Maria Conde,player_threes,1.5,224.083,available,1,0.6389,0.56575682382134,0.0
+2026-08-06,Toronto Tempo,Portland Fire,Marina Mabrey,player_assists,4.5,224.483,questionable,0,0.5217,0.4121896998888477,1.0
+2026-08-06,Toronto Tempo,Portland Fire,Marina Mabrey,player_points,19.5,224.317,questionable,0,0.5642,0.4876847290640395,9.0
+2026-08-06,Toronto Tempo,Portland Fire,Marina Mabrey,player_rebounds,3.5,224.217,questionable,0,0.524,0.4693877551020409,2.0
+2026-08-06,Toronto Tempo,Portland Fire,Megan Gustafson,player_points,15.5,224.45,available,1,0.5491,0.5,17.0
+2026-08-06,Toronto Tempo,Portland Fire,Megan Gustafson,player_rebounds,4.5,224.3,available,1,0.5287,0.5226570545829042,3.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Monique Billings,player_points,8.5,232.217,questionable,0,0.5543,0.4592085979482169,8.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Monique Billings,player_rebounds,5.5,232.017,questionable,0,0.5283,0.5164392569455861,4.0
+2026-08-06,Las Vegas Aces,Indiana Fever,NaLyssa Smith,player_points,12.5,232.083,available,1,0.6276,0.48149290561381863,14.0
+2026-08-06,Las Vegas Aces,Indiana Fever,NaLyssa Smith,player_rebounds,5.5,231.983,available,1,0.5197,0.46042319749216293,9.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Napheesa Collier,player_assists,2.5,226.167,available,1,0.6372,0.5,6.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Napheesa Collier,player_rebounds,7.5,225.833,available,1,0.4607,0.43310875842155927,8.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Napheesa Collier,player_threes,1.5,225.8,available,1,0.5714,0.44988706154679015,1.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Natasha Howard,player_assists,3.5,226.083,available,1,0.5086,0.41985715204941765,3.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Natasha Howard,player_points,12.5,226.067,available,1,0.4853,0.46526552222043954,8.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Natasha Howard,player_rebounds,6.5,225.85,available,1,0.5369,0.42723631508678234,6.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Nneka Ogwumike,player_assists,2.5,226.1,available,1,0.6813,0.5435460883633142,0.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Nneka Ogwumike,player_points,16.5,226.033,available,1,0.6252,0.48974190636412124,16.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Nneka Ogwumike,player_rebounds,8.5,225.867,available,1,0.5871,0.5,7.0
+2026-08-06,Toronto Tempo,Portland Fire,Nyara Sabally,player_points,13.5,224.383,available,1,0.5644,0.5051597457277305,17.0
+2026-08-06,Toronto Tempo,Portland Fire,Nyara Sabally,player_rebounds,5.5,224.2,available,1,0.3958,0.43071288068914054,5.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Olivia Miles,player_assists,6.5,226.133,available,1,0.4456,0.47438944435338465,5.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Olivia Miles,player_points,19.5,226.05,available,1,0.5299,0.4723111001722865,23.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Olivia Miles,player_rebounds,4.5,225.933,available,1,0.5963,0.46042319749216293,8.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Rae Burrell,player_assists,2.5,226.1,available,1,0.6538,0.5306122448979592,2.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Rae Burrell,player_rebounds,2.5,225.9,available,1,0.4305,0.4723111001722865,2.0
+2026-08-06,Los Angeles Sparks,Minnesota Lynx,Rae Burrell,player_threes,1.5,225.733,available,1,0.595,0.5306122448979592,3.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Sophie Cunningham,player_rebounds,2.5,231.883,available,1,0.4592,0.42723631508678234,3.0
+2026-08-06,Las Vegas Aces,Indiana Fever,Sophie Cunningham,player_threes,1.5,231.75,available,1,0.5605,0.5367701147140101,0.0
